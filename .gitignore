@@ -10,15 +10,17 @@
 
 # Android / Gradle 构建与本地配置
 .gradle/
+**/.cxx/
 local.properties
 *.apk
 *.aab
 *.iml
 .idea/
 
-# 离线模拟器本地自定义底图（不入库，仅保留目录占位）
+# 离线模拟器本地自定义底图与本地主题包（不入库，仅保留目录占位）
 cluster_simulator/local_skins/*
 !cluster_simulator/local_skins/.gitkeep
+headunit_adapter/android/local_oem_themes/
 
 # Python / 系统临时文件
 __pycache__/

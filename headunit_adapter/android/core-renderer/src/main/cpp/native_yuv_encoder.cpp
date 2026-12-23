@@ -1,0 +1,99 @@
+#include <jni.h>
+#include <android/bitmap.h>
+#include <cstdint>
+#include <algorithm>
+
+static inline uint8_t clamp_u8(int v) {
+    return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
+}
+
+/**
+ * 零拷贝锁定 Android RGBA_8888 Bitmap 并直接转换矩形区域 (cropX, cropY, cropW, cropH) 为 NV21 (YUV420SP)。
+ * 严格按 BT.601 满幅/标准系数生成 Y + 交错 VU 平面，配合系统 native libjpeg-turbo 输出 Baseline SOF0 4:2:0 JPEG。
+ */
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_wuling_cluster_renderer_NativeYuvConverter_bitmapRgbaToNv21(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jobject bitmap,
+    jint cropX,
+    jint cropY,
+    jint cropW,
+    jint cropH,
+    jbyteArray outNv21
+) {
+    AndroidBitmapInfo info;
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        return JNI_FALSE;
+    }
+    if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) {
+        return JNI_FALSE;
+    }
+    if (cropX < 0 || cropY < 0 || cropW <= 0 || cropH <= 0 ||
+        (cropW & 1) != 0 || (cropH & 1) != 0 ||
+        cropX + cropW > static_cast<int>(info.width) ||
+        cropY + cropH > static_cast<int>(info.height)) {
+        return JNI_FALSE;
+    }
+
+    const int ySize = cropW * cropH;
+    const int totalSize = ySize + (ySize >> 1);
+    if (env->GetArrayLength(outNv21) < totalSize) {
+        return JNI_FALSE;
+    }
+
+    void* pixels = nullptr;
+    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS || !pixels) {
+        return JNI_FALSE;
+    }
+
+    auto* nv21 = reinterpret_cast<uint8_t*>(env->GetPrimitiveArrayCritical(outNv21, nullptr));
+    if (!nv21) {
+        AndroidBitmap_unlockPixels(env, bitmap);
+        return JNI_FALSE;
+    }
+
+    const auto* base = reinterpret_cast<const uint8_t*>(pixels);
+    const uint32_t stride = info.stride;
+    uint8_t* yPlane = nv21;
+    uint8_t* vuPlane = nv21 + ySize;
+
+    // 按 2x2 块处理：一次算 4 个 Y 和 1 组 2x2 平均 V/U，缓存命中率极高
+    for (int j = 0; j < cropH; j += 2) {
+        const uint8_t* row0 = base + static_cast<size_t>(cropY + j) * stride + static_cast<size_t>(cropX) * 4;
+        const uint8_t* row1 = row0 + stride;
+        uint8_t* yOut0 = yPlane + static_cast<size_t>(j) * cropW;
+        uint8_t* yOut1 = yOut0 + cropW;
+        uint8_t* vuOut = vuPlane + static_cast<size_t>(j >> 1) * cropW;
+
+        for (int i = 0; i < cropW; i += 2) {
+            const uint8_t* p00 = row0 + i * 4;
+            const uint8_t* p01 = p00 + 4;
+            const uint8_t* p10 = row1 + i * 4;
+            const uint8_t* p11 = p10 + 4;
+
+            const int r00 = p00[0], g00 = p00[1], b00 = p00[2];
+            const int r01 = p01[0], g01 = p01[1], b01 = p01[2];
+            const int r10 = p10[0], g10 = p10[1], b10 = p10[2];
+            const int r11 = p11[0], g11 = p11[1], b11 = p11[2];
+
+            yOut0[i]     = clamp_u8(((66 * r00 + 129 * g00 + 25 * b00 + 128) >> 8) + 16);
+            yOut0[i + 1] = clamp_u8(((66 * r01 + 129 * g01 + 25 * b01 + 128) >> 8) + 16);
+            yOut1[i]     = clamp_u8(((66 * r10 + 129 * g10 + 25 * b10 + 128) >> 8) + 16);
+            yOut1[i + 1] = clamp_u8(((66 * r11 + 129 * g11 + 25 * b11 + 128) >> 8) + 16);
+
+            const int rAvg = (r00 + r01 + r10 + r11 + 2) >> 2;
+            const int gAvg = (g00 + g01 + g10 + g11 + 2) >> 2;
+            const int bAvg = (b00 + b01 + b10 + b11 + 2) >> 2;
+
+            const int v = ((112 * rAvg - 94 * gAvg - 18 * bAvg + 128) >> 8) + 128;
+            const int u = ((-38 * rAvg - 74 * gAvg + 112 * bAvg + 128) >> 8) + 128;
+            vuOut[i]     = clamp_u8(v);
+            vuOut[i + 1] = clamp_u8(u);
+        }
+    }
+
+    env->ReleasePrimitiveArrayCritical(outNv21, nv21, 0);
+    AndroidBitmap_unlockPixels(env, bitmap);
+    return JNI_TRUE;
+}
