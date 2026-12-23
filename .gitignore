@@ -1,0 +1,24 @@
+# 原始固件、解包镜像与构建输出（本地保留，不入库）
+**/raw/
+**/extracted/
+**/build/
+**/out/
+*.zip
+*.bin
+*.elf
+*.o
+
+# Android / Gradle 构建与本地配置
+.gradle/
+local.properties
+*.apk
+*.aab
+*.iml
+.idea/
+
+# Python / 系统临时文件
+__pycache__/
+*.pyc
+.venv/
+*.log
+.DS_Store
