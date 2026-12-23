@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Wuling Cluster Simulator · XG10 v1</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <h1>五菱液晶仪表离线模拟器</h1>
+      <span class="pill" id="model-badge">F510S · 1280×480</span>
+    </div>
+    <div class="status-pills">
+      <span class="pill" id="pill-10010">10010 未连接</span>
+      <span class="pill" id="pill-10011">10011 未连接</span>
+      <span class="pill" id="pill-gate">GATE: 0</span>
+      <span class="pill" id="pill-mode">MODE: OEM</span>
+      <span class="pill" id="pill-fps">0.0 fps · 0 KB</span>
+    </div>
+    <div class="top-actions">
+      <button class="btn btn-ok" id="btn-power-on">上电冷启</button>
+      <button class="btn btn-danger" id="btn-power-off">锁车下电</button>
+      <button class="btn btn-warn" id="btn-net-glitch">模拟断网</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 1280x480 仪表仿真主屏 -->
+    <section class="card stage-card">
+      <div class="bezel">
+        <canvas id="cluster-canvas" width="1280" height="480"></canvas>
+      </div>
+      <div class="stage-toolbar">
+        <div class="toolbar-group">
+          <span class="label">主题：</span>
+          <button class="btn btn-xs" id="btn-theme-dark">夜间黑底 (1)</button>
+          <button class="btn btn-xs" id="btn-theme-light">白天白底 (0)</button>
+        </div>
+        <div class="toolbar-group">
+          <label class="chk"><input type="checkbox" id="chk-guides" checked /> 画中画安全区/坐标尺</label>
+          <label class="chk"><input type="checkbox" id="chk-strict-hw" checked /> 严格硬件 JPEG 校验</label>
+        </div>
+        <div class="toolbar-group">
+          <label class="chk"><input type="checkbox" id="chk-use-skin" /> 本地自定义底图</label>
+          <label class="chk"><input type="checkbox" id="chk-skin-overlay" checked /> 保留数据叠加</label>
+          <label class="btn btn-xs file-btn">导入黑底图<input type="file" id="file-skin-dark" accept="image/*" hidden /></label>
+          <label class="btn btn-xs file-btn">导入白底图<input type="file" id="file-skin-light" accept="image/*" hidden /></label>
+          <span class="hint" id="skin-status">默认 Canvas 高仿底图</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 中部双栏控制台 -->
+    <section class="grid-2">
+      <!-- 左栏：网络、方向盘按键、场景 -->
+      <div class="col-stack">
+        <div class="card">
+          <h2>方向盘物理按键与五分页手势</h2>
+          <div class="key-row">
+            <button class="btn btn-primary" id="btn-page-prev">◀ 上一页 (←)</button>
+            <button class="btn btn-primary" id="btn-page-next">下一页 (→) ▶</button>
+            <button class="btn btn-accent" id="btn-gesture-burst">一键 5 连按手势</button>
+          </div>
+          <div class="meta-row">
+            <span>当前分页：<strong id="lbl-page">0 (行车总览)</strong></span>
+            <span>2.5s 滑动窗：<strong id="lbl-gesture">0 / 5 页</strong></span>
+            <span>开机动画：<strong id="lbl-anim">anim_done=0</strong></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>目标车机连接（TCP Client）</h2>
+          <div class="form-row">
+            <label>车机 IP <input type="text" id="inp-host" value="127.0.0.1" /></label>
+            <label>10010 <input type="number" id="inp-p10" value="10010" /></label>
+            <label>10011 <input type="number" id="inp-p11" value="10011" /></label>
+            <button class="btn btn-primary" id="btn-apply-target">应用重连</button>
+          </div>
+          <div class="form-row">
+            <label>开机动画 (s) <input type="number" id="inp-boot-sec" value="3.0" step="0.5" min="0" max="15" /></label>
+            <label>欢迎水印 (s) <input type="number" id="inp-splash-sec" value="2.0" step="0.5" min="0.5" max="10" /></label>
+            <button class="btn btn-xs" id="btn-copy-adb">复制 ADB 转发命令</button>
+          </div>
+          <div class="adb-tip">
+            <code>adb forward tcp:10010 tcp:10010 &amp;&amp; adb forward tcp:10011 tcp:10011</code>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>快捷驾驶与告警场景</h2>
+          <div class="preset-row">
+            <button class="btn btn-xs" data-preset="parked">P 挡驻车</button>
+            <button class="btn btn-xs" data-preset="city">城市 58 km/h</button>
+            <button class="btn btn-xs" data-preset="highway">高速 112 km/h</button>
+            <button class="btn btn-xs btn-accent" id="btn-auto-drive">动态模拟驾驶：关</button>
+            <button class="btn btn-xs btn-warn" data-preset="fault_demo">多故障演示</button>
+            <button class="btn btn-xs" data-preset="clear_faults">清除故障</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 右栏：车身核心信号 + 30+ 故障指示灯 -->
+      <div class="col-stack">
+        <div class="card">
+          <h2>车身实时信号（10011 ≤ 50ms 推送）</h2>
+          <div class="seg-row">
+            <div>
+              <span class="label">挡位</span>
+              <div class="seg" id="seg-gear">
+                <button data-val="P">P</button>
+                <button data-val="R">R</button>
+                <button data-val="N">N</button>
+                <button data-val="D">D</button>
+              </div>
+            </div>
+            <div>
+              <span class="label">模式</span>
+              <div class="seg" id="seg-mode">
+                <button data-val="E">ECO</button>
+                <button data-val="N">STD</button>
+                <button data-val="S">SPT</button>
+              </div>
+            </div>
+            <div>
+              <span class="label">动力</span>
+              <div class="seg" id="seg-pt">
+                <button data-val="1">PHEV</button>
+                <button data-val="0">EV</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="sliders">
+            <label>车速 <span id="val-speed">0</span> km/h
+              <input type="range" id="rng-speed" min="0" max="200" value="0" />
+            </label>
+            <label>实时功率 <span id="val-power">0</span>% (<span id="val-power-kw">0</span> kW)
+              <input type="range" id="rng-power" min="-100" max="100" value="0" />
+            </label>
+            <label>电量 SOC <span id="val-soc">82</span>%
+              <input type="range" id="rng-soc" min="0" max="100" value="82" />
+            </label>
+            <label>纯电续航 <span id="val-ev-range">105</span> km
+              <input type="range" id="rng-ev-range" min="0" max="600" value="105" />
+            </label>
+          </div>
+
+          <div class="tire-grid">
+            <label>左前 kPa <input type="number" class="tire-inp" data-idx="0" value="242" min="0" max="350" /></label>
+            <label>右前 kPa <input type="number" class="tire-inp" data-idx="1" value="241" min="0" max="350" /></label>
+            <label>左后 kPa <input type="number" class="tire-inp" data-idx="2" value="238" min="0" max="350" /></label>
+            <label>右后 kPa <input type="number" class="tire-inp" data-idx="3" value="240" min="0" max="350" /></label>
+            <label>故障弹窗 ID <input type="number" id="inp-fault-pop" value="0" min="0" max="255" /></label>
+            <label>ADAS 弹窗 <input type="number" id="inp-adas-pop" value="0" min="0" max="255" /></label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>30+ 故障与状态指示灯</h2>
+            <span class="mono-meta" id="lbl-lamp-words">W1=0x00000000 W2=0x00000000</span>
+          </div>
+          <div id="lamp-groups" class="lamp-groups"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 底部协议监视器 -->
+    <section class="card log-card">
+      <div class="card-head">
+        <h2>协议监视器 &amp; 实时事件日志</h2>
+        <div class="log-stats">
+          <span id="lbl-frames">解码帧: 0 · 错误帧: 0</span>
+          <span id="lbl-win">窗口: -</span>
+          <button class="btn btn-xs" id="btn-clear-log">清空日志</button>
+        </div>
+      </div>
+      <div id="log-box" class="log-box"></div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

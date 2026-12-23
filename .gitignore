@@ -16,6 +16,10 @@ local.properties
 *.iml
 .idea/
 
+# 离线模拟器本地自定义底图（不入库，仅保留目录占位）
+cluster_simulator/local_skins/*
+!cluster_simulator/local_skins/.gitkeep
+
 # Python / 系统临时文件
 __pycache__/
 *.pyc
