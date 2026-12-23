@@ -189,7 +189,9 @@ async def run_demo_server(args: argparse.Namespace) -> None:
         print("[DEMO 10010] 仪表已连入视频控制通道")
         seq = 1
         gate_sent = False
+        gate_ack_done = False
         session_started = False
+        start_pending = False
         frame_idx = 0
 
         async def send(mtype: int, payload: bytes = b"", flags: int = 0) -> int:
@@ -211,6 +213,13 @@ async def run_demo_server(args: argparse.Namespace) -> None:
                     frame_idx += 1
                 await asyncio.sleep(interval)
 
+        async def resume_after_gesture() -> None:
+            nonlocal start_pending
+            await asyncio.sleep(2.15)
+            if not session_started and start_pending:
+                cfg = struct.pack(START_CFG_FMT, x, y, keep_l1, 0, l0_alpha, 0, 0)
+                await send(MSG_START_SESSION, cfg)
+
         stask = asyncio.create_task(stream_loop())
         try:
             while True:
@@ -222,21 +231,24 @@ async def run_demo_server(args: argparse.Namespace) -> None:
                         print(f"[DEMO 10010] anim_done=1，下发 SET_GATE(enable=1, play_splash={args.splash})")
                         sg = struct.pack(SET_GATE_FMT, SET_GATE_MAGIC, 1, args.splash, 0)
                         await send(MSG_SET_GATE, sg)
-                    elif t["allow_disp"] == 1 and not session_started and gate_sent and t["video_state"] == 0:
-                        pass
-                    elif t["allow_disp"] == 0 and session_started:
+                    elif t["allow_disp"] == 0 and (session_started or start_pending):
                         session_started = False
+                        start_pending = False
                         print("[DEMO 10010] 检测到仪表手势关闭显示 (allow_disp=0)，暂停推流")
-                    elif t["allow_disp"] == 1 and not session_started and gate_sent:
-                        cfg = struct.pack(START_CFG_FMT, x, y, keep_l1, 0, l0_alpha, 0, 0)
-                        await send(MSG_START_SESSION, cfg)
+                    elif t["allow_disp"] == 1 and gate_ack_done and not session_started and not start_pending:
+                        start_pending = True
+                        print("[DEMO 10010] 检测到仪表手势重新开启显示，等待水印后自动恢复推流...")
+                        asyncio.create_task(resume_after_gesture())
                 elif mtype == MSG_ACK:
                     req_type, err_code, _, _, _, _ = struct.unpack(ACK_FMT, payload)
                     print(f"[DEMO 10010] 收到 ACK req=0x{req_type:02X} err={err_code} seq={rseq}")
                     if req_type == MSG_SET_GATE and err_code == ERR_OK:
+                        gate_ack_done = True
+                        start_pending = True
                         cfg = struct.pack(START_CFG_FMT, x, y, keep_l1, 0, l0_alpha, 0, 0)
                         await send(MSG_START_SESSION, cfg)
                     elif req_type == MSG_START_SESSION and err_code == ERR_OK:
+                        start_pending = False
                         session_started = True
                         print(f"[DEMO 10010] 开始推流: {args.mode.upper()} {w}x{h} @ ({x},{y}) {args.fps} fps")
         except Exception:
