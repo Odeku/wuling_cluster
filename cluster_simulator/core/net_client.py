@@ -10,6 +10,8 @@ from core.protocol_xg10 import (
     HDR_SIZE,
     MAX_JPEG_BYTES,
     MSG_ACK,
+    MSG_CAPTURE_DATA,
+    MSG_CAPTURE_REQ,
     MSG_HELLO_TELEMETRY,
     MSG_VEHICLE_STATE,
     XG10_MAGIC,
@@ -166,11 +168,20 @@ class DualPortClient:
                         self.sm.add_log("error", f"10010 载荷超限 ({hdr.payload_len} B)，主动重连")
                         break
                     payload = await reader.readexactly(hdr.payload_len) if hdr.payload_len > 0 else b""
-                    ack_payload = await self.sm.handle_10010_message(
-                        hdr.msg_type, hdr.flags, hdr.seq, payload
-                    )
-                    if ack_payload is not None and self.sm.powered_on and not self._drop_event.is_set():
-                        await send_10010(MSG_ACK, ack_payload, seq=hdr.seq)
+                    if hdr.msg_type == MSG_CAPTURE_REQ:
+                        out_frames = self.sm.build_capture_frames(hdr.seq, payload)
+                        for idx, (out_type, out_payload) in enumerate(out_frames):
+                            if not self.sm.powered_on or self._drop_event.is_set():
+                                break
+                            await send_10010(out_type, out_payload, seq=hdr.seq)
+                            if out_type == MSG_CAPTURE_DATA and ((idx + 1) % 4) == 0:
+                                await asyncio.sleep(0)
+                    else:
+                        ack_payload = await self.sm.handle_10010_message(
+                            hdr.msg_type, hdr.flags, hdr.seq, payload
+                        )
+                        if ack_payload is not None and self.sm.powered_on and not self._drop_event.is_set():
+                            await send_10010(MSG_ACK, ack_payload, seq=hdr.seq)
 
             sender_task = asyncio.create_task(telem_sender())
             reader_task = asyncio.create_task(cmd_reader())

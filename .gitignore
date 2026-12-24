@@ -11,6 +11,7 @@
 # F510S 车型工程自带官方底包与实车定版刷机包（允许入库）
 !vehicles/f510s_starlight_s/orig_base/instrument.zip
 !vehicles/f510s_starlight_s/prebuilt/F510S_vid10010_v115.zip
+!vehicles/f510s_starlight_s/prebuilt/F510S_vid10010_v116.zip
 
 # Android / Gradle 构建与本地配置
 .gradle/

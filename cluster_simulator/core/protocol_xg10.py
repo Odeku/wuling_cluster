@@ -16,8 +16,10 @@ MSG_START_SESSION = 0x10
 MSG_STOP_SESSION = 0x11
 MSG_PING = 0x12
 MSG_SET_GATE = 0x14
+MSG_CAPTURE_REQ = 0x15
 MSG_VIDEO_MJPEG = 0x21
 MSG_ACK = 0x81
+MSG_CAPTURE_DATA = 0x82
 
 FLAG_WANT_ACK = 0x0004
 SET_GATE_MAGIC = 0x00CCFFEE
@@ -41,8 +43,23 @@ DISP_MODE_FULL = 2
 DISP_MODE_PIP = 3
 DISP_MODE_HUD = 4
 
-# Capabilities bitmask (0x7F)
-CAPS_FULL_V1 = 0x0000007F
+# Capabilities bitmask (bit 0..7 = 0xFF)
+CAP_FB_CAPTURE = 0x00000080
+CAPS_FULL_V1 = 0x000000FF
+
+# Layer-1 framebuffer capture constants (V1.16)
+CAPTURE_WIDTH = 1280
+CAPTURE_HEIGHT = 480
+CAPTURE_CHUNK_ROWS = 4
+CAPTURE_TOTAL_CHUNKS = 120
+CAPTURE_BYTES_PER_PIXEL = 4
+CAPTURE_ROW_BYTES = CAPTURE_WIDTH * CAPTURE_BYTES_PER_PIXEL  # 5120 bytes
+CAPTURE_CHUNK_PIXELS_BYTES = CAPTURE_CHUNK_ROWS * CAPTURE_ROW_BYTES  # 20480 bytes
+CAPTURE_CHUNK_HDR_FMT = "<HHHH"
+CAPTURE_CHUNK_HDR_SIZE = struct.calcsize(CAPTURE_CHUNK_HDR_FMT)  # 8 bytes
+CAPTURE_CHUNK_PAYLOAD_SIZE = CAPTURE_CHUNK_HDR_SIZE + CAPTURE_CHUNK_PIXELS_BYTES  # 20488 bytes
+CAPTURE_TOTAL_PIXELS_BYTES = CAPTURE_WIDTH * CAPTURE_HEIGHT * CAPTURE_BYTES_PER_PIXEL  # 2457600 bytes
+CAPTURE_FLAG_REFRESHED = 0x0001
 
 MAX_JPEG_BYTES = 393216  # 384 KB
 MIN_JPEG_BYTES = 16
@@ -73,8 +90,10 @@ MSG_NAMES = {
     MSG_STOP_SESSION: "STOP_SESSION",
     MSG_PING: "PING",
     MSG_SET_GATE: "SET_GATE",
+    MSG_CAPTURE_REQ: "CAPTURE_REQ",
     MSG_VIDEO_MJPEG: "VIDEO_MJPEG",
     MSG_ACK: "ACK",
+    MSG_CAPTURE_DATA: "CAPTURE_DATA",
 }
 
 ERR_NAMES = {
@@ -140,6 +159,15 @@ class JpegInfo:
     sof_marker: int = 0
     subsampling: str = ""
     size: int = 0
+
+
+@dataclass
+class CaptureChunk:
+    chunk_idx: int
+    chunk_y: int
+    chunk_rows: int
+    flags: int
+    pixels: bytes
 
 
 def pack_frame(msg_type: int, seq: int, payload: bytes = b"", flags: int = 0) -> bytes:
@@ -256,6 +284,45 @@ def unpack_set_gate(payload: bytes) -> Optional[SetGatePayload]:
         return None
     magic, enable, play_splash, reserved = struct.unpack(SET_GATE_FMT, payload)
     return SetGatePayload(magic, enable, play_splash, reserved)
+
+
+def pack_capture_chunk(
+    chunk_idx: int,
+    chunk_y: int,
+    chunk_rows: int,
+    flags: int,
+    pixels: bytes,
+) -> bytes:
+    """打包单帧 MSG_CAPTURE_DATA (0x82) 载荷：8 B 小端头 + BGRA 行切片像素。"""
+    if not (0 <= chunk_idx <= 0xFFFF and 0 <= chunk_y <= 0xFFFF and 0 < chunk_rows <= CAPTURE_HEIGHT and 0 <= flags <= 0xFFFF):
+        raise ValueError(
+            f"Invalid capture chunk header: idx={chunk_idx}, y={chunk_y}, rows={chunk_rows}, flags=0x{flags:X}"
+        )
+    expected_len = chunk_rows * CAPTURE_ROW_BYTES
+    if len(pixels) != expected_len:
+        raise ValueError(f"Expected {expected_len} pixel bytes for {chunk_rows} rows, got {len(pixels)}")
+    hdr = struct.pack(CAPTURE_CHUNK_HDR_FMT, chunk_idx, chunk_y, chunk_rows, flags)
+    return hdr + pixels
+
+
+def unpack_capture_chunk(payload: bytes) -> CaptureChunk:
+    """解包单帧 MSG_CAPTURE_DATA (0x82) 载荷并校验像素长度。"""
+    if len(payload) < CAPTURE_CHUNK_HDR_SIZE:
+        raise ValueError(f"Capture chunk payload too short: {len(payload)}")
+    chunk_idx, chunk_y, chunk_rows, flags = struct.unpack_from(CAPTURE_CHUNK_HDR_FMT, payload, 0)
+    pixels = payload[CAPTURE_CHUNK_HDR_SIZE:]
+    expected_len = chunk_rows * CAPTURE_ROW_BYTES
+    if chunk_rows == 0 or len(pixels) != expected_len:
+        raise ValueError(
+            f"Invalid capture chunk pixel length: rows={chunk_rows}, expected={expected_len}, actual={len(pixels)}"
+        )
+    return CaptureChunk(
+        chunk_idx=chunk_idx,
+        chunk_y=chunk_y,
+        chunk_rows=chunk_rows,
+        flags=flags,
+        pixels=pixels,
+    )
 
 
 def encode_active_mode(video_state: int, cur_page: int, allow_disp: int) -> int:

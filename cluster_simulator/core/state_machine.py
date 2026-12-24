@@ -11,6 +11,13 @@ from typing import Awaitable, Callable, Deque, Dict, List, Optional, Tuple
 
 from core.protocol_xg10 import (
     CAPS_FULL_V1,
+    CAPTURE_CHUNK_PIXELS_BYTES,
+    CAPTURE_CHUNK_ROWS,
+    CAPTURE_HEIGHT,
+    CAPTURE_ROW_BYTES,
+    CAPTURE_TOTAL_CHUNKS,
+    CAPTURE_TOTAL_PIXELS_BYTES,
+    CAPTURE_WIDTH,
     DISP_MODE_FULL,
     DISP_MODE_HUD,
     DISP_MODE_NAMES,
@@ -25,6 +32,9 @@ from core.protocol_xg10 import (
     ERR_OK,
     ERR_UNSUPPORTED,
     FLAG_WANT_ACK,
+    MSG_ACK,
+    MSG_CAPTURE_DATA,
+    MSG_CAPTURE_REQ,
     MSG_PING,
     MSG_SET_GATE,
     MSG_START_SESSION,
@@ -35,6 +45,7 @@ from core.protocol_xg10 import (
     encode_active_mode,
     inspect_jpeg,
     pack_ack,
+    pack_capture_chunk,
     pack_telemetry,
     pack_vehicle_state,
     unpack_set_gate,
@@ -589,10 +600,131 @@ class ClusterStateMachine:
 
     # ==================== 10010 协议指令处理 ====================
 
+    def _render_simulated_layer1_bgra(self) -> bytes:
+        """生成确定性的 1280x480 模拟 Layer-1 BGRA 显存帧（体现主题、分页及挖孔 alpha=0）。"""
+        dark = bool(self.vehicle.theme_dark)
+        row_bytes = CAPTURE_ROW_BYTES
+        buf = bytearray(CAPTURE_TOTAL_PIXELS_BYTES)
+
+        if self.anim_done == 0:
+            bg_px = bytes((0x12, 0x0B, 0x07, 0xFF)) if dark else bytes((0xF7, 0xF2, 0xED, 0xFF))
+            buf[:] = bg_px * (CAPTURE_WIDTH * CAPTURE_HEIGHT)
+            bar_bg = bytes((0x3B, 0x29, 0x1E, 0xFF)) if dark else bytes((0xE1, 0xD5, 0xCB, 0xFF))
+            bar_fg = bytes((0xF8, 0xBD, 0x38, 0xFF))
+            progress = 0.0
+            if self.boot_anim_sec > 0:
+                progress = min(1.0, max(0.0, (time.monotonic() - self.boot_monotonic) / self.boot_anim_sec))
+            fill_w = int(round(420 * progress))
+            bar_bg_row = bar_bg * 420
+            bar_fg_row = bar_fg * fill_w if fill_w > 0 else b""
+            for y in range(276, 282):
+                base = y * row_bytes + 430 * 4
+                buf[base : base + len(bar_bg_row)] = bar_bg_row
+                if bar_fg_row:
+                    buf[base : base + len(bar_fg_row)] = bar_fg_row
+        elif self.disp_mode == DISP_MODE_SPLASH:
+            bg_px = bytes((0x11, 0x0D, 0x08, 0xFF)) if dark else bytes((0xFA, 0xF6, 0xF3, 0xFF))
+            line_px = bytes((0xEE, 0xFF, 0xCC, 0xFF))
+            buf[:] = bg_px * (CAPTURE_WIDTH * CAPTURE_HEIGHT)
+            line_row = line_px * 640
+            for y in (178, 179, 302, 303):
+                base = y * row_bytes + 320 * 4
+                buf[base : base + len(line_row)] = line_row
+        else:
+            bg_px = bytes((0x26, 0x17, 0x0D, 0xFF)) if dark else bytes((0xF7, 0xF2, 0xEE, 0xFF))
+            top_px = bytes((0x12, 0x0A, 0x06, 0xFF)) if dark else bytes((0xFF, 0xFF, 0xFF, 0xFF))
+            bot_px = bytes((0x14, 0x0C, 0x07, 0xFF)) if dark else bytes((0xF0, 0xE8, 0xE2, 0xFF))
+            card_px = bytes((0x2B, 0x1C, 0x12, 0xFF)) if dark else bytes((0xFF, 0xFF, 0xFF, 0xFF))
+            buf[:] = bg_px * (CAPTURE_WIDTH * CAPTURE_HEIGHT)
+            buf[0 : 44 * row_bytes] = top_px * (CAPTURE_WIDTH * 44)
+            buf[434 * row_bytes : CAPTURE_HEIGHT * row_bytes] = bot_px * (CAPTURE_WIDTH * (CAPTURE_HEIGHT - 434))
+            card_row = card_px * 608
+            for y in range(62, 418):
+                base = y * row_bytes + 336 * 4
+                buf[base : base + len(card_row)] = card_row
+
+            page = int(self.vehicle.cur_page)
+            page_palette = {
+                0: bytes((0xF8, 0xBD, 0x38, 0xFF)),
+                1: bytes((0x81, 0xB9, 0x10, 0xFF)),
+                2: bytes((0x0B, 0x9E, 0xF5, 0xFF)),
+                4: bytes((0xF6, 0x5C, 0x8B, 0xFF)),
+                5: bytes((0xEE, 0xFF, 0xCC, 0xFF)),
+            }
+            accent_px = page_palette.get(
+                page,
+                bytes(((0x40 + page * 37) & 0xFF, (0x80 + page * 53) & 0xFF, (0xB0 + page * 29) & 0xFF, 0xFF)),
+            )
+            accent_row = accent_px * 608
+            for y in range(62, 70):
+                base = y * row_bytes + 336 * 4
+                buf[base : base + len(accent_row)] = accent_row
+            px0 = max(0, min(CAPTURE_WIDTH - 28, 28 + (page & 0x0F) * 40))
+            ind_row = accent_px * 28
+            for y in range(446, 466):
+                base = y * row_bytes + px0 * 4
+                buf[base : base + len(ind_row)] = ind_row
+
+        if self.video_showing and self.disp_mode in (DISP_MODE_FULL, DISP_MODE_PIP, DISP_MODE_HUD):
+            if self.disp_mode == DISP_MODE_FULL:
+                buf[:] = bytes(CAPTURE_TOTAL_PIXELS_BYTES)
+            else:
+                x0 = max(0, min(CAPTURE_WIDTH, int(self.session_cfg.x)))
+                y0 = max(0, min(CAPTURE_HEIGHT, int(self.session_cfg.y)))
+                if self._latest_frame is not None and self._latest_frame.w > 0 and self._latest_frame.h > 0:
+                    fw, fh = int(self._latest_frame.w), int(self._latest_frame.h)
+                else:
+                    fw = int(self.last_frame_info.get("w") or 640)
+                    fh = int(self.last_frame_info.get("h") or 384)
+                x1 = max(x0, min(CAPTURE_WIDTH, x0 + fw))
+                y1 = max(y0, min(CAPTURE_HEIGHT, y0 + fh))
+                if (
+                    self.disp_mode == DISP_MODE_HUD
+                    and x0 == 0
+                    and y0 == 0
+                    and x1 == CAPTURE_WIDTH
+                    and y1 == CAPTURE_HEIGHT
+                ):
+                    # 全屏 HUD 保留上下状态栏原厂像素，仅在主视区挖孔 alpha=0
+                    y0, y1 = 44, 434
+                zero_row = bytes((x1 - x0) * 4)
+                if zero_row:
+                    for y in range(y0, y1):
+                        base = y * row_bytes + x0 * 4
+                        buf[base : base + len(zero_row)] = zero_row
+
+        return bytes(buf)
+
+    def build_capture_frames(self, seq: int, payload: bytes) -> List[Tuple[int, bytes]]:
+        """处理 MSG_CAPTURE_REQ (0x15)，返回待按序回传的 (msg_type, payload) 帧列表（不刷新看门狗）。"""
+        if not self.powered_on:
+            return []
+        if len(payload) != 0:
+            self.add_log("warn", f"CAPTURE_REQ seq={seq} 载荷非空 ({len(payload)} B) → ERR_BAD_FRAME(7)")
+            return [(MSG_ACK, pack_ack(MSG_CAPTURE_REQ, ERR_BAD_FRAME, self.free_heap, self.min_ever_heap, self.uptime_ms))]
+
+        fb = self._render_simulated_layer1_bgra()
+        frames: List[Tuple[int, bytes]] = []
+        for chunk_idx in range(CAPTURE_TOTAL_CHUNKS):
+            chunk_y = chunk_idx * CAPTURE_CHUNK_ROWS
+            offset = chunk_idx * CAPTURE_CHUNK_PIXELS_BYTES
+            pixels = fb[offset : offset + CAPTURE_CHUNK_PIXELS_BYTES]
+            chunk_payload = pack_capture_chunk(chunk_idx, chunk_y, CAPTURE_CHUNK_ROWS, 0, pixels)
+            frames.append((MSG_CAPTURE_DATA, chunk_payload))
+        frames.append((MSG_ACK, pack_ack(MSG_CAPTURE_REQ, ERR_OK, self.free_heap, self.min_ever_heap, self.uptime_ms)))
+        theme_label = "dark" if self.vehicle.theme_dark else "light"
+        self.add_log(
+            "info",
+            f"CAPTURE_REQ seq={seq} 已生成 {CAPTURE_TOTAL_CHUNKS} 片 Layer-1 BGRA "
+            f"({CAPTURE_TOTAL_PIXELS_BYTES} B, theme={theme_label}, page={self.vehicle.cur_page}, "
+            f"mode={DISP_MODE_NAMES.get(self.disp_mode, 'UNKNOWN')})",
+        )
+        return frames
+
     async def handle_10010_message(
         self, msg_type: int, flags: int, seq: int, payload: bytes
     ) -> Optional[bytes]:
-        """处理来自车机的 10010 消息，返回需要回复的 ACK 载荷（None 表示无需回 ACK）。"""
+        """处理来自车机的 10010 单帧应答消息，返回需要回复的 ACK 载荷（None 表示无需回 ACK）；MSG_CAPTURE_REQ 走 build_capture_frames。"""
         if not self.powered_on:
             return None
 

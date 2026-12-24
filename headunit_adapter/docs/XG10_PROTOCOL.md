@@ -53,7 +53,9 @@ typedef struct __attribute__((packed)) {
 | `0x21` | `VIDEO_MJPEG` | 车机 → 仪表 | `16 B – 384 KB` | 推送单帧 Baseline YUV420 JPEG 视频数据 |
 | `0x12` | `PING` | 车机 → 仪表 | `0 B` | 静止画面保活（刷新 3 秒看门狗），仪表回 `ACK` |
 | `0x11` | `STOP_SESSION` | 车机 → 仪表 | `0 B` | 停止显示并立即恢复原厂仪表画面，仪表回 `ACK` |
+| `0x15` | `CAPTURE_REQ` | 车机 → 仪表 | `0 B` | 按需只读抓取 Layer 1 显存截屏（不受 `allow_disp` 限制） |
 | `0x81` | `ACK` | 仪表 → 车机 | `16 B` | 指令/帧处理结果回执 |
+| `0x82` | `CAPTURE_DATA` | 仪表 → 车机 | `20,488 B` | Layer 1 显存截屏分片（`8 B` 分片头 + `20,480 B` BGRA，固定 `120` 片） |
 
 ### 3.2 `HELLO_TELEMETRY (0x01)` 载荷（56 B）
 
@@ -61,7 +63,7 @@ typedef struct __attribute__((packed)) {
 typedef struct __attribute__((packed)) {
     uint16_t screen_w;       /* 屏幕宽度：1280 */
     uint16_t screen_h;       /* 屏幕高度：480 */
-    uint32_t caps;           /* 能力位图，当前为 0x0000007F */
+    uint32_t caps;           /* 能力位图，当前为 0x000000FF */
     uint32_t free_heap;      /* 仪表当前空闲堆（字节） */
     uint32_t min_ever_heap;  /* 历史最低空闲堆（字节） */
     uint32_t alloc_count;    /* 内存分配计数 */
@@ -83,8 +85,8 @@ typedef struct __attribute__((packed)) {
   - `bits[1:0]`：视频显示状态（`0` = 原厂仪表未显示，`1` = 会话已就绪未出首帧，`2` = 正在显示视频）
   - `bits[6:3]`：当前仪表分页号（`0..15`）
   - `bit 7`：显示总开关 `allow_disp`（`0` = 禁止显示，`1` = 允许显示）
-- **`caps` 能力位定义（`0x7F`）**：
-  - `bit 0` 遥测、`bit 1` 全屏 MJPEG、`bit 2` 局部画中画/HUD、`bit 3` 方向盘五分页手势开关、`bit 4` 独立 `10011` 车身通道、`bit 5` 黑白双主题 2 秒欢迎水印、`bit 6` `MSG_SET_GATE` 车机开关控制。
+- **`caps` 能力位定义（`0x000000FF`）**：
+  - `bit 0` 遥测、`bit 1` 全屏 MJPEG、`bit 2` 局部画中画/HUD、`bit 3` 方向盘五分页手势开关、`bit 4` 独立 `10011` 车身通道、`bit 5` 黑白双主题 2 秒欢迎水印、`bit 6` `MSG_SET_GATE` 车机开关控制、`bit 7`（`0x80`）`CAP_FB_CAPTURE` 按需只读 Layer 1 显存截屏。
 
 ### 3.3 `SET_GATE (0x14)` 载荷（8 B）
 
@@ -151,7 +153,7 @@ typedef struct __attribute__((packed)) {
 | :---: | :--- | :--- |
 | `0` | 成功 (`ERR_OK`) | 正常继续 |
 | `2` | 不支持的消息类型 | 检查 `msg_type` |
-| `3` | 仪表忙 / 开机动画未结束 (`ERR_BUSY`) | 等待 `TELEM` 中 `anim_done == 1` 后重试 |
+| `3` | 仪表忙 / 开机动画未结束 / 显存缓冲未就绪 (`ERR_BUSY`) | 等待 `TELEM` 中 `anim_done == 1` 或首次推帧完成后重试 |
 | `4` | 未开启视频会话 (`ERR_NO_SESSION`) | 先发送 `START_SESSION` |
 | `5` / `6` | 内存不足 / 解码器初始化失败 | 稍后重试或停止会话 |
 | `7` | 参数非法 / 魔数错误 / 非有效 JPEG (`ERR_BAD_FRAME`) | 检查配置字段或 JPEG SOI (`FF D8`) |
@@ -165,6 +167,41 @@ typedef struct __attribute__((packed)) {
 - **车机持久化联动流程**：
   1. 运行期间收到仪表上报 `allow_disp` 变化时，将 `0` 或 `1` 持久化保存在车机本地（注意：仪表下电断连时**不要**覆盖为 `0`）；
   2. 下次上电重连 `10010` 后，等待 `anim_done == 1`，若本地持久化值为 `1` 且当前 `allow_disp == 0`，自动发送 `MSG_SET_GATE(enable=1, play_splash=0或1)` 恢复画面。
+
+### 3.8 `CAPTURE_REQ (0x15)` 与 `CAPTURE_DATA (0x82)`（按需只读 Layer 1 显存截屏）
+
+用于诊断、UI 校验与 PiP/HUD 挖孔验收；仅在 `HELLO_TELEMETRY.caps & 0x00000080`（`CAP_FB_CAPTURE`）置位时可用（V1.16+，向后兼容 `XG10_VERSION = 1`）。
+
+- **请求帧 `CAPTURE_REQ (0x15)`（车机 → 仪表）**：
+  - 载荷长度必须为 **`0` 字节**；若 `payload_len != 0`，仪表消费完载荷后回复 `ACK (0x81, seq=req.seq, req_type=0x15, err_code=ERR_BAD_FRAME=7)`。
+  - **不受 `allow_disp` 限制**：`allow_disp == 0` 时也可抓取原厂仪表画面。
+  - **单并发与防双向背压死锁**：主机发出 `CAPTURE_REQ` 后**必须暂停该连接上的其他发送**（如暂停推流/`PING`），立即进入纯读取循环直至收到 `hdr.seq == req.seq` 的终结 `ACK (0x81, req_type=0x15)` 或连接断开；期间仪表主动发送的 `HELLO_TELEMETRY (0x01)` 按 `msg_type` 分流跳过。
+- **数据分片帧 `CAPTURE_DATA (0x82)`（仪表 → 车机，共 `20,488 B`）**：
+  - 外层 `hdr.seq` **回显请求的 `req.seq`**，`hdr.flags = 0`。
+  - 载荷由 `8 B` 分片头与 `20,480 B` 像素数据组成（全部小端序）：
+
+```c
+#define CAP_FB_CAPTURE         0x00000080U
+#define CAPTURE_CHUNK_ROWS     4U
+#define CAPTURE_TOTAL_CHUNKS   120U
+#define CAPTURE_FLAG_REFRESHED 0x0001U
+
+typedef struct __attribute__((packed)) {
+    uint16_t chunk_idx;  /* 0..119 */
+    uint16_t chunk_y;    /* 起始行号：0, 4, 8, ..., 476 */
+    uint16_t chunk_rows; /* 固定 4 行 */
+    uint16_t flags;      /* bit 0 (0x0001): CAPTURE_FLAG_REFRESHED */
+} xg10_capture_chunk_t;  /* 8 字节 */
+```
+
+  - 紧随 `xg10_capture_chunk_t` 之后为 `chunk_rows * 1280 * 4 = 20,480 B` 原始像素数据（固定 `1280×480`，小端 ARGB8888 / 内存字节序 `B, G, R, A`，含 PiP/HUD 实时 Alpha 挖孔值）。
+  - 全屏固定 **`120` 片**（`chunk_idx = 0..119`，覆盖 `480` 行，总像素字节 `2,457,600 B`）。
+- **终结回执帧 `ACK (0x81)` 与超时语义**：
+  - 全部 `120` 片完整发出后，仪表发送唯一终结 `ACK (seq=req.seq, req_type=0x15, err_code=ERR_OK=0)`。
+  - 若活跃显存缓冲未就绪或未通过地址校验（如尚无首次推帧），仪表直接回复 `ACK (seq=req.seq, req_type=0x15, err_code=ERR_BUSY=3)`。
+  - 主机须同时校验：连续收到 `chunk_idx = 0..119`、每片 `hdr.seq == req.seq`、`payload_len == 20,488`、`chunk_y == chunk_idx * 4`、`chunk_rows == 4`，以及收到匹配的终结 `ACK (err_code=0)`；缺片或错误码非 `0` 均判定抓拍失败。
+  - 仪表侧抓拍有独立总期限（`2.5 s`，单次写超时 `100 ms`），发送失败或超时会直接断开重连，**不会在半个应用层帧后拼接错误 `ACK`**；且抓拍全过程**不刷新视频会话看门狗**（分片间仍检查 `allow_disp` 与看门狗期限）。
+- **非原子快照语义**：本接口为**尽力读取最近推送的 Layer 1 显存（不锁 AWTK 三缓冲）**。若任一分片置位 `CAPTURE_FLAG_REFRESHED (0x0001)`，表示抓拍期间发生了 AWTK 推帧刷新（动态界面可能出现撕裂，静态界面无影响）。
 
 ---
 
