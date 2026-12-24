@@ -8,7 +8,9 @@ import android.view.Surface
 import org.wulingcluster.protocol.ClusterLinkSnapshot
 import org.wulingcluster.protocol.ClusterOutputMode
 import org.wulingcluster.protocol.ExternalVideoTcpServer
-import org.wulingcluster.protocol.F510sAdapter
+import org.wulingcluster.protocol.VehicleAdapter
+import org.wulingcluster.theme.forDisplay
+import org.wulingcluster.theme.BuiltInPresets
 import org.wulingcluster.protocol.TelemetryWsServer
 import org.wulingcluster.protocol.VehicleAdapterListener
 import org.wulingcluster.renderer.ClusterCompositorEngine
@@ -56,7 +58,9 @@ object ClusterHubRuntime {
     private lateinit var appContext: Context
     lateinit var themeRepo: ThemeRepository
         private set
-    lateinit var adapter: F510sAdapter
+    lateinit var platform: PlatformAdapter
+        private set
+    lateinit var adapter: VehicleAdapter
         private set
     lateinit var videoManager: ExternalVideoManager
         private set
@@ -122,20 +126,20 @@ object ClusterHubRuntime {
     val allowedPackages: StateFlow<Set<String>> = _allowedPackages.asStateFlow()
 
     @Synchronized
-    fun init(context: Context) {
+    fun init(context: Context, device: PlatformAdapter = AndroidHeadUnit(context.applicationContext)) {
         if (initialized) return
         appContext = context.applicationContext
         themeRepo = ThemeRepository(appContext)
+        platform = device
+        val profile = platform.profile
 
-        videoManager = ExternalVideoManager(
+        videoManager = ExternalVideoManager(profile.width, profile.height,
             onLayersChanged = { list -> _videoLayers.value = list },
             onLog = { lvl, msg -> addLog(lvl, msg) },
         )
 
-        adapter = F510sAdapter(
-            port10010 = 10010,
-            port10011 = 10011,
-            listener = object : VehicleAdapterListener {
+        adapter = platform.connect(
+            object : VehicleAdapterListener {
                 override fun onLinkChanged(snapshot: ClusterLinkSnapshot) {
                     _link.value = snapshot
                     notifySubscribersConn(snapshot)
@@ -157,7 +161,7 @@ object ClusterHubRuntime {
             },
         )
 
-        compositor = ClusterCompositorEngine(
+        compositor = ClusterCompositorEngine(profile.width, profile.height,
             adapter = adapter,
             videoManager = videoManager,
             onPreviewFrame = { bmp ->
@@ -187,7 +191,14 @@ object ClusterHubRuntime {
         // 自动扫描外部侧载目录（便于通过 adb push 直接加载原车 1:1 复刻 .wctheme.zip）
         autoImportSideLoadedThemes()
         refreshThemes()
-        val active = themeRepo.getTheme(themeRepo.getActiveThemeId())
+        val active = runCatching {
+            val pkg = themeRepo.getTheme(themeRepo.getActiveThemeId()).forDisplay(profile)
+            themeRepo.check(pkg)
+            pkg
+        }.getOrElse {
+            addLog("warn", "主题校验失败，使用内置主题：${it.message}")
+            BuiltInPresets.f510sOemClean()
+        }
         _activeTheme.value = active
         compositor.setTheme(active)
 
@@ -219,7 +230,7 @@ object ClusterHubRuntime {
     fun autoImportSideLoadedThemes() {
         val dirs = listOfNotNull(
             appContext.getExternalFilesDir("import_themes"),
-            File("/sdcard/WulingCluster/themes"),
+            File(android.os.Environment.getExternalStorageDirectory(), "WulingCluster/themes"),
         )
         for (dir in dirs) {
             if (!dir.isDirectory) continue
@@ -230,7 +241,6 @@ object ClusterHubRuntime {
                         FileInputStream(zip).use { fis ->
                             val imported = themeRepo.importThemeZip(fis)
                             marker.writeText(imported.manifest.id)
-                            themeRepo.setActiveThemeId(imported.manifest.id)
                             addLog("ok", "已自动导入本地主题包: ${imported.manifest.name} (${zip.name})")
                         }
                     }.onFailure { e ->
@@ -244,39 +254,30 @@ object ClusterHubRuntime {
     fun refreshThemes() {
         val list = themeRepo.listThemes()
         _themes.value = list
-        val curId = _activeTheme.value?.manifest?.id ?: themeRepo.getActiveThemeId()
-        val active = list.firstOrNull { it.manifest.id == curId } ?: list.first()
-        _activeTheme.value = active
-        compositor.setTheme(active)
     }
 
-    fun selectTheme(themeId: String) {
-        val pkg = themeRepo.getTheme(themeId)
-        themeRepo.setActiveThemeId(pkg.manifest.id)
+    @Synchronized fun selectTheme(themeId: String) {
+        val profile = platform.profile
+        val link = adapter.currentLink()
+        if (link.port10010Connected && link.animDone) {
+            require(link.deviceInfo.screenWidth == profile.width && link.deviceInfo.screenHeight == profile.height) {
+                "仪表尺寸与当前驱动不匹配"
+            }
+        }
+        val pkg = themeRepo.getTheme(themeId).forDisplay(profile)
+        themeRepo.check(pkg)
+        themeRepo.activate(themeId)
+        videoManager.updateSlots(pkg)
         _activeTheme.value = pkg
         compositor.setTheme(pkg)
-        addLog("ok", "已切换仪表主题: ${pkg.manifest.name}")
-    }
-
-    fun saveAndApplyTheme(pkg: ThemePackage): ThemePackage {
-        val saved = themeRepo.saveTheme(pkg)
-        themeRepo.setActiveThemeId(saved.manifest.id)
-        compositor.invalidateThemeAssets()
         refreshThemes()
-        _activeTheme.value = saved
-        compositor.setTheme(saved)
-        addLog("ok", "主题修改已保存并实时生效: ${saved.manifest.name}")
-        return saved
+        addLog("ok", "已应用主题：${pkg.manifest.name}")
     }
 
     fun importThemeFromStream(input: InputStream): ThemePackage {
         val pkg = themeRepo.importThemeZip(input)
-        themeRepo.setActiveThemeId(pkg.manifest.id)
-        compositor.invalidateThemeAssets()
         refreshThemes()
-        _activeTheme.value = pkg
-        compositor.setTheme(pkg)
-        addLog("ok", "导入 .wctheme 成功: ${pkg.manifest.name}")
+        addLog("ok", "已导入主题：${pkg.manifest.name}")
         return pkg
     }
 

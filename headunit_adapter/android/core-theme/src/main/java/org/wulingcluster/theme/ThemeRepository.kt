@@ -1,182 +1,124 @@
 package org.wulingcluster.theme
 
 import android.content.Context
-import org.json.JSONObject
-import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
-import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
-import java.io.InputStream
-import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
+import android.graphics.*
+import java.io.*
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
+import org.wulingcluster.sdk.StandardVehicleState
 
-/**
- * 资产主题仓库：
- * - 管理内置预设主题 + 用户克隆/编辑主题 + 外部导入的 .wctheme ZIP 资产主题包
- * - 支持替换单个组件的黑/白资产图、修改坐标/样式并保存，以及一键导出 .wctheme.zip
- */
-class ThemeRepository(private val context: Context) {
+class ThemeRepository(context: Context) {
+    private val root = File(context.filesDir, "themes")
+    private val archive = ThemeArchive(root, ::inspect)
+    private val prefs = context.getSharedPreferences("cluster_theme_prefs", Context.MODE_PRIVATE)
+    private val presets = BuiltInPresets.all()
+    fun getActiveThemeId() = prefs.getString("active_theme_id", null) ?: presets.first().manifest.id
+    fun previous() = prefs.getString("previous", null)
+    fun protected(id: String) = id == getActiveThemeId() || id == previous() || presets.any { it.manifest.id == id }
 
-    private val themesRoot: File by lazy {
-        File(context.filesDir, "themes").apply { mkdirs() }
+    @Synchronized fun activate(id: String) {
+        if (id == getActiveThemeId()) return
+        check(prefs.edit().putString("previous", getActiveThemeId()).putString("active_theme_id", id).commit())
     }
 
-    private val prefs by lazy {
-        context.getSharedPreferences("cluster_theme_prefs", Context.MODE_PRIVATE)
-    }
-
-    fun getActiveThemeId(): String = prefs.getString("active_theme_id", "preset_f510s_oem_clean") ?: "preset_f510s_oem_clean"
-
-    fun setActiveThemeId(id: String) {
-        prefs.edit().putString("active_theme_id", id).apply()
-    }
-
-    fun listThemes(): List<ThemePackage> {
-        val result = mutableListOf<ThemePackage>()
-        // 1. 磁盘主题优先（包括导入的 1:1 原厂资产包与用户编辑克隆的主题）
-        themesRoot.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name }?.forEach { dir ->
-            loadThemeFromDir(dir)?.let { result.add(it) }
-        }
-        // 2. 内置预设主题（不与磁盘 ID 冲突时补充）
-        val existingIds = result.map { it.manifest.id }.toSet()
-        for (preset in BuiltInPresets.all()) {
-            if (preset.manifest.id !in existingIds) {
-                result.add(preset)
+    @Synchronized fun listThemes(): List<ThemePackage> {
+        val disk = root.listFiles().orEmpty().filter { it.isDirectory && !it.name.startsWith(".") }
+            .sortedByDescending { File(it, "project.json").lastModified() }.mapNotNull { dir ->
+                runCatching { archive.load(dir) }.getOrNull()?.takeIf { it.manifest.id == dir.name }
             }
-        }
-        return result
+        return (disk + presets).distinctBy { it.manifest.id }.sortedByDescending { it.manifest.id == getActiveThemeId() }
     }
 
     fun getTheme(id: String): ThemePackage {
-        val dir = File(themesRoot, sanitizeId(id))
-        if (dir.isDirectory) {
-            loadThemeFromDir(dir)?.let { return it }
-        }
-        return BuiltInPresets.all().firstOrNull { it.manifest.id == id }
-            ?: listThemes().first()
+        require(id.matches(Regex("[A-Za-z0-9_-]{1,128}")))
+        val dir = root.child(id)
+        return if (dir.isDirectory) archive.load(dir) else presets.first { it.manifest.id == id }
     }
 
-    fun loadThemeFromDir(dir: File): ThemePackage? {
-        val mf = File(dir, "manifest.json")
-        val lf = File(dir, "layout.json")
-        if (!mf.isFile || !lf.isFile) return null
-        return runCatching {
-            val manifest = ThemeManifest.fromJson(JSONObject(mf.readText(Charsets.UTF_8)))
-            val widgets = ThemePackage.parseWidgets(JSONObject(lf.readText(Charsets.UTF_8)))
-            ThemePackage(manifest, widgets, dir.absolutePath)
-        }.getOrNull()
-    }
-
-    /** 克隆任意主题（包括内置预设或导入的 1:1 原车主题）为可编辑副本 */
-    fun cloneTheme(sourceId: String, newName: String): ThemePackage {
-        val src = getTheme(sourceId)
-        val newId = "custom_${System.currentTimeMillis()}"
-        val dstDir = File(themesRoot, newId).apply { mkdirs() }
-        if (src.rootDirPath.isNotEmpty()) {
-            val srcDir = File(src.rootDirPath)
-            if (srcDir.isDirectory) {
-                srcDir.copyRecursively(dstDir, overwrite = true)
-            }
-        }
-        val newManifest = src.manifest.copy(
-            id = newId,
-            name = newName.ifBlank { "${src.manifest.name} (副本)" },
-            builtIn = false,
-        )
-        val pkg = ThemePackage(newManifest, src.widgets, dstDir.absolutePath)
-        saveTheme(pkg)
-        return pkg
-    }
-
-    fun saveTheme(pkg: ThemePackage): ThemePackage {
-        val id = sanitizeId(pkg.manifest.id)
-        val dir = if (pkg.rootDirPath.isNotEmpty()) File(pkg.rootDirPath) else File(themesRoot, id)
-        dir.mkdirs()
-        val finalManifest = pkg.manifest.copy(id = id, builtIn = false)
-        File(dir, "manifest.json").writeText(finalManifest.toJson().toString(2), Charsets.UTF_8)
-        File(dir, "layout.json").writeText(pkg.toLayoutJson().toString(2), Charsets.UTF_8)
-        return pkg.copy(manifest = finalManifest, rootDirPath = dir.absolutePath)
-    }
-
-    /** 替换某组件的背景/图标资产文件（复制到主题 assets/custom/ 目录并返回相对路径） */
-    fun importAssetIntoTheme(themeId: String, fileName: String, input: InputStream): String {
-        val dir = File(themesRoot, sanitizeId(themeId))
-        val assetsDir = File(dir, "assets/custom").apply { mkdirs() }
-        val cleanName = "${System.currentTimeMillis()}_${fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")}"
-        val dst = File(assetsDir, cleanName)
-        input.use { src ->
-            FileOutputStream(dst).use { out -> src.copyTo(out) }
-        }
-        return "assets/custom/$cleanName"
-    }
-
-    fun deleteTheme(id: String): Boolean {
-        val dir = File(themesRoot, sanitizeId(id))
-        if (!dir.isDirectory) return false
-        val ok = dir.deleteRecursively()
-        if (ok && getActiveThemeId() == id) {
-            setActiveThemeId("preset_f510s_oem_clean")
-        }
-        return ok
-    }
-
-    /** 导入 .wctheme.zip 资产主题包（带路径穿越安全防护） */
-    fun importThemeZip(input: InputStream): ThemePackage {
-        val tmpDir = File(context.cacheDir, "wctheme_import_${System.currentTimeMillis()}").apply { mkdirs() }
+    @Synchronized fun cloneTheme(source: ThemePackage, name: String): ThemePackage {
+        val id = newThemeId()
+        val dir = root.child(id)
         try {
-            ZipInputStream(BufferedInputStream(input)).use { zis ->
-                var entry: ZipEntry? = zis.nextEntry
-                while (entry != null) {
-                    val outFile = File(tmpDir, entry.name)
-                    if (!outFile.canonicalPath.startsWith(tmpDir.canonicalPath)) {
-                        throw SecurityException("Illegal zip entry: ${entry.name}")
-                    }
-                    if (entry.isDirectory) {
-                        outFile.mkdirs()
-                    } else {
-                        outFile.parentFile?.mkdirs()
-                        FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
-                    }
-                    zis.closeEntry()
-                    entry = zis.nextEntry
+            if (source.rootDirPath.isNotBlank()) File(source.rootDirPath).copyRecursively(dir)
+            val manifest = source.manifest.copy(id = id, name = name, builtIn = false, schemaVersion = 2, minRuntime = 2)
+            return archive.save(source.copy(manifest = manifest, rootDirPath = dir.absolutePath))
+        } catch (e: Exception) { dir.deleteRecursively(); throw e }
+    }
+
+    @Synchronized fun saveTheme(pkg: ThemePackage): ThemePackage {
+        require(!protected(pkg.manifest.id)) { "请先复制使用中或内置的主题" }
+        return archive.save(pkg)
+    }
+
+    @Synchronized fun deleteTheme(id: String): Boolean {
+        require(!protected(id)) { "请保留当前主题和上一版本" }
+        return root.child(id).deleteRecursively()
+    }
+
+    private fun inspect(file: File) {
+        if (file.extension.lowercase() in listOf("ttf","otf")) {
+            require(file.length() > 0)
+            Typeface.createFromFile(file)
+        } else {
+            val opt = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.path, opt)
+            require(opt.outWidth > 0 && opt.outHeight > 0 &&
+                opt.outWidth.toLong() * opt.outHeight <= 8_388_608 && opt.outMimeType in listOf("image/png","image/jpeg","image/webp")) {
+                "图片无效或超过 800 万像素：${file.name}"
+            }
+            opt.inJustDecodeBounds = false
+            opt.inSampleSize = 4
+            requireNotNull(BitmapFactory.decodeFile(file.path, opt)) { "图片解码失败" }.recycle()
+        }
+    }
+
+    @Synchronized fun addAsset(id: String, font: Boolean, input: InputStream): String {
+        require(!protected(id))
+        val dir = root.child(id)
+        val token = UUID.randomUUID().toString()
+        val temp = File(dir,".$token")
+        try {
+            input.copyBounded(temp, 16L * 1024 * 1024)
+            val ext = if (font) {
+                Typeface.createFromFile(temp)
+                if (temp.inputStream().use { DataInputStream(it).readInt() } == 0x4F54544F) "otf" else "ttf"
+            } else {
+                inspect(temp)
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(temp.path,opts)
+                when (opts.outMimeType) {
+                    "image/jpeg" -> "jpg"
+                    "image/webp" -> "webp"
+                    else -> "png"
                 }
             }
-            val parsed = loadThemeFromDir(tmpDir)
-                ?: throw IllegalArgumentException("主题包缺少 manifest.json 或 layout.json")
-            val targetId = sanitizeId(parsed.manifest.id)
-            val targetDir = File(themesRoot, targetId)
-            if (targetDir.exists()) targetDir.deleteRecursively()
-            tmpDir.copyRecursively(targetDir, overwrite = true)
-            return loadThemeFromDir(targetDir)!!
-        } finally {
-            tmpDir.deleteRecursively()
-        }
+            val path = (if (font) "fonts/" else "assets/custom/") + "$token.$ext"
+            val dest = dir.child(path)
+            dest.parentFile?.mkdirs()
+            Files.move(temp.toPath(),dest.toPath())
+            return path
+        } finally { temp.delete() }
     }
 
-    /** 导出主题包为 .wctheme.zip，方便分享或备份 */
-    fun exportThemeZip(themeId: String, outputFile: File): File {
-        val pkg = getTheme(themeId)
-        val saved = if (pkg.rootDirPath.isEmpty()) saveTheme(pkg.copy(manifest = pkg.manifest.copy(id = "export_${pkg.manifest.id}"))) else pkg
-        val rootDir = File(saved.rootDirPath)
-        outputFile.parentFile?.mkdirs()
-        ZipOutputStream(BufferedOutputStream(FileOutputStream(outputFile))).use { zos ->
-            rootDir.walkTopDown().filter { it.isFile }.forEach { f ->
-                val rel = f.relativeTo(rootDir).path.replace('\\', '/')
-                zos.putNextEntry(ZipEntry(rel))
-                FileInputStream(f).use { fis -> fis.copyTo(zos) }
-                zos.closeEntry()
-            }
-        }
-        return outputFile
-    }
+    @Synchronized fun importThemeZip(input: InputStream) = archive.importZip(input)
+    fun check(pkg: ThemePackage) = archive.checkResources(pkg)
 
-    private fun sanitizeId(raw: String): String =
-        raw.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "theme_custom" }
+    fun exportThemeZip(id: String, outputFile: File) {
+        val pkg = getTheme(id)
+        val bytes = ByteArrayOutputStream()
+        val bmp = Bitmap.createBitmap(480, (480L * pkg.manifest.height / pkg.manifest.width).toInt().coerceIn(1,480), Bitmap.Config.ARGB_8888)
+        ThemeCanvasRenderer().preview(Canvas(bmp), pkg, StandardVehicleState(speedKmh = 86))
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, bytes)
+        bmp.recycle()
+        val tmp = File.createTempFile("export", ".tmp", outputFile.parentFile)
+        try {
+            archive.exportZip(pkg, tmp.outputStream(), bytes.toByteArray())
+            Files.move(tmp.toPath(),outputFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } finally { tmp.delete() }
+    }
 }
 
-/** 内置三套纯净开源预设主题（无需外部素材即可开箱运行，均支持克隆与二次编辑） */
 object BuiltInPresets {
     fun all(): List<ThemePackage> = listOf(f510sOemClean(), f510sNavWide(), f510sSport())
 

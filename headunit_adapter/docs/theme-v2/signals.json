@@ -1,0 +1,180 @@
+{
+  "signals": [
+    {
+      "id": "vehicle.speed",
+      "legacy": "speed_kmh",
+      "title": "车速"
+    },
+    {
+      "id": "vehicle.power",
+      "legacy": "power_kw",
+      "title": "功率"
+    },
+    {
+      "id": "vehicle.power_pct",
+      "legacy": "power_pct",
+      "title": "功率百分比"
+    },
+    {
+      "id": "battery.soc",
+      "legacy": "soc",
+      "title": "电量"
+    },
+    {
+      "id": "battery.range",
+      "legacy": "ev_range",
+      "title": "纯电续航"
+    },
+    {
+      "id": "fuel.range",
+      "legacy": "fuel_range",
+      "title": "燃油续航"
+    },
+    {
+      "id": "fuel.bars",
+      "legacy": "fuel_bars",
+      "title": "燃油格数"
+    },
+    {
+      "id": "vehicle.gear",
+      "legacy": "gear",
+      "title": "挡位"
+    },
+    {
+      "id": "vehicle.gear_strip",
+      "legacy": "gear_strip",
+      "title": "挡位条"
+    },
+    {
+      "id": "vehicle.trip_km",
+      "legacy": "trip_km",
+      "title": "小计里程"
+    },
+    {
+      "id": "vehicle.odo_km",
+      "legacy": "odo_km",
+      "title": "总里程"
+    },
+    {
+      "id": "vehicle.clock",
+      "legacy": "clock",
+      "title": "时间"
+    },
+    {
+      "id": "vehicle.soc_range",
+      "legacy": "soc_range",
+      "title": "电量和续航"
+    },
+    {
+      "id": "vehicle.odo_short",
+      "legacy": "odo_short",
+      "title": "总里程含单位"
+    },
+    {
+      "id": "vehicle.odo_trip",
+      "legacy": "odo_trip",
+      "title": "里程组合"
+    },
+    {
+      "id": "vehicle.powertrain_mode",
+      "legacy": "powertrain_mode",
+      "title": "驾驶模式"
+    },
+    {
+      "id": "vehicle.page_label",
+      "legacy": "page_label",
+      "title": "分页标题"
+    },
+    {
+      "id": "vehicle.tire_kpa_0",
+      "legacy": "tire_kpa_0",
+      "title": "左前胎压"
+    },
+    {
+      "id": "vehicle.tire_temp_0",
+      "legacy": "tire_temp_0",
+      "title": "左前胎温"
+    },
+    {
+      "id": "vehicle.tire_kpa_1",
+      "legacy": "tire_kpa_1",
+      "title": "右前胎压"
+    },
+    {
+      "id": "vehicle.tire_temp_1",
+      "legacy": "tire_temp_1",
+      "title": "右前胎温"
+    },
+    {
+      "id": "vehicle.tire_kpa_2",
+      "legacy": "tire_kpa_2",
+      "title": "左后胎压"
+    },
+    {
+      "id": "vehicle.tire_temp_2",
+      "legacy": "tire_temp_2",
+      "title": "左后胎温"
+    },
+    {
+      "id": "vehicle.tire_kpa_3",
+      "legacy": "tire_kpa_3",
+      "title": "右后胎压"
+    },
+    {
+      "id": "vehicle.tire_temp_3",
+      "legacy": "tire_temp_3",
+      "title": "右后胎温"
+    }
+  ],
+  "lamps": {
+    "side_marker": "示廓灯",
+    "low_beam": "近光灯",
+    "rear_fog": "后雾灯",
+    "front_fog": "前雾灯",
+    "turn_left": "左转向灯",
+    "turn_right": "右转向灯",
+    "door_open": "车门未关",
+    "hood_open": "前机盖未关",
+    "trunk_open": "尾门未关",
+    "charging_line": "充电枪已连",
+    "charging_status": "充电中",
+    "soc_low": "低电量告警",
+    "batt_12v_fault": "12V蓄电池故障",
+    "batt_heat": "电池加热",
+    "power_recycle": "能量回收",
+    "epb_work": "电子手刹驻车",
+    "epb_fault": "电子手刹故障",
+    "avh_work": "自动驻车工作",
+    "avh_fault": "自动驻车故障",
+    "power_limit": "动力功率受限",
+    "insulated_fault": "整车绝缘故障",
+    "evp_fault": "电子真空泵故障",
+    "eps_fault": "转向助力故障",
+    "tire_pressure": "胎压异常总灯",
+    "abs_fault": "ABS故障",
+    "brake_system": "制动系统故障",
+    "thermal_runaway": "电池热失控",
+    "motor_overheat": "电机过热",
+    "vehicle_fault": "整车系统故障",
+    "airbag": "安全气囊故障",
+    "seat_belt": "主驾安全带",
+    "seat_belt2": "副驾安全带",
+    "antitheft": "防盗认证",
+    "lam_off": "车道辅助关闭",
+    "esc_work": "ESC介入",
+    "esc_off": "ESC关闭",
+    "hv_ready": "READY高压就绪",
+    "engine_fault": "发动机故障",
+    "eng_oil_prs": "机油压力异常",
+    "water_overheat": "冷却液过热",
+    "gpf_warn": "颗粒捕捉器",
+    "trans_mlf": "变速器故障"
+  },
+  "pages": [
+    0,
+    1,
+    2,
+    4,
+    5
+  ]
+}

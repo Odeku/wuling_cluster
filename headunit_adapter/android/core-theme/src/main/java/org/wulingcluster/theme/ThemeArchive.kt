@@ -1,0 +1,254 @@
+package org.wulingcluster.theme
+
+import java.io.*
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.zip.*
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal fun File.child(path: String): File {
+    require(
+        path.isNotBlank() &&
+            path.length <= 256 &&
+            '\\' !in path &&
+            path.split('/').none { it.isBlank() || it == "." || it == ".." }
+    ) {
+        "文件路径无效 $path"
+    }
+    val result = File(this, path)
+    require(result.canonicalFile.toPath().startsWith(canonicalFile.toPath()))
+    return result
+}
+
+internal fun InputStream.copyBounded(file: File, limit: Long): Long {
+    val buffer = ByteArray(16384)
+    var count = 0L
+    file.parentFile?.mkdirs()
+    file.outputStream().use { out ->
+        while (true) {
+            val n = read(buffer)
+            if (n < 0) break
+            count += n
+            require(count <= limit) { "素材或解压总量超限" }
+            out.write(buffer, 0, n)
+        }
+    }
+    return count
+}
+
+private fun File.digest(): String {
+    val hash = MessageDigest.getInstance("SHA-256")
+    inputStream().use { src ->
+        val buf = ByteArray(16384)
+        while (true) {
+            val n = src.read(buf)
+            if (n < 0) break
+            hash.update(buf, 0, n)
+        }
+    }
+    return hash.digest().joinToString("") { "%02x".format(it) }
+}
+
+fun newThemeId() = "custom_" + UUID.randomUUID().toString()
+
+fun ThemePackage.assets() =
+    widgets
+        .flatMap { listOf(it.assetDark, it.assetLight, it.fontPath) }
+        .filter { it.isNotBlank() }
+        .distinct()
+
+/** Same archive codec for the Android repository and host-side compatibility tests. */
+class ThemeArchive(private val root: File, private val inspect: (File) -> Unit = {}) {
+    init {
+        root.mkdirs()
+    }
+
+    fun load(dir: File): ThemePackage {
+        val draft = File(dir, "project.json")
+        val doc = if (draft.exists()) JSONObject(draft.readText()) else null
+        val manifest =
+            ThemeManifest.fromJson(
+                doc?.getJSONObject("manifest") ?: JSONObject(dir.child("manifest.json").readText())
+            )
+        val layout = doc?.getJSONObject("layout") ?: JSONObject(dir.child("layout.json").readText())
+        require(manifest.id.matches(Regex("[A-Za-z0-9_-]{1,128}"))) { "主题 ID 无效" }
+        val pkg =
+            ThemePackage(
+                manifest,
+                ThemePackage.parseWidgets(layout, manifest.schemaVersion),
+                dir.absolutePath,
+            )
+        pkg.scene
+        (pkg.assets() + manifest.variants.values).forEach { dir.child(it) }
+        return pkg
+    }
+
+    fun save(pkg: ThemePackage): ThemePackage {
+        val dir = root.child(pkg.manifest.id)
+        require(!pkg.manifest.builtIn && dir.canonicalPath == File(pkg.rootDirPath).canonicalPath)
+        pkg.scene
+        dir.mkdirs()
+        val doc =
+            JSONObject().put("manifest", pkg.manifest.toJson()).put("layout", pkg.toLayoutJson())
+        val temp = File.createTempFile("saving", ".tmp", dir)
+        try {
+            temp.writeText(doc.toString())
+            Files.move(
+                temp.toPath(),
+                File(dir, "project.json").toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        } finally {
+            temp.delete()
+        }
+        return pkg
+    }
+
+    fun checkResources(pkg: ThemePackage) {
+        val base = File(pkg.rootDirPath)
+        pkg.assets().forEach { path ->
+            require(isAsset(path)) { "不支持的素材路径 $path" }
+            val file = base.child(path)
+            require(file.isFile) { "缺少资源 $path" }
+            inspect(file)
+        }
+    }
+
+    private fun isAsset(path: String) =
+        (path.startsWith("fonts/") &&
+            path.substringAfterLast('.').lowercase() in listOf("ttf", "otf")) ||
+            (path.startsWith("assets/") &&
+                path.substringAfterLast('.').lowercase() in listOf("png", "webp", "jpg", "jpeg"))
+
+    fun importZip(src: InputStream): ThemePackage {
+        val dir = Files.createTempDirectory(root.toPath(), ".import-").toFile()
+        try {
+            ZipInputStream(src.buffered()).use { zip ->
+                var remaining = 96L * 1024 * 1024
+                val seen = mutableSetOf<String>()
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    val name = entry.name.trimEnd('/')
+                    require(seen.add(name) && seen.size <= 1024) { "压缩包文件过多或文件名重复" }
+                    val file = dir.child(name)
+                    if (entry.isDirectory) {
+                        require(zip.read() == -1)
+                        continue
+                    }
+                    val json =
+                        name in listOf("layout.json", "resources.json", "manifest.json") ||
+                            (name.startsWith("variants/") && name.endsWith(".json"))
+                    require(json || isAsset(name) || name == "preview.png") { "不支持的包内文件 $name" }
+                    remaining -=
+                        zip.copyBounded(
+                            file,
+                            minOf(remaining, (if (json) 4L else 16L) * 1024 * 1024),
+                        )
+                    if (isAsset(name)) inspect(file)
+                }
+            }
+            val pkg = load(dir)
+            require(pkg.manifest.schemaVersion == 2 || pkg.manifest.variants.isEmpty())
+            val files = resources(pkg)
+            if (pkg.manifest.schemaVersion == 2) {
+                val index =
+                    JSONObject(dir.child("resources.json").readText()).getJSONArray("resources")
+                val expected =
+                    (0 until index.length()).associate {
+                        val r = index.getJSONObject(it)
+                        require(r.getString("id") == r.getString("path"))
+                        r.getString("path") to r.getString("sha256")
+                    }
+                require(
+                    expected.size == index.length() &&
+                        files.all { (path, file) -> expected[path] == file.digest() }
+                ) {
+                    "资源清单缺失或内容不符"
+                }
+            }
+            val id =
+                pkg.manifest.id.takeUnless { root.child(it).exists() || it.startsWith("preset_") }
+                    ?: newThemeId()
+            val dest = root.child(id)
+            val prepared =
+                pkg.copy(manifest = pkg.manifest.copy(id = id, schemaVersion = 2, minRuntime = 2))
+            val doc =
+                JSONObject()
+                    .put("manifest", prepared.manifest.toJson())
+                    .put("layout", prepared.toLayoutJson())
+            File(dir, "project.json").writeText(doc.toString())
+            Files.move(dir.toPath(), dest.toPath())
+            return prepared.copy(rootDirPath = dest.absolutePath)
+        } finally {
+            if (dir.exists()) dir.deleteRecursively()
+        }
+    }
+
+    private fun resources(pkg: ThemePackage): Map<String, File> {
+        val base = File(pkg.rootDirPath)
+        val files = linkedMapOf<String, File>()
+        fun add(layout: ThemePackage) {
+            checkResources(layout)
+            layout.assets().forEach { files[it] = base.child(it) }
+        }
+        add(pkg)
+        for ((id, path) in pkg.manifest.variants) {
+            require(path.startsWith("variants/") && path.endsWith(".json"))
+            files[path] = base.child(path)
+            add(pkg.variant(id))
+        }
+        return files
+    }
+
+    fun exportZip(pkg: ThemePackage, output: OutputStream, preview: ByteArray? = null) {
+        val files = resources(pkg)
+        require(files.size <= 1020 && files.values.sumOf { it.length() } < 88L * 1024 * 1024)
+        ZipOutputStream(output.buffered()).use { zip ->
+            fun write(name: String, bytes: ByteArray) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+            write("manifest.json", pkg.manifest.toJson().toString(2).toByteArray())
+            write("layout.json", pkg.toLayoutJson().toString().toByteArray())
+            val entries = JSONArray()
+            files.forEach { (path, file) ->
+                zip.putNextEntry(ZipEntry(path))
+                file.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+                entries.put(
+                    JSONObject()
+                        .put("id", path)
+                        .put("path", path)
+                        .put("size", file.length())
+                        .put("type", path.substringBefore('/'))
+                        .put("sha256", file.digest())
+                )
+            }
+            write(
+                "resources.json",
+                JSONObject().put("resources", entries).toString(2).toByteArray(),
+            )
+            if (preview != null) write("preview.png", preview)
+        }
+    }
+}
+
+fun ThemePackage.variant(id: String): ThemePackage {
+    val file = manifest.variants[id] ?: return this
+    val layout = JSONObject(File(rootDirPath).child(file).readText())
+    return copy(
+            manifest =
+                manifest.copy(
+                    width = layout.getInt("width"),
+                    height = layout.getInt("height"),
+                    variants = emptyMap(),
+                ),
+            widgets = ThemePackage.parseWidgets(layout, 2),
+        )
+        .also { it.scene }
+}

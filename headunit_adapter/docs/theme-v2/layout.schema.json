@@ -1,0 +1,278 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Wuling Cluster Theme V2 / layout",
+  "type": "object",
+  "properties": {
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "parentId": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "visible": {
+            "type": "boolean"
+          },
+          "topSafety": {
+            "type": "boolean"
+          },
+          "zIndex": {
+            "type": "integer"
+          },
+          "transform": {
+            "type": "object",
+            "properties": {
+              "x": {
+                "type": "integer",
+                "minimum": -16384,
+                "maximum": 16384
+              },
+              "y": {
+                "type": "integer",
+                "minimum": -16384,
+                "maximum": 16384
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8192
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8192
+              },
+              "anchor": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "width",
+              "height"
+            ]
+          },
+          "components": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/drawing"
+                },
+                {
+                  "$ref": "#/$defs/binding"
+                },
+                {
+                  "$ref": "#/$defs/visibility"
+                }
+              ]
+            },
+            "maxItems": 3,
+            "contains": {
+              "$ref": "#/$defs/drawing"
+            },
+            "minContains": 1,
+            "maxContains": 1,
+            "allOf": [
+              {
+                "contains": {
+                  "$ref": "#/$defs/binding"
+                },
+                "minContains": 0,
+                "maxContains": 1
+              },
+              {
+                "contains": {
+                  "$ref": "#/$defs/visibility"
+                },
+                "minContains": 0,
+                "maxContains": 1
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "transform",
+          "components"
+        ]
+      },
+      "maxItems": 1000
+    }
+  },
+  "required": [
+    "nodes"
+  ],
+  "$defs": {
+    "drawing": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "GROUP",
+            "BACKGROUND",
+            "IMAGE",
+            "TEXT",
+            "ARC_GAUGE",
+            "PROGRESS_BAR",
+            "LAMP",
+            "PAGE_CARD",
+            "VIDEO_SLOT"
+          ]
+        },
+        "format": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "assetDark": {
+          "type": "string"
+        },
+        "assetLight": {
+          "type": "string"
+        },
+        "fontPath": {
+          "type": "string"
+        },
+        "fontSize": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 512
+        },
+        "bold": {
+          "type": "boolean"
+        },
+        "align": {
+          "enum": [
+            "left",
+            "center",
+            "right"
+          ]
+        },
+        "colorDark": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$"
+        },
+        "colorLight": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$"
+        },
+        "accentColor": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$"
+        },
+        "lampKey": {
+          "type": "string"
+        },
+        "blinkMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "slotName": {
+          "type": "string"
+        },
+        "cornerRadius": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 4096
+        },
+        "opacity": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "imageFit": {
+          "enum": [
+            "fit",
+            "stretch",
+            "crop"
+          ]
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "arcStart": {
+          "type": "number"
+        },
+        "arcSweep": {
+          "type": "number"
+        },
+        "stroke": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 512
+        },
+        "reverse": {
+          "type": "boolean"
+        },
+        "precision": {
+          "type": "integer",
+          "minimum": -1,
+          "maximum": 4
+        },
+        "overflow": {
+          "enum": [
+            "legacy",
+            "fit",
+            "clip"
+          ]
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    "binding": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "Binding"
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type",
+        "source"
+      ]
+    },
+    "visibility": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "Visibility"
+        },
+        "condition": {
+          "type": "string"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": -1,
+          "maximum": 15
+        }
+      },
+      "required": [
+        "type"
+      ]
+    }
+  }
+}

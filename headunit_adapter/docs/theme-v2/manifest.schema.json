@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Wuling Cluster Theme V2 / manifest",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "schemaVersion": {
+      "const": 2
+    },
+    "minRuntime": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2
+    },
+    "version": {
+      "type": "string"
+    },
+    "author": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "modelId": {
+      "type": "string"
+    },
+    "width": {
+      "type": "integer",
+      "minimum": 32,
+      "maximum": 4096
+    },
+    "height": {
+      "type": "integer",
+      "minimum": 32,
+      "maximum": 2160
+    },
+    "requiredSignals": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 512
+    },
+    "variants": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^variants/.+[.]json$"
+      }
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "schemaVersion",
+    "width",
+    "height"
+  ]
+}

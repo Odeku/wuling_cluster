@@ -26,9 +26,9 @@ object BizColors {
     val CardSub = Color(0xFF1D2532)
     val Border = Color(0xFF273142)
     val TextPrimary = Color(0xFFEEF2F7)
-    val TextSecondary = Color(0xFF8C9AB0)
-    val Accent = Color(0xFF2E73EA)
-    val AccentSoft = Color(0x292E73EA)
+    val TextSecondary = Color(0xFFADBBCD)
+    val Accent = Color(0xFF71E1CC)
+    val AccentSoft = Color(0x2271E1CC)
     val Ok = Color(0xFF1A9E74)
     val OkSoft = Color(0x281A9E74)
     val Warn = Color(0xFFD4882A)
@@ -39,7 +39,7 @@ object BizColors {
 
 private val BizDarkScheme = darkColorScheme(
     primary = BizColors.Accent,
-    onPrimary = Color.White,
+    onPrimary = Color(0xFF092725),
     background = BizColors.Bg,
     surface = BizColors.Card,
     onBackground = BizColors.TextPrimary,
@@ -81,7 +81,7 @@ fun BizPill(
         Text(
             text = text,
             color = fg,
-            fontSize = 12.sp,
+            fontSize = 15.sp,
             fontWeight = FontWeight.Medium,
             modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp),
         )
@@ -103,11 +103,11 @@ fun BizPrimaryButton(
         shape = RoundedCornerShape(10.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = containerColor,
-            contentColor = Color.White,
+            contentColor = if (containerColor == BizColors.Accent) Color(0xFF092725) else Color.White,
         ),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
     ) {
-        Text(text = text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Text(text = text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 

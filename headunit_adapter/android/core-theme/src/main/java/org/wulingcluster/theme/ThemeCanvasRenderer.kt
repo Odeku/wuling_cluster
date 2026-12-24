@@ -36,8 +36,31 @@ class ThemeCanvasRenderer {
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
+    fun preview(canvas: Canvas, theme: ThemePackage, state: StandardVehicleState, guides: Boolean = false, sampleVideo: Boolean = false) {
+        smoothSpeed = state.speedKmh.toFloat()
+        smoothPower = state.powerPct.toFloat()
+        canvas.save()
+        canvas.scale(canvas.width.toFloat() / theme.manifest.width, canvas.height.toFloat() / theme.manifest.height)
+        render(canvas, theme, state, false, guides)
+        if (sampleVideo) drawSlotSamples(canvas,theme,state)
+        render(canvas, theme, state, true, guides)
+        canvas.restore()
+    }
+
+    fun drawSlotSamples(c: Canvas, theme: ThemePackage, state: StandardVehicleState) {
+        for (w in theme.scene.ordered) {
+            if (w.type != WidgetType.VIDEO_SLOT || !theme.scene.shown(w, state)) continue
+            val box = RectF(w.x.toFloat(),w.y.toFloat(),(w.x+w.width).toFloat(),(w.y+w.height).toFloat())
+            fillPaint.color = 0xFF184457.toInt()
+            c.drawRoundRect(box,w.cornerRadius,w.cornerRadius,fillPaint)
+            textPaint.color = Color.WHITE
+            textPaint.textAlign = Paint.Align.CENTER
+            textPaint.textSize = 24f
+            c.drawText("模拟视频  ·  ${w.slotName}",box.centerX(),box.centerY(),textPaint)
+        }
+    }
+
     fun clearCache() {
-        bitmapCache.values.forEach { runCatching { it.recycle() } }
         bitmapCache.clear()
         fontCache.clear()
     }
@@ -54,8 +77,12 @@ class ThemeCanvasRenderer {
         safetyPassOnly: Boolean = false,
         showVideoSlotGuides: Boolean = false,
         selectedWidgetId: String? = null,
+        frozen: Boolean = false,
     ) {
-        if (!safetyPassOnly) {
+        if (frozen) {
+            smoothSpeed = state.speedKmh.toFloat()
+            smoothPower = state.powerPct.toFloat()
+        } else if (!safetyPassOnly) {
             // 平滑插值（约 30fps 下 120ms 追平目标值）
             smoothSpeed += (state.speedKmh - smoothSpeed) * 0.28f
             smoothPower += (state.powerPct - smoothPower) * 0.28f
@@ -63,13 +90,12 @@ class ThemeCanvasRenderer {
             if (kotlin.math.abs(state.powerPct - smoothPower) < 0.25f) smoothPower = state.powerPct.toFloat()
         }
 
-        val sorted = theme.widgets
-            .filter { it.visible && it.topSafety == safetyPassOnly }
-            .filter { it.pageFilter < 0 || it.pageFilter == state.curPage }
-            .sortedBy { it.zIndex }
-
-        for (w in sorted) {
+        val scene = theme.scene
+        for (w in scene.ordered) {
+            if (w.topSafety != safetyPassOnly || !scene.shown(w, state)) continue
+            if (w.opacity < 100) canvas.saveLayerAlpha(null, w.opacity * 255 / 100)
             drawWidget(canvas, theme, w, state, showVideoSlotGuides)
+            if (w.opacity < 100) canvas.restore()
             if (selectedWidgetId != null && w.id == selectedWidgetId) {
                 strokePaint.color = Color.parseColor("#38BDF8")
                 strokePaint.strokeWidth = 3f
@@ -94,11 +120,13 @@ class ThemeCanvasRenderer {
         val dark = state.themeDark
         val dst = RectF(w.x.toFloat(), w.y.toFloat(), (w.x + w.width).toFloat(), (w.y + w.height).toFloat())
 
+        val asset = if (dark) w.assetDark.ifBlank { w.assetLight } else w.assetLight.ifBlank { w.assetDark }
         when (w.type) {
+            WidgetType.GROUP -> Unit
             WidgetType.BACKGROUND -> {
-                val bmp = loadThemeBitmap(theme, if (dark) w.assetDark else w.assetLight)
+                val bmp = loadThemeBitmap(theme, asset)
                 if (bmp != null) {
-                    canvas.drawBitmap(bmp, null, dst, imgPaint)
+                    image(canvas, bmp, dst, w)
                 } else {
                     val base = parseColorSafe(if (dark) w.colorDark else w.colorLight, if (dark) 0xFF080D15.toInt() else 0xFFEEF2F7.toInt())
                     val topC = adjustBrightness(base, if (dark) 1.15f else 1.03f)
@@ -111,9 +139,9 @@ class ThemeCanvasRenderer {
 
             WidgetType.IMAGE -> {
                 if (w.lampKey.isNotEmpty() && !state.hasLamp(w.lampKey)) return
-                val bmp = loadThemeBitmap(theme, if (dark) w.assetDark else w.assetLight)
+                val bmp = loadThemeBitmap(theme, asset)
                 if (bmp != null) {
-                    canvas.drawBitmap(bmp, null, dst, imgPaint)
+                    image(canvas, bmp, dst, w)
                 }
             }
 
@@ -144,44 +172,39 @@ class ThemeCanvasRenderer {
                     Paint.Align.RIGHT -> dst.right
                     else -> dst.centerX()
                 }
+                if (w.overflow == "fit") {
+                    val factor = min(dst.width() / textPaint.measureText(text).coerceAtLeast(1f), dst.height() / textPaint.fontSpacing)
+                    textPaint.textSize *= factor.coerceAtMost(1f)
+                }
                 val fm = textPaint.fontMetrics
                 val ty = dst.centerY() - (fm.ascent + fm.descent) / 2f
+                canvas.save()
+                if (w.overflow != "legacy") canvas.clipRect(dst)
                 canvas.drawText(text, tx, ty, textPaint)
+                canvas.restore()
             }
 
             WidgetType.ARC_GAUGE -> {
-                val pad = 12f
-                val oval = RectF(dst.left + pad, dst.top + pad, dst.right - pad, dst.bottom - pad)
-                strokePaint.strokeWidth = 12f
+                val pad = w.stroke.coerceAtMost(min(dst.width(), dst.height()) / 3)
+                val oval = RectF(dst).apply { inset(pad, pad) }
+                strokePaint.strokeWidth = pad
                 strokePaint.strokeCap = Paint.Cap.ROUND
                 strokePaint.color = if (dark) 0xFF1E293B.toInt() else 0xFFCBD5E1.toInt()
-                canvas.drawArc(oval, 138f, 264f, false, strokePaint)
-
-                val accent = parseColorSafe(w.accentColor, 0xFF2F7CF6.toInt())
-                if (w.binding == "power_pct") {
-                    val norm = (smoothPower / 100f).coerceIn(-1f, 1f)
-                    strokePaint.color = when {
-                        norm < -0.02f -> 0xFF18A979.toInt()
-                        norm > 0.65f -> 0xFFE67E22.toInt()
-                        else -> accent
-                    }
-                    val mid = 228f
-                    val sweep = norm * 132f
-                    canvas.drawArc(oval, mid, sweep, false, strokePaint)
-                } else {
-                    val pct = (smoothSpeed / 180f).coerceIn(0f, 1f)
-                    strokePaint.color = accent
-                    canvas.drawArc(oval, 138f, 264f * pct, false, strokePaint)
+                canvas.drawArc(oval, w.arcStart, w.arcSweep, false, strokePaint)
+                val raw = numeric(w, state) ?: return
+                val pct = fraction(w, raw)
+                val zero = fraction(w, 0f)
+                strokePaint.color = when {
+                    w.binding == "power_pct" && raw < -2 -> 0xFF18A979.toInt()
+                    w.binding == "power_pct" && raw > 65 -> 0xFFE67E22.toInt()
+                    else -> parseColorSafe(w.accentColor, 0xFF2F7CF6.toInt())
                 }
+                canvas.drawArc(oval, w.arcStart + zero * w.arcSweep, (pct - zero) * w.arcSweep, false, strokePaint)
             }
 
             WidgetType.PROGRESS_BAR -> {
-                val pct = when (w.binding) {
-                    "soc" -> (state.soc / 100f).coerceIn(0f, 1f)
-                    "fuel_bars" -> (state.fuelBars / 8f).coerceIn(0f, 1f)
-                    else -> 0.5f
-                }
-                val r = dst.height() / 2f
+                val pct = fraction(w, numeric(w, state) ?: return)
+                val r = min(w.cornerRadius, dst.height() / 2f)
                 fillPaint.color = if (dark) 0xFF1E293B.toInt() else 0xFFCBD5E1.toInt()
                 canvas.drawRoundRect(dst, r, r, fillPaint)
                 fillPaint.color = if (w.binding == "soc" && state.soc <= 20) 0xFFEF4444.toInt()
@@ -207,9 +230,9 @@ class ThemeCanvasRenderer {
                     }
                     return
                 }
-                val bmp = loadThemeBitmap(theme, if (dark) w.assetDark else w.assetLight)
+                val bmp = loadThemeBitmap(theme, asset)
                 if (bmp != null) {
-                    canvas.drawBitmap(bmp, null, dst, imgPaint)
+                    image(canvas, bmp, dst, w)
                 } else if (w.lampKey == "turn_left" || w.lampKey == "turn_right") {
                     textPaint.color = 0xFF18A979.toInt()
                     textPaint.textSize = 24f
@@ -246,6 +269,20 @@ class ThemeCanvasRenderer {
                 }
             }
         }
+    }
+
+    private fun image(c: Canvas, bmp: Bitmap, dst: RectF, w: ThemeWidget) {
+        c.save()
+        c.clipRect(dst)
+        val rect = RectF(dst)
+        if (w.imageFit != "stretch") {
+            val sx = dst.width() / bmp.width
+            val sy = dst.height() / bmp.height
+            val scale = if (w.imageFit == "crop") max(sx, sy) else min(sx, sy)
+            rect.inset((dst.width() - bmp.width * scale) / 2, (dst.height() - bmp.height * scale) / 2)
+        }
+        c.drawBitmap(bmp, null, rect, imgPaint)
+        c.restore()
     }
 
     private fun drawGearStrip(canvas: Canvas, dst: RectF, gear: String, dark: Boolean, accent: Int, fontSize: Float) {
@@ -387,6 +424,17 @@ class ThemeCanvasRenderer {
         }
     }
 
+    private fun fraction(w: ThemeWidget, value: Float): Float =
+        ((value - w.min) / (w.max - w.min).coerceAtLeast(0.001f)).coerceIn(0f, 1f).let {
+            if (w.reverse) 1f - it else it
+        }
+
+    private fun numeric(w: ThemeWidget, s: StandardVehicleState) = when (w.binding) {
+        "speed_kmh" -> smoothSpeed
+        "power_pct" -> smoothPower
+        else -> Signals.number(w.binding, s)
+    }
+
     private fun resolveBindingText(w: ThemeWidget, st: StandardVehicleState): String {
         val raw: Any = when (w.binding) {
             "" -> return w.format
@@ -399,6 +447,7 @@ class ThemeCanvasRenderer {
             "soc" -> st.soc
             "soc_range" -> return "SOC ${st.soc}% · 纯电 ${st.evRangeKm} km"
             "ev_range" -> st.evRangeKm
+            "fuel_bars" -> if (st.powertrain == "PHEV") st.fuelBars else "--"
             "fuel_range" -> if (st.powertrain == "PHEV") st.fuelRangeKm else "--"
             "gear" -> st.gear
             "gear_strip" -> st.gear
@@ -426,12 +475,15 @@ class ThemeCanvasRenderer {
             "tire_temp_3" -> st.tireTempC[3]
             else -> ""
         }
-        return runCatching { String.format(w.format, raw.toString()) }.getOrDefault(raw.toString())
+        val value = if (w.precision < 0) raw.toString() else numeric(w, st)?.let {
+            String.format(java.util.Locale.ROOT, "%.${w.precision}f", it)
+        } ?: raw.toString()
+        return w.format.replace("%s", value).replace("%%", "%")
     }
 
     private fun loadThemeBitmap(theme: ThemePackage, relPath: String): Bitmap? {
         if (relPath.isBlank() || theme.rootDirPath.isBlank()) return null
-        val full = File(theme.rootDirPath, relPath)
+        val full = File(theme.rootDirPath).child(relPath)
         if (!full.isFile) return null
         val key = "${full.absolutePath}@${full.lastModified()}"
         return bitmapCache.computeIfAbsent(key) {
@@ -441,10 +493,11 @@ class ThemeCanvasRenderer {
 
     private fun resolveTypeface(theme: ThemePackage, fontPath: String, bold: Boolean): Typeface {
         if (fontPath.isNotBlank() && theme.rootDirPath.isNotBlank()) {
-            val full = File(theme.rootDirPath, fontPath)
+            val full = File(theme.rootDirPath).child(fontPath)
             if (full.isFile) {
-                return fontCache.computeIfAbsent(full.absolutePath) {
-                    runCatching { Typeface.createFromFile(full) }.getOrDefault(Typeface.DEFAULT)
+                return fontCache.computeIfAbsent(full.absolutePath + ":" + bold) {
+                    val face = runCatching { Typeface.createFromFile(full) }.getOrDefault(Typeface.DEFAULT)
+                    if (bold && !face.isBold && face.weight < 600) Typeface.create(face, Typeface.BOLD) else face
                 }
             }
         }

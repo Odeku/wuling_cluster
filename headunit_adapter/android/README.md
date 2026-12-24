@@ -2,6 +2,19 @@
 
 面向五菱系列车型的车机 Android 端仪表聚合基座与开放平台（默认适配 Android 9 / API 28，`arm64-v8a` / `armeabi-v7a`，`1920×1080` 横屏简约商务界面）。
 
+## V2 主题工作室
+
+首页只保留主题预览、投屏与模式选择。诊断和应用接入位于“设置”。在“更换主题”中可以从空白或副本开始，点击名称可改名。使用“＋ 新建”建立节点。长按树节点拖动可调整层序，拖入分组可改变父级。画布上长按可选重叠对象。点击左下角比例恢复 1∶1，双指缩放与平移。属性数值支持直接输入和步进调整。
+
+“模拟车况”只作用于编辑预览。草稿自动保存在应用私有目录，“应用”才切换仪表。使用中的主题和上一版本会以副本打开。“我的主题”支持回退。查看[主题包格式、信号字典与示例](../docs/theme-v2/README.md)。
+
+缺少系统文件选择器时可以直接在内置素材库选择。各车机的实际路径以素材库显示为准，Android 外部应用目录下的约定为
+
+- `import_themes/` 存放 .wctheme.zip
+- `import_assets/images/` 存放 PNG、WebP 或 JPEG
+- `import_assets/fonts/` 存放 TTF 或 OTF
+- `exports/` 存放导出的可编辑单文件主题
+
 ## 模块结构
 
 ```text
@@ -35,8 +48,9 @@ headunit_adapter/android/
 
 ```bash
 # 编译基座 APK 与独立 Demo APK
-gradle :app:assembleDebug :demo-client:assembleDebug
+gradle :app:assembleDebug :demo-client:assembleDebug :core-theme:testDebugUnitTest :app:lintDebug
 
 # 配合离线模拟器 cluster_simulator 联调真机/台架车机
-adb forward tcp:10010 tcp:10010 && adb forward tcp:10011 tcp:10011
+adb -s "$SERIAL" forward --no-rebind tcp:10010 tcp:10010
+adb -s "$SERIAL" forward --no-rebind tcp:10011 tcp:10011
 ```

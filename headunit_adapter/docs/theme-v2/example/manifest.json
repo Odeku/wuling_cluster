@@ -1,0 +1,12 @@
+{
+  "id": "example_travel",
+  "name": "远行 · 示例",
+  "width": 1280,
+  "height": 480,
+  "schemaVersion": 2,
+  "minRuntime": 2,
+  "version": "1.0.0",
+  "requiredSignals": [
+    "vehicle.speed"
+  ]
+}

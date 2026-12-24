@@ -82,6 +82,7 @@ class F510sAdapter(
         runCatching { srv10010?.close() }
         runCatching { srv10011?.close() }
         runCatching { sock10010?.close() }
+        runCatching { sock10011?.close() }
         srv10010 = null
         srv10011 = null
         sock10010 = null
@@ -173,6 +174,7 @@ class F510sAdapter(
     override fun currentLink(): ClusterLinkSnapshot = linkRef.get()
     override fun currentState(): StandardVehicleState = stateRef.get()
 
+    @Synchronized
     private fun updateLink(block: (ClusterLinkSnapshot) -> ClusterLinkSnapshot) {
         val next = block(linkRef.get())
         linkRef.set(next)
@@ -257,11 +259,7 @@ class F510sAdapter(
                     Xg10Protocol.MSG_HELLO_TELEMETRY -> {
                         val t = Xg10Protocol.parseTelemetry(frame.payload) ?: continue
                         val prevLink = linkRef.get()
-                        val dev = prevLink.deviceInfo.copy(
-                            screenWidth = t.screenW,
-                            screenHeight = t.screenH,
-                            caps = t.caps,
-                        )
+
                         // 仅在本次连接收到首包之后且非 SET_GATE 水印期间，才把仪表 allow_disp 翻转记为用户手势操作
                         if (seenFirstTelemThisConn && !gateSplashInFlight && t.animDone && t.allowDisp != prevLink.allowDisp) {
                             desiredGateOn = t.allowDisp
@@ -278,7 +276,7 @@ class F510sAdapter(
                                 sessionReady = sessionActive,
                                 clusterDecodedFrames = t.decodedFrames,
                                 clusterErrFrames = t.errFrames,
-                                deviceInfo = dev,
+                                deviceInfo = it.deviceInfo.copy(screenWidth=t.screenW, screenHeight=t.screenH, caps=t.caps),
                             )
                         }
                         val st = stateRef.get().copy(

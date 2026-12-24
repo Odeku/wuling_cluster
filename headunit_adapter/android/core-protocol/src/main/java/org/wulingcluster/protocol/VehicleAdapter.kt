@@ -53,7 +53,11 @@ interface VehicleAdapterListener {
     fun onProtocolLog(level: String, message: String)
 }
 
-interface VehicleAdapter {
+interface VehicleAdapter : ClusterDriver {
+    fun currentState(): StandardVehicleState
+}
+
+interface ClusterDriver {
     fun start()
     fun stop()
     fun setPersistEnabled(enabled: Boolean, playSplashOnRestore: Boolean)
@@ -63,5 +67,4 @@ interface VehicleAdapter {
     fun sendVideoFrame(jpegBytes: ByteArray, wantAck: Boolean = false): Boolean
     fun sendPing()
     fun currentLink(): ClusterLinkSnapshot
-    fun currentState(): StandardVehicleState
 }

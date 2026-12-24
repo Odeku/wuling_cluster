@@ -23,6 +23,8 @@ import java.util.concurrent.atomic.AtomicReference
  * 4. 原生 C++ 零拷贝 RGBA→NV21 + 系统 libjpeg-turbo 编码严格 Baseline SOF0 YUV420 (4:2:0) JPEG 推送到 10010
  */
 class ClusterCompositorEngine(
+    private val width: Int,
+    private val height: Int,
     private val adapter: VehicleAdapter,
     private val videoManager: ExternalVideoManager,
     private val onPreviewFrame: (Bitmap) -> Unit,
@@ -65,8 +67,8 @@ class ClusterCompositorEngine(
             ClusterOutputMode.OEM_PIP -> {
                 val active = videoManager.firstActiveLayer()
                 val slot = activeThemeRef.get()?.findVideoSlot("center")
-                val x = ((active?.x ?: slot?.x ?: 320) and 0xFFFE)
-                val y = ((active?.y ?: slot?.y ?: 48) and 0xFFFE)
+                val x = ((active?.x ?: slot?.x ?: width / 4) and 0xFFFE).coerceIn(0, width - 32)
+                val y = ((active?.y ?: slot?.y ?: height / 10) and 0xFFFE).coerceIn(0, height - 32)
                 adapter.configureSession(x, y, ClusterOutputMode.OEM_PIP)
             }
             ClusterOutputMode.OEM_HUD -> {
@@ -91,14 +93,14 @@ class ClusterCompositorEngine(
     }
 
     private fun runLoop() {
-        val canvasBitmap = Bitmap.createBitmap(1280, 480, Bitmap.Config.ARGB_8888)
-        val previewBitmap = Bitmap.createBitmap(640, 240, Bitmap.Config.ARGB_8888)
+        val canvasBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val previewBitmap = Bitmap.createBitmap(width / 2, height / 2, Bitmap.Config.ARGB_8888)
         val mainCanvas = Canvas(canvasBitmap)
         val previewCanvas = Canvas(previewBitmap)
-        val previewSrc = Rect(0, 0, 1280, 480)
-        val previewDst = Rect(0, 0, 640, 240)
+        val previewSrc = Rect(0, 0, width, height)
+        val previewDst = Rect(0, 0, width / 2, height / 2)
 
-        val nv21Buf = ByteArray(1280 * 480 * 3 / 2)
+        val nv21Buf = ByteArray(width * height * 3 / 2)
         val jpegBaos = ByteArrayOutputStream(96 * 1024)
         var lastPreviewMs = 0L
         var lastPingMs = 0L
@@ -115,6 +117,7 @@ class ClusterCompositorEngine(
             if (theme != null) {
                 when (mode) {
                     ClusterOutputMode.FULL_THEME -> {
+                        mainCanvas.drawColor(Color.BLACK)
                         // Layer 0-1: 资产主题底图与仪表组件
                         themeRenderer.render(
                             canvas = mainCanvas,
@@ -123,6 +126,7 @@ class ClusterCompositorEngine(
                             safetyPassOnly = false,
                             showVideoSlotGuides = showSlotGuidesInPreview,
                         )
+                        if (!showSafetyOverlay) themeRenderer.render(mainCanvas, theme, state, safetyPassOnly = true)
                         // Layer 2: 第三方外部视频层合成
                         extLayers = videoManager.compositeOnto(mainCanvas)
                         // Layer 3: 安全置顶层（转向灯/车速/顶部告警防遮挡）
@@ -150,9 +154,18 @@ class ClusterCompositorEngine(
 
             // 推流编码（仅当 10010 会话就绪时编码推送，未连接时仍保持 UI 实时预览）
             val link = adapter.currentLink()
+            if (link.animDone && (link.deviceInfo.screenWidth != width || link.deviceInfo.screenHeight != height)) {
+                if (link.sessionReady) adapter.requestGate(false, false)
+                Thread.sleep(100)
+                continue
+            }
             var encodeMs = 0f
             var jpegKb = 0f
             if (link.port10010Connected && link.allowDisp && link.animDone) {
+                if (mode == ClusterOutputMode.OEM_PIP && link.sessionReady) {
+                    val box = computeEncodeRegion(mode, theme)
+                    adapter.configureSession(box[0], box[1], mode)
+                }
                 if (!link.sessionReady) {
                     applySessionForMode(mode)
                 } else {
@@ -202,14 +215,14 @@ class ClusterCompositorEngine(
 
     private fun computeEncodeRegion(mode: ClusterOutputMode, theme: ThemePackage?): IntArray {
         if (mode != ClusterOutputMode.OEM_PIP) {
-            return intArrayOf(0, 0, 1280, 480)
+            return intArrayOf(0, 0, width, height)
         }
         val active = videoManager.firstActiveLayer()
         val slot = theme?.findVideoSlot("center")
-        val x = ((active?.x ?: slot?.x ?: 320) and 0xFFFE).coerceIn(0, 1248)
-        val y = ((active?.y ?: slot?.y ?: 48) and 0xFFFE).coerceIn(0, 448)
-        val rawW = (active?.width ?: slot?.width ?: 640).coerceAtMost(1280 - x)
-        val rawH = (active?.height ?: slot?.height ?: 384).coerceAtMost(480 - y)
+        val x = ((active?.x ?: slot?.x ?: width / 4) and 0xFFFE).coerceIn(0, width - 32)
+        val y = ((active?.y ?: slot?.y ?: height / 10) and 0xFFFE).coerceIn(0, height - 32)
+        val rawW = (active?.width ?: slot?.width ?: width / 2).coerceAtMost(width - x)
+        val rawH = (active?.height ?: slot?.height ?: height * 4 / 5).coerceAtMost(height - y)
         // 对齐 16 像素（符合实车硬解最佳规范）
         val w = (rawW and 0xFFF0).coerceAtLeast(32)
         val h = (rawH and 0xFFF0).coerceAtLeast(32)

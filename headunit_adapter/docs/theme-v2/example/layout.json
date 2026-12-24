@@ -1,0 +1,130 @@
+{
+  "nodes": [
+    {
+      "id": "bg",
+      "label": "背景",
+      "parentId": "",
+      "topSafety": false,
+      "zIndex": 0,
+      "transform": {
+        "x": 0,
+        "y": 0,
+        "width": 1280,
+        "height": 480
+      },
+      "components": [
+        {
+          "type": "BACKGROUND",
+          "colorDark": "#0A1724",
+          "colorLight": "#E7F0F4"
+        }
+      ]
+    },
+    {
+      "id": "drive",
+      "label": "车速组",
+      "parentId": "",
+      "topSafety": false,
+      "zIndex": 10,
+      "transform": {
+        "x": 480,
+        "y": 110,
+        "width": 320,
+        "height": 250
+      },
+      "components": [
+        {
+          "type": "GROUP"
+        }
+      ]
+    },
+    {
+      "id": "speed",
+      "label": "数字",
+      "parentId": "drive",
+      "topSafety": true,
+      "zIndex": 10,
+      "transform": {
+        "x": 0,
+        "y": 0,
+        "width": 320,
+        "height": 180
+      },
+      "components": [
+        {
+          "type": "TEXT",
+          "fontSize": 136,
+          "bold": true,
+          "format": "%s",
+          "overflow": "fit"
+        },
+        {
+          "type": "Binding",
+          "source": "vehicle.speed"
+        }
+      ]
+    },
+    {
+      "id": "unit",
+      "label": "单位",
+      "parentId": "drive",
+      "topSafety": true,
+      "zIndex": 10,
+      "transform": {
+        "x": 0,
+        "y": 180,
+        "width": 320,
+        "height": 56
+      },
+      "components": [
+        {
+          "type": "TEXT",
+          "fontSize": 32,
+          "format": "km/h"
+        }
+      ]
+    },
+    {
+      "id": "energy",
+      "label": "剩余电量",
+      "parentId": "",
+      "topSafety": false,
+      "zIndex": 10,
+      "transform": {
+        "x": 100,
+        "y": 388,
+        "width": 1080,
+        "height": 12
+      },
+      "components": [
+        {
+          "type": "PROGRESS_BAR",
+          "accentColor": "#28B797"
+        },
+        {
+          "type": "Binding",
+          "source": "battery.soc"
+        }
+      ]
+    },
+    {
+      "id": "lamps",
+      "label": "指示灯",
+      "parentId": "",
+      "topSafety": true,
+      "zIndex": 10,
+      "transform": {
+        "x": 40,
+        "y": 5,
+        "width": 1200,
+        "height": 42
+      },
+      "components": [
+        {
+          "type": "LAMP",
+          "lampKey": "ALL_STRIP"
+        }
+      ]
+    }
+  ]
+}

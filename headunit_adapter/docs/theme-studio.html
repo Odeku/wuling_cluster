@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>星光 S · 仪表主题工作室 | 交互原型</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0c1016;color:#f2f6ff;font:17px/1.5 "Noto Sans CJK SC","Microsoft YaHei",sans-serif;--mint:#71e1cc;--fg:#abb8ca;--line:#2b343f;--p:#171d26;color-scheme:dark}button,input,select{font:inherit;color:inherit;background:#242d39;min-height:48px;border:1px solid transparent;border-radius:10px;padding:0 17px;cursor:pointer}button:hover,select:hover,input:focus{border-color:var(--mint)}button:disabled{opacity:.35;cursor:default}.main{background:var(--mint);color:#0c2c29;font-weight:700}.bare{background:transparent;color:var(--fg)}.active{color:var(--mint);background:#193a3b}h1,h2,h3,p{margin:0}h2{font-size:22px}h3{font-size:18px}small,.sub{color:var(--fg);font-size:15px}.mint{color:var(--mint)}.row,header,.section,.group{display:flex;align-items:center;gap:12px}.between,header{justify-content:space-between}header{height:80px;border-bottom:1px solid var(--line);padding:0 26px;background:#141a22}header strong{font-size:21px}.group{gap:4px;background:#10161e;padding:4px;border-radius:12px}.group button{min-height:44px}.logo{width:38px;height:38px}.home{max-width:1660px;padding:3vh 4vw;margin:auto;display:flex;flex-direction:column;gap:2.6vh}.home h1{font-size:clamp(26px,2.1vw,40px);font-weight:600}.home button{min-height:56px;padding:0 24px;font-size:19px}.display{border:1px solid #354354;background:#0e1722;border-radius:20px;overflow:hidden;box-shadow:0 16px 42px #0003}.home .display{width:min(100%,145vh);margin:auto}.home svg{display:block}.home .between{width:min(100%,145vh);margin:auto}.work{display:grid;grid-template-columns:clamp(260px,17vw,330px) 1fr clamp(334px,23vw,425px);height:calc(100dvh - 80px)}aside{background:var(--p);overflow:auto;scrollbar-width:thin;border-right:1px solid var(--line)}aside:last-child{border-left:1px solid var(--line);border-right:0}.section{justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--line);min-height:74px}.tree{padding:8px 10px}.tree button{background:transparent;padding:0 6px;min-width:38px;min-height:44px}.tree .entry{display:flex;gap:4px;align-items:center;border-radius:8px;margin:2px 0;min-height:50px;cursor:pointer}.entry:hover{background:#222e39}.entry.sel{color:var(--mint);background:#20403f}.entry span{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.entry i{font:20px Arial;width:28px;text-align:center;color:var(--fg)}.entry svg{width:21px;vertical-align:middle}.ins{padding:18px 20px;border-bottom:1px solid var(--line);display:grid;gap:12px}.ins label{display:flex;align-items:center;justify-content:space-between;gap:6px;color:var(--fg);font-size:16px}.ins input,.ins select{width:66%;min-width:0;color:#eee;padding:4px 10px}.ins input[type=color]{padding:6px;height:48px}.ins input[type=checkbox]{width:24px;accent-color:var(--mint)}.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px 18px}.grid label{background:#242d39;border-radius:9px;padding-left:14px}.grid input{width:75%;text-align:right}.stage{min-width:0;display:flex;flex-direction:column}.tools{display:flex;justify-content:space-between;align-items:center;padding:12px 18px;gap:10px;flex-wrap:wrap}.tools button{padding:0 13px}.desk{background:radial-gradient(#212932 1px,transparent 1.4px) center/20px 20px;flex:1;display:grid;place-items:center;min-height:0;overflow:hidden;padding:18px}.paper{width:100%;aspect-ratio:8/3;max-width:calc((100dvh - 310px)* 2.66667);position:relative}.paper svg{display:block;touch-action:none;box-shadow:0 6px 22px #0005;outline:1px solid #435566;user-select:none}.paper:before{content:'1280 × 480';position:absolute;top:-32px;font:15px/24px monospace;color:var(--fg)}.foot{padding:16px 22px;background:#121820;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px}.hint{color:var(--fg);font-size:15px}.editing{color:#ffc480}.chip{border:1px solid #4d665f;padding:4px 12px;border-radius:18px;color:var(--mint);font-size:15px}.fill{flex:1}.wide{width:100%}.stage .display{width:min(94%,180vh)}dialog{background:#1b232d;border:1px solid #3a4859;border-radius:18px;color:white;padding:26px;max-width:min(520px,92vw);width:100%}dialog::backdrop{background:#03070bab}dialog p{margin:16px 0;color:var(--fg)}dialog .grid{margin-top:20px}#toast{position:fixed;bottom:28px;left:50%;transform:translateX(-50%);background:#e4faf7;color:#113532;padding:12px 20px;border-radius:12px;z-index:3;pointer-events:none}#toast:empty{display:none}.narrow{display:none}
+@media(max-width:1450px){body{font-size:16px}.work{grid-template-columns:236px 1fr 304px}.section,.ins{padding:12px 14px}.tools{padding:10px}.tools button,button{padding:0 11px}.tools .sub,.foot .optional{display:none}.desk{padding:14px}header{padding:0 15px}.row{gap:8px}.home .display,.home .between{width:min(100%,136vh)}}
+@media(max-width:1199px),(max-height:610px){.work{display:block;height:auto;position:relative}.work aside{display:none}.work aside.open{display:block;position:absolute;top:0;bottom:0;left:0;z-index:2;width:min(340px,90vw);box-shadow:0 0 36px #0008}.work aside.open:last-child{right:0;left:auto}.narrow{display:inline-block}.stage{height:calc(100dvh - 80px);min-height:440px}.optional{display:none}.paper{max-width:calc((100dvh - 295px)*2.6667)}}
+@media(max-width:780px){header strong,header .chip,.hint,.phonehide{display:none}header{padding:0 8px;gap:4px;height:68px}.home .between{flex-wrap:wrap;gap:16px}.home button{font-size:16px;padding:0 10px}.row{gap:5px}button,.tools button{padding:0 9px}.home{padding:20px 12px}.home .group{width:100%}.home .group button{flex:1}.stage{height:calc(100dvh - 68px)}.foot{padding:12px}.group button{min-height:42px}.paper{max-width:100%}.tools .group{gap:0}.tools{gap:4px}header button{font-size:14px;padding:0 6px}}
+@media(max-height:740px) and (min-width:781px){.home{gap:12px;padding:12px}.home .display,.home .between{width:min(94%,calc((100dvh - 262px)*2.6667))}.home h1{font-size:24px}.home button{min-height:48px;font-size:16px;padding:0 14px}}
+@media(min-width:1200px) and (min-height:611px){.work.focus{grid-template-columns:1fr}.work.focus aside{display:none}.focus .paper{max-width:calc((100dvh - 302px)*2.6667)}}
+@media(max-width:1199px),(max-height:610px){#wideBtn{display:none}}
+</style>
+<div id="app"></div><dialog id="pop"></dialog><div id="toast"></div>
+<input type="file" hidden id="asset" accept="image/jpeg,image/png,image/webp"><input type="file" hidden id="font" accept=".ttf,.otf">
+<script>
+const $=id=>document.getElementById(id),esc=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;')
+const icon='<svg class="logo" viewBox="0 0 40 40" fill="none" stroke="#71e1cc" stroke-width="3.5" stroke-linecap="round"><path d="M5 30a17 17 0 1 1 30 0M20 24l9-12"/><circle cx="20" cy="24" r="3"/></svg>'
+const svg=(s)=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">'+s+'</svg>'
+const eye=svg('<path d="M2 12Q12 -2 22 12Q12 26 2 12Z"/><circle cx="12" cy="12" r="3"/>')
+const car='<defs><linearGradient id="metal" x2="0" y2="1"><stop stop-color="#adc3d1"/><stop offset=".28" stop-color="#486379"/><stop offset=".64" stop-color="#6f94ad"/><stop offset="1" stop-color="#162333"/></linearGradient></defs><ellipse cx="68" cy="89" rx="65" ry="6" fill="#02060d" opacity=".7"/><path fill="#090e18" d="M7 52H27V89H8Z M109 52H129V89H109Z"/><path d="M5 70L8 38 24 8Q68 -1 112 8L128 38 131 70 121 83H15Z" fill="url(#metal)" stroke="#abc0cc"/><path d="M16 35L27 12Q68 5 109 12L120 35Z" fill="#132334"/><path d="M10 42Q68 48 126 42L122 53H14Z" fill="#180f18"/><path d="M12 45L34 50H102L124 45" stroke="#ff615b" fill="none" stroke-width="3"/><rect x="52" y="58" width="32" height="9" rx="2" fill="#96b3cb"/><path fill="#101a25" d="M12 71H124L116 81H20Z"/>'
+function node(id,name,type,x,y,w,h,extra={}){return {id,name,type,x,y,w,h,size:36,binding:'固定文字',text:'新文字',color:'#edf5ff',dayColor:'#102538',font:'Arial',bold:true,visible:true,...extra}}
+const initial=[
+node(1,'行车信息','组',900,182,260,202),
+node(2,'车速数字','文字',0,0,260,160,{parent:1,binding:'车速',size:150,safety:true}),
+node(3,'车速单位','文字',68,154,124,43,{parent:1,text:'km/h',size:30,color:'#abc4d6',bold:false}),
+node(4,'中央车模','图片',572,338,136,96,{car:true}),
+node(5,'行程信息','组',62,156,340,190),
+node(6,'行程标题','文字',0,0,340,54,{parent:5,text:'本次行程',size:24,color:'#a8bed4',bold:false}),
+node(7,'小计里程','文字',0,52,340,82,{parent:5,binding:'小计里程',size:60}),
+node(8,'里程单位','文字',0,140,340,40,{parent:5,text:'km',size:25,color:'#a8bed4',bold:false}),
+node(9,'剩余电量','文字',44,428,108,48,{binding:'电量',size:28,color:'#70e0c7'}),
+node(10,'视频槽位','视频槽',320,48,640,384,{visible:false})]
+let nodes=structuredClone(initial),applied=structuredClone(nodes),saved=JSON.stringify(nodes),sel=2,day=false,scene=0,historyList=[],future=[],fold=new Set(),timer,view='',drag=null,fonts=['Arial','monospace','serif'],mode=0
+const choices=['行驶','驻车','低电量'],modes=['全屏主题','局部开窗','HUD 叠加'],values={'车速':['86','0','36'],'电量':['74%','76%','12%'],'小计里程':['38.6','0.0','132.7'],'挡位':['D','P','D'],'功率':['24 kW','0 kW','−8 kW']}
+function toast(msg){$('toast').textContent=msg;clearTimeout(timer);timer=setTimeout(()=>$('toast').textContent='',2400)}
+function modal(title,html){$('pop').innerHTML='<div class="row between"><h2>'+title+'</h2><button onclick="closePop()">关闭</button></div>'+html;$('pop').showModal()}
+function closePop(){$('pop').close()}
+function btn(s,code,c=''){return '<button class="'+c+'" onclick="'+code+'">'+s+'</button>'}
+function tabs(labels,active,fn){return '<div class="group">'+labels.map((s,i)=>btn(s,fn+'('+i+')',i===active?'active':'bare')).join('')+'</div>'}
+function get(id,ns=nodes){return ns.find(n=>n.id===id)}
+function abs(n,ns=nodes){let p=get(n.parent,ns);return {...n,x:n.x+(p?.x||0),y:n.y+(p?.y||0),visible:n.visible&&p?.visible!==false}}
+function art(ns,edit=false,v=edit?scene:0){
+let ink=day?'#183140':'#eff6ff',muted=day?'#456175':'#a9bbce',teal=day?'#08786d':'#70e0c7'
+let out=`<svg viewBox="0 0 1280 480" width="100%" xmlns="http://www.w3.org/2000/svg">
+<defs><radialGradient id="bg" cx=".5" cy=".45" r=".75"><stop stop-color="${day?'#fcfeff':'#20384a'}"/><stop offset="1" stop-color="${day?'#d1e2ef':'#09111c'}"/></radialGradient>
+<linearGradient id="road" x2="0" y2="1"><stop stop-color="${teal}" stop-opacity="0"/><stop offset="1" stop-color="${teal}" stop-opacity=".16"/></linearGradient></defs>
+<path fill="url(#bg)" d="M0 0H1280V480H0Z"/><path d="M582 135L368 480H912L698 135Z" fill="url(#road)"/>
+<path d="M596 165L448 480M684 165L832 480" stroke="${teal}" opacity=".3" stroke-width="4" stroke-dasharray="12 16 22 24 36 40 62 66"/>
+<path d="M460 400L586 169M820 400L694 169" stroke="${teal}" opacity=".14" stroke-width="2"/>
+<g fill="${ink}" text-anchor="middle" font-family="Arial,sans-serif"><text x="100" y="59" font-size="28">09:21</text>
+<text x="640" y="69" letter-spacing="22" font-size="29" fill="${muted}">${v===1?'<tspan fill="'+teal+'">P</tspan>RND':'PRN<tspan fill="'+teal+'">D</tspan>'}</text>
+<text x="1160" y="59" fill="${teal}" font-size="22" letter-spacing="3">READY</text>
+<text x="1150" y="463" font-size="26">230 km</text><path d="M160 452H298M890 452H1068" stroke="${muted}" opacity=".2" stroke-width="10" stroke-linecap="round"/><path d="M160 452h${v===2?16:104}" stroke="${teal}" stroke-width="10" stroke-linecap="round"/><path d="M890 452h118" stroke="#f0aa62" stroke-width="10" stroke-linecap="round"/>
+</g>`
+for(let r of [...ns].sort((a,b)=>+!!a.safety- +!!b.safety)){
+ let n=abs(r,ns); if(!n.visible||n.type==='组'||n.type==='空节点'||(!edit&&n.type==='视频槽'))continue
+ let {x,y,w,h,id}=n,content=''
+ if(n.type==='文字')content=`<text x="${w/2}" y="${h/2}" text-anchor="middle" dominant-baseline="central" font-size="${n.size}" fill="${day?n.dayColor:n.color}" font-family="${esc(n.font)},sans-serif" font-weight="${n.bold?700:400}">${esc(values[n.binding]?.[v]??n.text)}</text>`
+ if(n.type==='图片'){let pic=day?n.light||n.dark:n.dark||n.light;content=pic?`<image width="${w}" height="${h}" href="${pic}"/>`:n.car?`<svg width="${w}" height="${h}" viewBox="0 0 136 96">${car}</svg>`:`<rect width="${w}" height="${h}" fill="#63859b" rx="8"/><path d="M0 ${h}L${w*.35} ${h*.4}L${w*.52} ${h*.64}L${w*.72} ${h*.32}L${w} ${h}Z" fill="#96c8d0"/>`}
+ if(n.type==='视频槽')content=`<rect width="${w}" height="${h}" fill="#71e1cc11" stroke="#71e1cc" stroke-width="2" stroke-dasharray="9 6"/><text x="12" y="28" fill="${teal}" font-size="20">视频槽 · center</text>`
+ out+=`<g transform="translate(${x} ${y})">${content}${edit?'<rect data-id="'+id+'" width="'+w+'" height="'+h+'" fill="transparent" cursor="move"/>':''}</g>`
+}
+if(edit&&get(sel)){let {x,y,w,h,visible}=abs(get(sel));if(visible){
+out+=`<g stroke="${teal}" stroke-width="2"><rect ${get(sel).type==="组"||get(sel).type==="空节点" ? 'data-id="'+sel+'" cursor="move"':'pointer-events="none"'} x="${x}" y="${y}" width="${w}" height="${h}" fill="#70e0c70a"/>`+[[x,y],[x+w,y],[x,y+h],[x+w,y+h]].map(([a,b],i)=>`<rect x="${a-6}" y="${b-6}" width="12" height="12" fill="#0f1e27"/><rect data-id="${sel}" data-corner="${i}" x="${a-20}" y="${b-20}" width="40" height="40" fill="transparent" stroke="none" cursor="${i===1||i===2?"nesw":"nwse"}-resize"/>`).join('')+'</g>'}}
+return out+'</svg>'}
+
+function home(){
+ view='home';$('app').innerHTML=`<header><div class="row">${icon}<strong>星光 S</strong><span class="sub">仪表控制 · 离线原型</span></div><div class="row"><span class="chip">模拟连接</span>${btn('设置','settings()','bare')}</div></header>
+ <main class="home"><div class="row between"><div><p class="mint">当前主题</p><h1>星光 · 远行</h1></div><div class="row">${btn('编辑主题','editor()')}${btn('更换主题','library()','main')}</div></div>
+ <div class="display">${art(applied)}</div><div class="row between"><div class="row"><span class="sub optional">显示方式</span>${tabs(modes,mode,'setMode')}</div>${btn('恢复原车仪表','restore()')}</div></main>`
+}
+function setMode(i){mode=i;home();toast('模拟选择 · '+modes[i]+'，图中为主题预览')}
+function settings(){modal('设置','<p>显示偏好　 · 　上电恢复、欢迎画面</p><p>外部应用　 · 　视频画面、访问权限</p><p>连接诊断　 · 　车况、帧率、端口、日志</p><small>原型仅演示入口分类</small>')}
+function restore(){modal('恢复原车仪表','<p>暂停主题投屏，保留已保存的主题。</p>'+btn('模拟恢复','closePop();toast(\'已模拟恢复，未连接车辆\')','main wide'))}
+function library(){modal('我的主题','<p>星光 · 远行　 /　工作副本</p><div class="display">'+art(nodes)+'</div><p>本原型只包含一个可编辑示例。</p>'+btn('进入工作室','closePop();editor()','main wide'))}
+function editor(){
+ view='editor';$('app').innerHTML=`<header><div class="row">${btn('‹ 首页','home()','bare')}<strong>星光 · 远行</strong><span class="chip">离线原型</span><small class="optional" id="dirty"></small></div><div class="row">${btn('↶ 撤销','undo()','bare')}${btn('↷ 重做','redo()','bare')}${btn('保存草稿','save()')}${btn('应用','apply()','main')}</div></header>
+ <main class="work"><aside id="left"></aside><div class="stage"><div class="tools"><div class="row">${btn('节点','panel(0)','narrow')}<span class="sub">预览</span><div id="scene"></div></div><div class="row"><div id="day"></div><button id="wideBtn" onclick="this.textContent=document.querySelector('.work').classList.toggle('focus')?'恢复面板':'收起面板'">收起面板</button>${btn('属性','panel(1)','narrow')}</div></div>
+ <div class="desk"><div class="paper" id="paper"></div></div><div class="foot"><span class="hint">拖动调整位置 · 拖角缩放</span><span class="optional sub">模拟数据仅用于预览</span>${btn('预览效果','preview()')}</div></div><aside id="right"></aside></main>`
+ render()
+}
+function panel(i){$('left').classList.toggle('open',i===0);$('right').classList.toggle('open',i===1)}
+function render(){tree();inspector();repaint();$('scene').innerHTML=tabs(choices,scene,'setScene');$('day').innerHTML=tabs(['夜间','白天'],+day,'setDay')}
+function setScene(i){scene=i;repaint();$('scene').innerHTML=tabs(choices,scene,'setScene')}
+function setDay(i){day=!!i;render()}
+function repaint(){$('paper').innerHTML=art(nodes,true);$('dirty').textContent=saved===JSON.stringify(nodes)?'草稿已保存':'有未保存的修改';let b=document.querySelectorAll('header button');b[1].disabled=!historyList.length;b[2].disabled=!future.length}
+function tree(){const list=$('left'),scroll=list.scrollTop
+function branch(n){let group=n.type==='组',s=group?(fold.has(n.id)?'▸':'▾'):({'文字':'T','图片':'▧','空节点':'+','视频槽':'▣'}[n.type])
+return `<div class="entry ${n.id===sel?'sel':''}" style="padding-left:${n.parent?26:4}px"><button onclick="${group?'foldNode':'pick'}(${n.id})"><i>${s}</i></button><span onclick="pick(${n.id})" style="opacity:${n.visible?1:.55};line-height:48px">${esc(n.name)}</span><button title="显示或隐藏" onclick="toggle(${n.id})">${n.visible?eye:'—'}</button></div>`+(group&&!fold.has(n.id)?nodes.filter(m=>m.parent===n.id).map(branch).join(''):'')}
+list.innerHTML='<div class="section"><h2>节点</h2>'+btn('＋ 新建','addNode()')+btn('×','panel(-1)','narrow')+'</div><div class="tree">'+nodes.filter(n=>!n.parent).map(branch).join('')+'</div>';list.scrollTop=scroll}
+function foldNode(id){fold.has(id)?fold.delete(id):fold.add(id);tree()}
+function pick(id){sel=id;fold.delete(get(id).parent);render();$('right').scrollTop=0;panel(-1)}
+function toggle(id){snap();get(id).visible=!get(id).visible;render()}
+function snap(){historyList.push({nodes:structuredClone(nodes),sel});if(historyList.length>60)historyList.shift();future=[]}
+function moveHistory(from,to){if(!from.length)return;to.push({nodes,sel});let prev=from.pop();nodes=prev.nodes;sel=prev.sel;render()}
+function undo(){moveHistory(historyList,future)}function redo(){moveHistory(future,historyList)}
+function change(k,v){let n=get(sel);if(typeof n[k]==='number'){if(!Number.isFinite(v))return inspector();v=Math.round(Math.min(k==='size'?300:k==='h'?480:1280,Math.max(['w','h','size'].includes(k)?1:-1280,v)))}
+snap();n[k]=v;render()}
+function inspector(){let n=get(sel),box=$('right'),pos=box.scrollTop
+const field=(label,k,t='text')=>`<label>${label}<input id="prop${k}" type="${t}" value="${esc(n[k])}" ${t==='checkbox'&&n[k]?'checked':''} onchange="change('${k}',this.${t==='number'?'valueAsNumber':t==='checkbox'?'checked':'value'})"></label>`
+const select=(label,k,arr)=>`<label>${label}<select onchange="change('${k}',this.value)">${arr.map(v=>'<option '+(n[k]===v?'selected':'')+'>'+esc(v)+'</option>').join('')}</select></label>`
+let html='<div class="section"><h2>属性</h2><span class="mint">'+n.type+'</span>'+btn('×','panel(-1)','narrow')+'</div><div class="ins">'+field('名称','name')+'</div><div class="ins"><div class="row between"><h3>位置与尺寸</h3><small>'+(n.parent?'相对父节点':'画布')+' · px</small></div><div class="grid">'+field('X','x','number')+field('Y','y','number')+field('宽','w','number')+field('高','h','number')+'</div></div>'
+if(n.type==='文字')html+='<div class="ins"><h3>文字</h3>'+select('数据源','binding',['固定文字',...Object.keys(values)])+(n.binding==='固定文字'?field('内容','text'):'')+select('字体','font',fonts)+field('字号','size','number')+field(day?'日间颜色':'夜间颜色',day?'dayColor':'color','color')+field('粗体','bold','checkbox')+btn('从本机选择字体',"$('font').click()")+'</div>'
+if(n.type==='图片')html+='<div class="ins"><h3>图片</h3><small>未单独设置时，日夜共用一张图。</small>'+btn('选择夜间图','chooseImage(false)')+btn('选择白天图','chooseImage(true)')+'</div>'
+if(n.type==='视频槽')html+='<div class="ins"><h3>视频槽 · center</h3><small>虚线仅在编辑画布显示</small></div>'
+if(n.type==='组')html+='<div class="ins">'+btn('＋ 添加子节点','create('+sel+')')+'</div>'
+if(n.type==='空节点')html+='<div class="ins">'+btn('＋ 添加组件','addComponent()','main')+'</div>'
+if(n.type==='文字'||n.type==='图片')html+='<div class="ins">'+field('在视频上方显示','safety','checkbox')+'</div>'
+html+='<div class="ins">'+btn('删除节点','removeNode()','bare')+'</div>';box.innerHTML=html;box.scrollTop=pos}
+function addNode(){modal('新建节点','<p>新建空节点后，在属性栏添加组件。</p><div class="grid">'+btn('＋ 空节点','create(0)','main')+btn('＋ 分组','create(0,true)')+'</div>')}
+function create(parent,group=false){closePop();snap();sel=1+Math.max(...nodes.map(n=>n.id));let type=group?'组':'空节点';nodes.push(node(sel,type+' '+sel,type,parent?0:520,parent?0:180,240,120,{parent}));fold.delete(parent);render();$('left').querySelector('.sel')?.scrollIntoView({block:'nearest'});$('right').scrollTop=0;panel(1)}
+function addComponent(){modal('添加组件','<p>选择一种显示方式，随时可以撤销。</p><div class="grid">'+['文字','图片','视频槽'].map((s,i)=>btn(s,'component('+i+')')).join('')+'</div>')}
+function component(i){closePop();snap();let n=get(sel);n.type=['文字','图片','视频槽'][i];n.name=n.type+' '+sel;render()}
+function removeNode(){if(nodes.length===1||get(sel).type==='组'&&nodes.some(n=>n.parent===sel))return toast('请保留一个节点，非空组需先移除子节点');snap();nodes=nodes.filter(n=>n.id!==sel);sel=nodes[0].id;render()}
+function preview(){modal('主题预览','<p>'+choices[scene]+' · '+(day?'白天':'夜间')+' · 模拟数据</p>'+art(nodes,false,scene));$('pop').style.width='92vw';$('pop').style.maxWidth='1420px'}
+$('pop').onclose=()=>$('pop').removeAttribute('style')
+function save(){saved=JSON.stringify(nodes);repaint();toast('草稿仅在本次页面会话中保留')}
+function apply(){modal('模拟应用到仪表','<p>仅替换此原型的首页画面。不会连接车机，刷新页面后恢复初始示例。</p>'+btn('确认模拟应用','closePop();applied=structuredClone(nodes);saved=JSON.stringify(nodes);home()','main wide'))}
+let darkKey
+function chooseImage(light){darkKey=light?'light':'dark';$('asset').click()}
+$('asset').onchange=async e=>{let f=e.target.files[0];e.target.value='';if(!f)return;let img=new Image();img.src=URL.createObjectURL(f);try{await img.decode();day=darkKey==='light';change(darkKey,img.src)}catch{toast('无法打开图片，已保留原图')}}
+$('font').onchange=async e=>{let f=e.target.files[0];e.target.value='';if(!f)return;try{let face=new FontFace('LocalFont'+fonts.length,await f.arrayBuffer());await face.load();document.fonts.add(face);fonts.push(face.family);change('font',face.family)}catch{toast('字体无效，已保留当前字体')}}
+document.addEventListener('pointerdown',e=>{if(!e.target.dataset.id)return;let id=+e.target.dataset.id,rect=$('paper').getBoundingClientRect();pick(id);let n=get(id);drag={id,corner:e.target.dataset.corner,w:n.w,h:n.h,x:n.x,y:n.y,startX:e.clientX,startY:e.clientY,ratio:1280/rect.width};$('paper').setPointerCapture(e.pointerId)})
+document.addEventListener('pointermove',e=>{if(!drag)return;let d=drag,n=get(d.id),p=get(n.parent),dx=Math.round((e.clientX-d.startX)*d.ratio),dy=Math.round((e.clientY-d.startY)*d.ratio);if(!d.did){if(!dx&&!dy)return;snap();d.did=true}if(d.corner!==undefined){
+let left=[0,2].includes(+d.corner),top=+d.corner<2
+n.w=Math.max(10,Math.min(1280,d.w+(left?-dx:dx)));n.h=Math.max(10,Math.min(480,d.h+(top?-dy:dy)))
+n.x=d.x+(left?d.w-n.w:0);n.y=d.y+(top?d.h-n.h:0)
+$('propw').value=n.w;$('proph').value=n.h
+}else{n.x=Math.max(-(p?.x||0),Math.min(1280-n.w-(p?.x||0),d.x+dx));n.y=Math.max(-(p?.y||0),Math.min(480-n.h-(p?.y||0),d.y+dy))};$('propx').value=n.x;$('propy').value=n.y;repaint()})
+for(let k of ['pointerup','pointercancel'])document.addEventListener(k,()=>{drag=null})
+location.hash==='#editor'?editor():home()
+</script></html>

@@ -23,6 +23,8 @@ import java.util.concurrent.ConcurrentHashMap
  * - 支持按 zIndex 排序、slotName 自动对齐主题槽位、圆角裁切与透明度混合
  */
 class ExternalVideoManager(
+    private val screenWidth: Int,
+    private val screenHeight: Int,
     private val onLayersChanged: (List<LayerSpec>) -> Unit,
     private val onLog: (String, String) -> Unit,
 ) {
@@ -48,8 +50,8 @@ class ExternalVideoManager(
         val spec = resolveSlotSpec(rawSpec, activeTheme)
         closeLayer(spec.layerId)
 
-        val w = spec.width.coerceIn(32, 1280)
-        val h = spec.height.coerceIn(32, 480)
+        val w = spec.width.coerceIn(32, screenWidth)
+        val h = spec.height.coerceIn(32, screenHeight)
         val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3)
         val layer = ManagedLayer(
             spec = spec.copy(width = w, height = h),
@@ -93,10 +95,10 @@ class ExternalVideoManager(
         val layer = layers[rawSpec.layerId] ?: return false
         val resolved = resolveSlotSpec(rawSpec, activeTheme)
         layer.spec = resolved.copy(
-            x = resolved.x.coerceIn(0, 1248),
-            y = resolved.y.coerceIn(0, 448),
-            width = resolved.width.coerceIn(32, 1280),
-            height = resolved.height.coerceIn(32, 480),
+            x = resolved.x.coerceIn(0, screenWidth - 32),
+            y = resolved.y.coerceIn(0, screenHeight - 32),
+            width = resolved.width.coerceIn(32, screenWidth),
+            height = resolved.height.coerceIn(32, screenHeight),
             alpha = resolved.alpha.coerceIn(0f, 1f),
         )
         notifyChanged()
@@ -164,8 +166,8 @@ class ExternalVideoManager(
                 val dst = RectF(
                     sp.x.toFloat(),
                     sp.y.toFloat(),
-                    (sp.x + sp.width).coerceAtMost(1280).toFloat(),
-                    (sp.y + sp.height).coerceAtMost(480).toFloat(),
+                    (sp.x + sp.width).coerceAtMost(screenWidth).toFloat(),
+                    (sp.y + sp.height).coerceAtMost(screenHeight).toFloat(),
                 )
                 val srcRect = android.graphics.Rect(0, 0, sp.width.coerceAtMost(bmp.width), sp.height.coerceAtMost(bmp.height))
                 canvas.save()
@@ -181,6 +183,18 @@ class ExternalVideoManager(
             }
         }
         return drawn
+    }
+
+    fun updateSlots(theme: ThemePackage) {
+        layers.values.forEach { layer ->
+            val spec = layer.spec
+            if (spec.slotName.isNotBlank()) {
+                val slot = theme.findVideoSlot(spec.slotName)
+                layer.spec = if (slot == null) spec.copy(visible = false)
+                    else resolveSlotSpec(spec.copy(cornerRadius = 0f), theme)
+            }
+        }
+        notifyChanged()
     }
 
     fun release() {

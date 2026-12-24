@@ -11,7 +11,7 @@ android {
     defaultConfig {
         minSdk = 28
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            abiFilters += if (providers.gradleProperty("emulatorAbi").isPresent) listOf("x86_64") else listOf("arm64-v8a", "armeabi-v7a")
         }
         externalNativeBuild {
             cmake {
