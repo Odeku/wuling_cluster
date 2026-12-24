@@ -3,7 +3,7 @@
  * Base: Official unmodified F510S V1.05 (510S00600HA0740006)
  *
  * Hardening & Safety properties:
- *   - 100% Pure Read-Only Code + Rodata at 0x20289000 (0 writes to 0x2028xxxx)
+ *   - 100% Pure Read-Only Code + Rodata at 0x20289000..0x2028BFFF (12 KiB RX)
  *   - All runtime state lives on vid10010 task stack (inside writable FreeRTOS heap 0x22xxxxxx)
  *   - Single 384 KB 64B-aligned JPEG RX buffer allocated only during active session, freed on STOP/disconnect
  *   - Reuses original idle dual YUV420 (NV12) buffers (0x22181080 / 0x222AD0C0) with pre-check against assert
@@ -131,7 +131,7 @@ typedef void (*fn_subpage_t)(void *prev_state, void *cur_state, void *widget);
 #define FN_FB_PUSH_READY        ((fn_fb_push_t)0x2006334CU)
 #define FN_ORIG_SUBPAGE         ((fn_subpage_t)0x201910F4U)
 
-/* Shared 96-byte control block in verified RW DDR (0x2028B000, outside RX code cave) */
+/* Shared 96-byte control block in verified RW DDR (0x2028C000, outside 12 KiB RX code cave) */
 typedef struct {
     volatile uint32_t mode;        /* +0x00: 0=off, 1=rect cutout, 2=luma-key black cutout */
     volatile uint32_t x;           /* +0x04 */
@@ -151,9 +151,11 @@ typedef struct {
     volatile uint8_t  pad[3];
     volatile uint32_t splash_req;  /* +0x50: 1 when allow_disp transitioned 0->1 */
     volatile uint32_t video_state; /* +0x54: 0=OEM, 1=splash, 2=full, 3=PiP, 4=HUD */
+    volatile uint32_t last_fb;     /* +0x58: most recently pushed valid AWTK L1 FB VA */
+    volatile uint32_t fb_push_seq; /* +0x5C: monotonic counter incremented after each FB push */
 } cutout_ctrl_t;
 
-#define SPLASH_HDR_VA           0x2028C000U
+#define SPLASH_HDR_VA           0x2028D000U
 #define SPLASH_MAGIC            0x484C5053U /* "SPLH" */
 
 typedef struct __attribute__((packed)) {
@@ -170,7 +172,7 @@ typedef struct __attribute__((packed)) {
 #define PAGE_BURST_STEPS        5U    /* 5 presses = 1 full cycle on 5-page cluster */
 #define PAGE_BURST_MIN_UNIQUE   5U    /* Must visit all 5 distinct pages in the 5-press cycle */
 
-#define G_CUTOUT                ((cutout_ctrl_t *)0x2028B000U)
+#define G_CUTOUT                ((cutout_ctrl_t *)0x2028C000U)
 #define FB_STRIDE_PIX           1280U
 #define FB_HEIGHT_PIX           480U
 #define FB_BYTES                (FB_STRIDE_PIX * FB_HEIGHT_PIX * 4U) /* 0x258000 */
@@ -196,6 +198,7 @@ typedef struct __attribute__((packed)) {
 #define FR_SOCK_STREAM          1
 #define FR_IPPROTO_TCP          6
 #define FR_SO_RCVTIMEO          0
+#define FR_SO_SNDTIMEO          1
 #define FR_EV_READ              0x01U
 #define FR_EV_EXCEPT            0x04U
 #define FR_EV_ALL               0x0FU
@@ -211,8 +214,10 @@ typedef struct __attribute__((packed)) {
 #define MSG_STOP_SESSION        0x11U
 #define MSG_PING                0x12U
 #define MSG_SET_GATE            0x14U
+#define MSG_CAPTURE_REQ         0x15U
 #define MSG_VIDEO_MJPEG         0x21U
 #define MSG_ACK                 0x81U
+#define MSG_CAPTURE_DATA        0x82U
 
 #define SET_GATE_MAGIC          0x00CCFFEEU
 
@@ -225,6 +230,12 @@ typedef struct __attribute__((packed)) {
 #define CAP_VEH_10011           0x00000010U
 #define CAP_SPLASH_WATERMARK    0x00000020U
 #define CAP_HOST_GATE_CTRL      0x00000040U
+#define CAP_FB_CAPTURE          0x00000080U
+
+#define CAPTURE_CHUNK_ROWS      4U
+#define CAPTURE_TOTAL_CHUNKS    120U
+#define CAPTURE_TIMEOUT_TICKS   2500U
+#define CAPTURE_FLAG_REFRESHED  0x0001U
 
 #define VEH_POLL_TICKS          50U    /* 20 Hz max change-push rate */
 #define VEH_HEARTBEAT_TICKS     1000U  /* 1.0 s heartbeat when static */
@@ -306,6 +317,13 @@ typedef struct __attribute__((packed)) {
     uint32_t min_ever_heap;
     uint32_t uptime_ticks;
 } xg10_ack_t; /* 16 B */
+
+typedef struct __attribute__((packed)) {
+    uint16_t chunk_idx;  /* 0..119 */
+    uint16_t chunk_y;    /* start row: 0, 4, 8, ..., 476 */
+    uint16_t chunk_rows; /* fixed 4 rows */
+    uint16_t flags;      /* bit 0: CAPTURE_FLAG_REFRESHED */
+} xg10_capture_chunk_t; /* 8 B */
 
 typedef struct __attribute__((packed)) {
     uint32_t uptime_ticks;
@@ -400,7 +418,7 @@ static int32_t send_telemetry(int32_t sock, vid_state_t *st) {
     pkt.body.screen_h       = 480U;
     pkt.body.caps           = CAP_TELEM | CAP_HW_MJPEG_FULLSCREEN | CAP_PIP_AND_BLEND |
                               CAP_PAGE_GESTURE_GATE | CAP_VEH_10011 | CAP_SPLASH_WATERMARK |
-                              CAP_HOST_GATE_CTRL;
+                              CAP_HOST_GATE_CTRL | CAP_FB_CAPTURE;
     pkt.body.free_heap      = FN_XPORT_GET_FREE_HEAP();
     pkt.body.min_ever_heap  = REG_MIN_EVER_HEAP;
     pkt.body.alloc_count    = REG_ALLOC_COUNT;
@@ -424,28 +442,40 @@ static int32_t send_telemetry(int32_t sock, vid_state_t *st) {
     return send_all(sock, (const uint8_t *)&pkt, (uint32_t)sizeof(pkt));
 }
 
+typedef struct __attribute__((packed)) {
+    xg10_hdr_t hdr;
+    xg10_ack_t body;
+} xg10_ack_pkt_t;
+
+static void fill_ack_pkt(xg10_ack_pkt_t *pkt, uint32_t seq, uint8_t req_type, uint8_t err_code) {
+    pkt->hdr.magic          = XG10_MAGIC;
+    pkt->hdr.version        = XG10_VERSION;
+    pkt->hdr.msg_type       = MSG_ACK;
+    pkt->hdr.flags          = 0U;
+    pkt->hdr.seq            = seq;
+    pkt->hdr.payload_len    = (uint32_t)sizeof(xg10_ack_t);
+    pkt->hdr.crc32          = 0U;
+    pkt->body.req_type      = req_type;
+    pkt->body.err_code      = err_code;
+    pkt->body.reserved      = 0U;
+    pkt->body.free_heap     = FN_XPORT_GET_FREE_HEAP();
+    pkt->body.min_ever_heap = REG_MIN_EVER_HEAP;
+    pkt->body.uptime_ticks  = FN_XTASK_GET_TICKS();
+}
+
 static int32_t send_ack(int32_t sock, uint32_t seq, uint8_t req_type, uint8_t err_code) {
-    struct __attribute__((packed)) {
-        xg10_hdr_t hdr;
-        xg10_ack_t body;
-    } pkt;
-
-    pkt.hdr.magic       = XG10_MAGIC;
-    pkt.hdr.version     = XG10_VERSION;
-    pkt.hdr.msg_type    = MSG_ACK;
-    pkt.hdr.flags       = 0;
-    pkt.hdr.seq         = seq;
-    pkt.hdr.payload_len = (uint32_t)sizeof(xg10_ack_t);
-    pkt.hdr.crc32       = 0;
-
-    pkt.body.req_type      = req_type;
-    pkt.body.err_code      = err_code;
-    pkt.body.reserved      = 0;
-    pkt.body.free_heap     = FN_XPORT_GET_FREE_HEAP();
-    pkt.body.min_ever_heap = REG_MIN_EVER_HEAP;
-    pkt.body.uptime_ticks  = FN_XTASK_GET_TICKS();
-
+    xg10_ack_pkt_t pkt;
+    fill_ack_pkt(&pkt, seq, req_type, err_code);
     return send_all(sock, (const uint8_t *)&pkt, (uint32_t)sizeof(pkt));
+}
+
+static int32_t is_valid_fb_pool(uint32_t base, uint32_t fb_addr) {
+    if (base < 0x20000000U || base > (0x24000000U - 3U * FB_BYTES)) {
+        return 0;
+    }
+    return (fb_addr == base ||
+            fb_addr == (base + FB_BYTES) ||
+            fb_addr == (base + 2U * FB_BYTES)) ? 1 : 0;
 }
 
 static void apply_cutout_to_fb(uint32_t *fb) {
@@ -587,7 +617,7 @@ static void stop_video_session(vid_state_t *st) {
 }
 
 /* Display embedded 1280x480 full-screen "power by #ccffee" splash matching OEM dark/light theme.
- * Strictly zero heap allocation: decodes directly from 64-byte aligned DDR splash blob @ 0x2028C000.
+ * Strictly zero heap allocation: decodes directly from 64-byte aligned DDR splash blob @ 0x2028D000.
  */
 static void play_splash_if_requested(vid_state_t *st) {
     if (G_CUTOUT->splash_req == 0U || G_CUTOUT->allow_disp == 0U || REG_ANIM_DONE == 0U) {
@@ -914,14 +944,113 @@ static int32_t service_timers(int32_t sock, vid_state_t *st) {
     return 1;
 }
 
+static void check_capture_session_guard(vid_state_t *st, uint32_t now) {
+    if (st->session_active &&
+        (G_CUTOUT->allow_disp == 0U || (uint32_t)(now - st->last_activity_tick) >= WATCHDOG_TICKS)) {
+        stop_video_session(st);
+    }
+}
+
+/* Bounded TCP send with capture deadline and live gesture/watchdog enforcement.
+ * Returns 1 on full transfer, -1 on error/timeout (caller must drop connection).
+ */
+static int32_t send_all_bounded(int32_t sock, const uint8_t *buf, uint32_t len,
+                                uint32_t cap_start, vid_state_t *st) {
+    uint32_t sent = 0U;
+    while (sent < len) {
+        uint32_t now = FN_XTASK_GET_TICKS();
+        check_capture_session_guard(st, now);
+        now = FN_XTASK_GET_TICKS();
+        if ((uint32_t)(now - cap_start) >= CAPTURE_TIMEOUT_TICKS) {
+            return -1;
+        }
+        int32_t r = FN_FR_SEND(sock, buf + sent, len - sent, 0);
+        if (r < 0) {
+            return -1;
+        }
+        if (r == 0) {
+            now = FN_XTASK_GET_TICKS();
+            check_capture_session_guard(st, now);
+            now = FN_XTASK_GET_TICKS();
+            if ((uint32_t)(now - cap_start) >= CAPTURE_TIMEOUT_TICKS) {
+                return -1;
+            }
+            continue;
+        }
+        sent += (uint32_t)r;
+    }
+    return 1;
+}
+
+/* Best-effort L1 framebuffer capture (120 x 4-row chunks, zero heap allocation).
+ * Never refreshes st->last_activity_tick so capture cannot extend the 3s video watchdog.
+ */
+static int32_t handle_capture_req(int32_t sock, uint32_t req_seq,
+                                  uint32_t payload_len, vid_state_t *st) {
+    if (payload_len != 0U) {
+        return send_ack(sock, req_seq, MSG_CAPTURE_REQ, ERR_BAD_FRAME);
+    }
+
+    /* Read sequence before last_fb (paired with barrier in hook_fb_push_ready) to never miss refreshes. */
+    uint32_t seq_before = G_CUTOUT->fb_push_seq;
+    __asm__ volatile("" ::: "memory");
+    uint32_t fb = G_CUTOUT->last_fb;
+    uint32_t base = FN_FB_GET_BASE();
+    if (!is_valid_fb_pool(base, fb)) {
+        return send_ack(sock, req_seq, MSG_CAPTURE_REQ, ERR_BUSY);
+    }
+
+    struct __attribute__((packed)) {
+        xg10_hdr_t           hdr;
+        xg10_capture_chunk_t meta;
+    } pkt;
+
+    const uint32_t chunk_bytes = CAPTURE_CHUNK_ROWS * FB_STRIDE_PIX * 4U; /* 20,480 B */
+    const uint32_t cap_start = FN_XTASK_GET_TICKS();
+    const uint8_t *fb_bytes = (const uint8_t *)fb;
+
+    pkt.hdr.magic       = XG10_MAGIC;
+    pkt.hdr.version     = XG10_VERSION;
+    pkt.hdr.msg_type    = MSG_CAPTURE_DATA;
+    pkt.hdr.flags       = 0U;
+    pkt.hdr.seq         = req_seq;
+    pkt.hdr.payload_len = (uint32_t)sizeof(xg10_capture_chunk_t) + chunk_bytes;
+    pkt.hdr.crc32       = 0U;
+
+    for (uint32_t idx = 0U; idx < CAPTURE_TOTAL_CHUNKS; idx++) {
+        check_capture_session_guard(st, FN_XTASK_GET_TICKS());
+
+        pkt.meta.chunk_idx  = (uint16_t)idx;
+        pkt.meta.chunk_y    = (uint16_t)(idx * CAPTURE_CHUNK_ROWS);
+        pkt.meta.chunk_rows = (uint16_t)CAPTURE_CHUNK_ROWS;
+        pkt.meta.flags      = (G_CUTOUT->fb_push_seq != seq_before) ? CAPTURE_FLAG_REFRESHED : 0U;
+
+        if (send_all_bounded(sock, (const uint8_t *)&pkt, (uint32_t)sizeof(pkt), cap_start, st) <= 0) {
+            return -1;
+        }
+        if (send_all_bounded(sock, fb_bytes + idx * chunk_bytes, chunk_bytes, cap_start, st) <= 0) {
+            return -1;
+        }
+        if (((idx + 1U) & 3U) == 0U && (idx + 1U) < CAPTURE_TOTAL_CHUNKS) {
+            FN_VTASK_DELAY(1U);
+        }
+    }
+
+    xg10_ack_pkt_t ack;
+    fill_ack_pkt(&ack, req_seq, MSG_CAPTURE_REQ, ERR_OK);
+    return send_all_bounded(sock, (const uint8_t *)&ack, (uint32_t)sizeof(ack), cap_start, st);
+}
+
 /* Read exact `need` bytes into `dst` (or discard if dst == NULL).
  * Runs watchdog & telemetry cleanly while waiting for data.
+ * Only refreshes video activity when touch_activity != 0 (active MJPEG payload).
  * Returns 1 on success, <= 0 on disconnect/error.
  */
 static int32_t recv_exact(int32_t sock, void *fdset, vid_state_t *st,
-                          uint8_t *dst, uint32_t need) {
+                          uint8_t *dst, uint32_t need, uint8_t touch_activity) {
     uint8_t discard[256];
     uint32_t got = 0U;
+    uint8_t guard_jpg = (touch_activity != 0U || (dst != (uint8_t *)0 && dst == st->jpg_buf)) ? 1U : 0U;
 
     while (got < need) {
         int32_t ev = FN_FR_SELECT(fdset, 100U);
@@ -949,7 +1078,7 @@ static int32_t recv_exact(int32_t sock, void *fdset, vid_state_t *st,
                     return -1;
                 }
                 got += (uint32_t)r;
-                if (st->session_active) {
+                if (touch_activity && st->session_active) {
                     st->last_activity_tick = FN_XTASK_GET_TICKS();
                 }
             }
@@ -957,6 +1086,10 @@ static int32_t recv_exact(int32_t sock, void *fdset, vid_state_t *st,
         if (got == 0U) {
             /* Idle between frames: run watchdog + 2s telemetry */
             if (service_timers(sock, st) <= 0) {
+                return -1;
+            }
+            if (guard_jpg && (!st->session_active || st->jpg_buf != dst)) {
+                /* Session stopped (watchdog/allow_disp=0) while waiting for payload: abort to prevent UAF */
                 return -1;
             }
         } else {
@@ -1000,7 +1133,14 @@ static void vid10010_task(void *param) {
         }
 
         uint32_t rcv_to = 100U;
+        uint32_t snd_to = 100U;
         FN_FR_SETSOCKOPT(sock, 0, FR_SO_RCVTIMEO, &rcv_to, 4U);
+        if (FN_FR_SETSOCKOPT(sock, 0, FR_SO_SNDTIMEO, &snd_to, 4U) != 0) {
+            FN_FR_CLOSE(sock);
+            FN_FR_DELETE_SET(fdset);
+            delay_checking_splash(&st, 2000U);
+            continue;
+        }
         FN_FR_FD_SET(sock, fdset, FR_EV_READ | FR_EV_EXCEPT);
 
         st.reconnects++;
@@ -1012,7 +1152,7 @@ static void vid10010_task(void *param) {
         if (send_telemetry(sock, &st) > 0) {
             for (;;) {
                 xg10_hdr_t hdr;
-                if (recv_exact(sock, fdset, &st, (uint8_t *)&hdr, (uint32_t)sizeof(hdr)) <= 0) {
+                if (recv_exact(sock, fdset, &st, (uint8_t *)&hdr, (uint32_t)sizeof(hdr), 0U) <= 0) {
                     break;
                 }
                 if (hdr.magic != XG10_MAGIC || hdr.version != XG10_VERSION ||
@@ -1023,7 +1163,7 @@ static void vid10010_task(void *param) {
 
                 if (hdr.msg_type == MSG_VIDEO_MJPEG) {
                     if (st.session_active && st.jpg_buf != (uint8_t *)0 && hdr.payload_len > 0U) {
-                        if (recv_exact(sock, fdset, &st, st.jpg_buf, hdr.payload_len) <= 0) {
+                        if (recv_exact(sock, fdset, &st, st.jpg_buf, hdr.payload_len, 1U) <= 0) {
                             break;
                         }
                         uint8_t err = decode_and_display_mjpeg(&st, hdr.payload_len);
@@ -1034,7 +1174,7 @@ static void vid10010_task(void *param) {
                         }
                     } else {
                         if (hdr.payload_len > 0U &&
-                            recv_exact(sock, fdset, &st, (uint8_t *)0, hdr.payload_len) <= 0) {
+                            recv_exact(sock, fdset, &st, (uint8_t *)0, hdr.payload_len, 0U) <= 0) {
                             break;
                         }
                         if ((hdr.flags & FLAG_WANT_ACK) != 0U) {
@@ -1043,23 +1183,31 @@ static void vid10010_task(void *param) {
                             }
                         }
                     }
+                } else if (hdr.msg_type == MSG_CAPTURE_REQ) {
+                    if (hdr.payload_len > 0U &&
+                        recv_exact(sock, fdset, &st, (uint8_t *)0, hdr.payload_len, 0U) <= 0) {
+                        break;
+                    }
+                    if (handle_capture_req(sock, hdr.seq, hdr.payload_len, &st) <= 0) {
+                        break;
+                    }
                 } else {
                     xg10_start_cfg_t cfg;
                     xg10_set_gate_t sg;
                     uint8_t has_cfg = 0U;
                     uint8_t has_sg = 0U;
                     if (hdr.msg_type == MSG_START_SESSION && hdr.payload_len == (uint32_t)sizeof(cfg)) {
-                        if (recv_exact(sock, fdset, &st, (uint8_t *)&cfg, (uint32_t)sizeof(cfg)) <= 0) {
+                        if (recv_exact(sock, fdset, &st, (uint8_t *)&cfg, (uint32_t)sizeof(cfg), 0U) <= 0) {
                             break;
                         }
                         has_cfg = 1U;
                     } else if (hdr.msg_type == MSG_SET_GATE && hdr.payload_len == (uint32_t)sizeof(sg)) {
-                        if (recv_exact(sock, fdset, &st, (uint8_t *)&sg, (uint32_t)sizeof(sg)) <= 0) {
+                        if (recv_exact(sock, fdset, &st, (uint8_t *)&sg, (uint32_t)sizeof(sg), 0U) <= 0) {
                             break;
                         }
                         has_sg = 1U;
                     } else if (hdr.payload_len > 0U) {
-                        if (recv_exact(sock, fdset, &st, (uint8_t *)0, hdr.payload_len) <= 0) {
+                        if (recv_exact(sock, fdset, &st, (uint8_t *)0, hdr.payload_len, 0U) <= 0) {
                             break;
                         }
                     }
@@ -1251,11 +1399,10 @@ static void veh10011_task(void *param) {
 __attribute__((used))
 void hook_fb_push_ready(void *fb_node) {
     if (fb_node != (void *)0) {
+        uint32_t *fb = *(uint32_t **)((uint8_t *)fb_node + 8U);
         if (G_CUTOUT->mode != 0U) {
-            uint32_t *fb = *(uint32_t **)((uint8_t *)fb_node + 8U);
             apply_cutout_to_fb(fb);
         } else if (G_CUTOUT->restore_cnt != 0U) {
-            uint32_t *fb = *(uint32_t **)((uint8_t *)fb_node + 8U);
             if (fb != (uint32_t *)0) {
                 uint32_t total = FB_STRIDE_PIX * FB_HEIGHT_PIX;
                 for (uint32_t i = 0; i < total; i++) {
@@ -1264,6 +1411,12 @@ void hook_fb_push_ready(void *fb_node) {
                 FN_DCACHE_CLEAN((uint32_t)fb, (uint32_t)fb + FB_BYTES);
             }
             G_CUTOUT->restore_cnt--;
+        }
+        uint32_t fb_addr = (uint32_t)fb;
+        if (fb_addr != 0U && is_valid_fb_pool(FN_FB_GET_BASE(), fb_addr)) {
+            G_CUTOUT->last_fb = fb_addr;
+            __asm__ volatile("" ::: "memory");
+            G_CUTOUT->fb_push_seq++;
         }
     }
     FN_FB_PUSH_READY(fb_node);

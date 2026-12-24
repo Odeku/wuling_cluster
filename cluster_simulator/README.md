@@ -39,7 +39,7 @@ python3 run_sim.py --model f510s --host 127.0.0.1 --ui-port 18080
 # 1. 推送 30fps 居中画中画动态测试画面（可选 --mode full / pip / hud）
 python3 selftest_host.py --mode pip --fps 30
 
-# 2. 运行 12 项全量协议自动化验收
+# 2. 运行 13 项全量协议自动化验收
 python3 selftest_host.py --verify
 ```
 

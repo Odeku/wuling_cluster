@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """
-Build F510S (五菱星光 S) V1.15 dual-port (TCP 10010 video + TCP 10011 vehicle telemetry) upgrade package.
+Build F510S (五菱星光 S) V1.16 dual-port (TCP 10010 video/capture + TCP 10011 vehicle telemetry) upgrade package.
 Strictly based on the official unmodified F510S V1.05 firmware package in orig_base/.
 """
+from __future__ import annotations
 import hashlib
 import os
+import shutil
 import struct
 import subprocess
 import zipfile
@@ -23,27 +25,142 @@ HOOK2_ORIG_INSN = 0xEBFE8BFD  # bl 0x2006334C (fb_push_ready)
 HOOK3_VA = 0x201924C4
 HOOK3_ORIG_INSN = 0xEBFFFB0A  # bl 0x201910F4 (update_subpages)
 PATCH_VA = 0x20289000
-SPLASH_VA = 0x2028C000
+RX_SIZE = 0x00003000
+CTRL_VA = PATCH_VA + RX_SIZE          # 0x2028C000
+SPLASH_VA = CTRL_VA + 0x00001000      # 0x2028D000
 SPLASH_MAGIC = 0x484C5053  # "SPLH"
 SPLASH_DURATION_MS = 2000
 SPLASH_DARK_JPG = PROJ / "assets" / "splash_previews" / "splash_styleA_dark.jpg"
 SPLASH_LIGHT_JPG = PROJ / "assets" / "splash_previews" / "splash_styleA_light.jpg"
-NEW_FW_SIZE = 0x0029B000  # RX code 0x20289000..0x2028AFFF + RW ctrl 0x2028B000 + Style A dark/light JPEGs @ 0x2028C000..0x2029AFFF
+NEW_FW_SIZE = 0x0029B000  # RX code 0x20289000..0x2028BFFF + RW ctrl 0x2028C000 + Style A dark/light JPEGs @ 0x2028D000..0x2029AFFF
 
 ORIG_UPDATE_BIN_MD5 = "975d8d1caebc6515217837f820991339"
 ORIG_MCUAPP_BIN_MD5 = "830d2f32a6117b6ed973e0bd685e71ae"
 
+_CRC_MPEG2_TBL: tuple[int, ...] | None = None
 
-def ensure_crc_helper() -> Path:
-    helper = BUILD_DIR / "_crc_mpeg2"
+
+def _find_exe(bin_dir: Path, name: str) -> Path | None:
+    for cand in (bin_dir / f"{name}.exe", bin_dir / name):
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _detect_arm_toolchain() -> dict[str, object]:
+    gnu_cc = shutil.which("arm-linux-gnueabihf-gcc")
+    gnu_objdump = shutil.which("arm-linux-gnueabihf-objdump")
+    gnu_objcopy = shutil.which("arm-linux-gnueabihf-objcopy")
+    if gnu_cc and gnu_objdump and gnu_objcopy:
+        return {
+            "kind": "gnu",
+            "cc": gnu_cc,
+            "ld": gnu_cc,
+            "objdump": gnu_objdump,
+            "objcopy": gnu_objcopy,
+        }
+
+    cand_bins: list[Path] = []
+    if os.environ.get("ANDROID_NDK_BIN"):
+        cand_bins.append(Path(os.environ["ANDROID_NDK_BIN"]))
+    ndk_roots: list[Path] = []
+    for var in ("ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "NDK_HOME"):
+        if os.environ.get(var):
+            ndk_roots.append(Path(os.environ[var]))
+    sdk_roots: list[Path] = []
+    for var in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        if os.environ.get(var):
+            sdk_roots.append(Path(os.environ[var]))
+    if os.environ.get("LOCALAPPDATA"):
+        sdk_roots.append(Path(os.environ["LOCALAPPDATA"]) / "Android" / "Sdk")
+    for sdk in sdk_roots:
+        ndk_parent = sdk / "ndk"
+        if ndk_parent.is_dir():
+            ndk_roots.extend(sorted(ndk_parent.iterdir(), reverse=True))
+    for ndk in ndk_roots:
+        prebuilt = ndk / "toolchains" / "llvm" / "prebuilt"
+        if prebuilt.is_dir():
+            for p in sorted(prebuilt.iterdir(), reverse=True):
+                b = p / "bin"
+                if b.is_dir():
+                    cand_bins.append(b)
+
+    for bin_dir in cand_bins:
+        cc = _find_exe(bin_dir, "clang")
+        ld = _find_exe(bin_dir, "ld.lld")
+        objdump = _find_exe(bin_dir, "llvm-objdump")
+        objcopy = _find_exe(bin_dir, "llvm-objcopy")
+        if cc and ld and objdump and objcopy:
+            return {
+                "kind": "llvm",
+                "cc": str(cc),
+                "ld": str(ld),
+                "objdump": str(objdump),
+                "objcopy": str(objcopy),
+            }
+
+    clang = shutil.which("clang")
+    lld = shutil.which("ld.lld")
+    llvm_objdump = shutil.which("llvm-objdump")
+    llvm_objcopy = shutil.which("llvm-objcopy")
+    if clang and lld and llvm_objdump and llvm_objcopy:
+        return {
+            "kind": "llvm",
+            "cc": clang,
+            "ld": lld,
+            "objdump": llvm_objdump,
+            "objcopy": llvm_objcopy,
+        }
+
+    raise RuntimeError(
+        "No ARMv7 cross toolchain found: install arm-linux-gnueabihf-gcc or Android NDK clang/ld.lld."
+    )
+
+
+def _find_sym_va(nm_out: str, sym_name: str) -> int | None:
+    for ln in nm_out.splitlines():
+        parts = ln.split()
+        if len(parts) >= 2 and parts[-1] == sym_name:
+            return int(parts[0], 16)
+    return None
+
+
+def _get_crc_mpeg2_table() -> tuple[int, ...]:
+    global _CRC_MPEG2_TBL
+    if _CRC_MPEG2_TBL is None:
+        tbl = []
+        for i in range(256):
+            c = i << 24
+            for _ in range(8):
+                c = (((c << 1) ^ 0x04C11DB7) & 0xFFFFFFFF) if (c & 0x80000000) else ((c << 1) & 0xFFFFFFFF)
+            tbl.append(c)
+        _CRC_MPEG2_TBL = tuple(tbl)
+    return _CRC_MPEG2_TBL
+
+
+def crc32_mpeg2_py(buf: bytes | bytearray) -> int:
+    tbl = _get_crc_mpeg2_table()
+    c = 0xFFFFFFFF
+    for b in buf:
+        c = ((c << 8) & 0xFFFFFFFF) ^ tbl[((c >> 24) ^ b) & 0xFF]
+    return c
+
+
+def ensure_crc_helper() -> Path | None:
+    gcc = shutil.which("gcc")
+    if not gcc:
+        return None
+    helper = BUILD_DIR / ("_crc_mpeg2.exe" if os.name == "nt" else "_crc_mpeg2")
     if not helper.exists():
         src = PROJ / "src" / "crc_mpeg2.c"
-        subprocess.check_call(["gcc", "-O2", str(src), "-o", str(helper)])
+        subprocess.check_call([gcc, "-O2", str(src), "-o", str(helper)])
     return helper
 
 
 def fast_crc32_mpeg2(buf: bytearray) -> int:
     helper = ensure_crc_helper()
+    if helper is None:
+        return crc32_mpeg2_py(buf)
     tmp = BUILD_DIR / "_crc_tmp_v3.bin"
     tmp.write_bytes(buf)
     try:
@@ -92,41 +209,57 @@ def compile_patch() -> tuple[bytes, int, int]:
     elf = BUILD_DIR / "vid10010.elf"
     raw = BUILD_DIR / "vid10010.bin"
 
-    subprocess.check_call([
-        "arm-linux-gnueabihf-gcc",
-        "-marm", "-march=armv7-a", "-msoft-float",
-        "-Os", "-Wall", "-Wextra", "-Werror",
-        "-ffreestanding", "-fno-builtin", "-fno-pic", "-fno-pie",
-        "-fno-stack-protector", "-fno-asynchronous-unwind-tables",
-        "-c", str(c_src), "-o", str(obj),
-    ])
-    subprocess.check_call([
-        "arm-linux-gnueabihf-gcc",
-        "-marm", "-march=armv7-a", "-msoft-float",
-        "-static", "-nostdlib", "-Wl,--build-id=none", "-T", str(ld_src),
-        str(obj), "-o", str(elf),
-    ])
+    tc = _detect_arm_toolchain()
+    print(f"[TC] Using {tc['kind']} toolchain: cc={tc['cc']}")
+    if tc["kind"] == "gnu":
+        subprocess.check_call([
+            str(tc["cc"]),
+            "-marm", "-march=armv7-a", "-msoft-float",
+            "-Os", "-Wall", "-Wextra", "-Werror",
+            "-ffreestanding", "-fno-builtin", "-fno-pic", "-fno-pie",
+            "-fno-stack-protector", "-fno-asynchronous-unwind-tables",
+            "-c", str(c_src), "-o", str(obj),
+        ])
+        subprocess.check_call([
+            str(tc["ld"]),
+            "-marm", "-march=armv7-a", "-msoft-float",
+            "-static", "-nostdlib", "-Wl,--build-id=none", "-T", str(ld_src),
+            str(obj), "-o", str(elf),
+        ])
+    else:
+        subprocess.check_call([
+            str(tc["cc"]),
+            "--target=armv7a-linux-gnueabi",
+            "-marm", "-march=armv7-a", "-mfloat-abi=soft",
+            "-Os", "-Wall", "-Wextra", "-Werror",
+            "-ffreestanding", "-fno-builtin", "-fno-pic", "-fno-pie",
+            "-fno-stack-protector", "-fno-asynchronous-unwind-tables",
+            "-fno-exceptions", "-fno-unwind-tables",
+            "-c", str(c_src), "-o", str(obj),
+        ])
+        subprocess.check_call([
+            str(tc["ld"]),
+            "--build-id=none", "-nostdlib", "-static",
+            "-T", str(ld_src),
+            str(obj), "-o", str(elf),
+        ])
 
-    sec = subprocess.check_output(["arm-linux-gnueabihf-objdump", "-h", str(elf)], text=True)
+    sec = subprocess.check_output([str(tc["objdump"]), "-h", str(elf)], text=True)
     for bad_sec in (".interp", ".dynamic", ".got", ".rel.", ".data", ".bss"):
         assert bad_sec not in sec, f"Unexpected section {bad_sec} in ELF:\n{sec}"
-    nm = subprocess.check_output(["arm-linux-gnueabihf-objdump", "-t", str(elf)], text=True)
+    nm = subprocess.check_output([str(tc["objdump"]), "-t", str(elf)], text=True)
     assert "*UND*" not in nm, f"Undefined symbols in ELF:\n{nm}"
-    entry_line = [ln for ln in nm.splitlines() if " hook_ncmlog_init" in ln]
-    assert entry_line and entry_line[0].startswith(f"{PATCH_VA:08x}"), f"Bad entry VA: {entry_line}"
-    fb_hook_line = [ln for ln in nm.splitlines() if " hook_fb_push_ready" in ln]
-    assert fb_hook_line, f"Missing hook_fb_push_ready in ELF:\n{nm}"
-    hook2_dst_va = int(fb_hook_line[0].split()[0], 16)
-    assert PATCH_VA < hook2_dst_va < 0x2028B000
-    sp_hook_line = [ln for ln in nm.splitlines() if " hook_subpage_update" in ln]
-    assert sp_hook_line, f"Missing hook_subpage_update in ELF:\n{nm}"
-    hook3_dst_va = int(sp_hook_line[0].split()[0], 16)
-    assert PATCH_VA < hook3_dst_va < 0x2028B000
+    entry_va = _find_sym_va(nm, "hook_ncmlog_init")
+    assert entry_va == PATCH_VA, f"Bad entry VA: {entry_va}"
+    hook2_dst_va = _find_sym_va(nm, "hook_fb_push_ready")
+    assert hook2_dst_va is not None and PATCH_VA < hook2_dst_va < CTRL_VA, f"Bad hook_fb_push_ready VA: {hook2_dst_va}"
+    hook3_dst_va = _find_sym_va(nm, "hook_subpage_update")
+    assert hook3_dst_va is not None and PATCH_VA < hook3_dst_va < CTRL_VA, f"Bad hook_subpage_update VA: {hook3_dst_va}"
 
-    subprocess.check_call(["arm-linux-gnueabihf-objcopy", "-O", "binary", str(elf), str(raw)])
+    subprocess.check_call([str(tc["objcopy"]), "-O", "binary", str(elf), str(raw)])
     code = raw.read_bytes()
-    assert 0 < len(code) <= 0x2000, f"Patch code size exceeds 8 KB RX region: {len(code)}"
-    print(f"[OK] Compiled pure-RX vid10010.bin: {len(code)} bytes @ 0x{PATCH_VA:08X} (fb_hook=0x{hook2_dst_va:08X}, subpage_hook=0x{hook3_dst_va:08X})")
+    assert 0 < len(code) <= RX_SIZE, f"Patch code size exceeds {RX_SIZE // 1024} KB RX region: {len(code)}"
+    print(f"[OK] Compiled pure-RX vid10010.bin: {len(code)} bytes @ 0x{PATCH_VA:08X} (limit={RX_SIZE}B, fb_hook=0x{hook2_dst_va:08X}, subpage_hook=0x{hook3_dst_va:08X})")
     return code, hook2_dst_va, hook3_dst_va
 
 
@@ -234,12 +367,12 @@ def main():
     assert patched[cave_end:0x3C0000] == orig_upd[cave_end:0x3C0000]
     assert patched[0x3C0000:] == orig_upd[0x3C0000:], "BANI/ROMA must be 100% untouched!"
 
-    patched_bin_path = BUILD_DIR / "update_vid10010_v115.bin"
+    patched_bin_path = BUILD_DIR / "update_vid10010_v116.bin"
     patched_bin_path.write_bytes(patched)
 
-    out_zip = BUILD_DIR / "F510S_vid10010_v115.zip"
-    make_upgrade_zip(out_zip, "V1.15", orig_mcu, bytes(patched))
-    print("[ALL PASS] V1.15 triple-FB cutout fix + splash + MSG_SET_GATE + dual-port built cleanly.")
+    out_zip = BUILD_DIR / "F510S_vid10010_v116.zip"
+    make_upgrade_zip(out_zip, "V1.16", orig_mcu, bytes(patched))
+    print("[ALL PASS] V1.16 12 KiB RX + L1 capture + triple-FB cutout + splash + MSG_SET_GATE + dual-port built cleanly.")
 
 
 if __name__ == "__main__":

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Strict Unicorn ARM32 regression suite for F510S Phase 3 (vid10010.bin).
-Enforces UC_PROT_READ | UC_PROT_EXEC on 0x20000000..0x20300000 (0 writes allowed).
-Tests 6 end-to-end scenarios including anti-black-screen, ping-pong vbuf,
-assert guard, 3s watchdog auto-restore, disconnect auto-restore, and mid-frame stall UAF guard.
+Strict Unicorn ARM32 regression suite for F510S V1.16 (vid10010.bin).
+Enforces UC_PROT_READ | UC_PROT_EXEC on 0x20000000..0x2028BFFF (0 writes allowed),
+RW only on 4 KB G_CUTOUT (0x2028C000..0x2028CFFF), and RO on splash region (0x2028D000..0x2029AFFF).
+Tests 16 end-to-end scenarios including Layer-1 on-demand framebuffer capture.
 """
 import struct
 import sys
@@ -16,7 +16,7 @@ from unicorn.arm_const import (
 )
 
 import os
-UPD_BIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "build", "update_vid10010_v115.bin")
+UPD_BIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "build", "update_vid10010_v116.bin")
 BASE_VA = 0x20000000
 FW_OFF = 0x40000
 FW_SIZE = 0x0029B000
@@ -24,9 +24,18 @@ HOOK1_VA = 0x2006BFB0
 HOOK2_VA = 0x200C0350
 HOOK3_VA = 0x201924C4
 PATCH_VA = 0x20289000
+RX_SIZE = 0x00003000
+CTRL_VA = PATCH_VA + RX_SIZE          # 0x2028C000
+SPLASH_VA = CTRL_VA + 0x00001000      # 0x2028D000
+CTRL_RESTORE_CNT = CTRL_VA + 0x18
+CTRL_ALLOW_DISP = CTRL_VA + 0x1C
+CTRL_SPLASH_REQ = CTRL_VA + 0x50
+CTRL_VIDEO_STATE = CTRL_VA + 0x54
+CTRL_LAST_FB = CTRL_VA + 0x58
+CTRL_FB_PUSH_SEQ = CTRL_VA + 0x5C
 
 RAM_BASE = 0x22000000
-RAM_SIZE = 0x01800000  # 24 MB covers FreeRTOS globals, vbuf0/vbuf1, heap, stack, and 2x2.46MB AWTK FBs
+RAM_SIZE = 0x01800000  # 24 MB covers FreeRTOS globals, vbuf0/vbuf1, heap, stack, and 3x2.46MB AWTK FBs
 FB0_ADDR = 0x23000000
 FB_BYTES = 1280 * 480 * 4
 STACK_TOP = 0x22F00000
@@ -39,9 +48,16 @@ MSG_START = 0x10
 MSG_STOP = 0x11
 MSG_PING = 0x12
 MSG_SET_GATE = 0x14
+MSG_CAPTURE_REQ = 0x15
 MSG_MJPEG = 0x21
 MSG_ACK = 0x81
+MSG_CAPTURE_DATA = 0x82
 FLAG_WANT_ACK = 0x0004
+CAP_FB_CAPTURE = 0x00000080
+CAPTURE_CHUNK_ROWS = 4
+CAPTURE_TOTAL_CHUNKS = 120
+CAPTURE_CHUNK_BYTES = CAPTURE_CHUNK_ROWS * 1280 * 4
+CAPTURE_FLAG_REFRESHED = 0x0001
 
 
 def pack_pkt(msg_type: int, seq: int, payload: bytes = b"", flags: int = 0) -> bytes:
@@ -64,14 +80,16 @@ def parse_pkts(buf: bytes):
 class SimEnv:
     def __init__(self, upd_bytes: bytes):
         self.mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
-        # Strict RX on FW code [0x20000000..0x2028AFFF], RW ONLY on 4 KB shared ctrl [0x2028B000..0x2028BFFF],
-        # and Strict RO on embedded splash JPEGs [0x2028C000..0x2029AFFF]
-        self.mu.mem_map(BASE_VA, 0x0028B000, UC_PROT_READ | UC_PROT_EXEC)
-        self.mu.mem_map(0x2028B000, 0x00001000, UC_PROT_READ | UC_PROT_WRITE)
-        self.mu.mem_map(0x2028C000, FW_SIZE - 0x0028C000, UC_PROT_READ)
-        self.mu.mem_write(BASE_VA, upd_bytes[FW_OFF : FW_OFF + 0x0028B000])
-        self.mu.mem_write(0x2028B000, upd_bytes[FW_OFF + 0x0028B000 : FW_OFF + 0x0028C000])
-        self.mu.mem_write(0x2028C000, upd_bytes[FW_OFF + 0x0028C000 : FW_OFF + FW_SIZE])
+        # Strict RX on FW code [0x20000000..0x2028BFFF], RW ONLY on 4 KB shared ctrl [0x2028C000..0x2028CFFF],
+        # and Strict RO on embedded splash JPEGs [0x2028D000..0x2029AFFF]
+        rx_len = CTRL_VA - BASE_VA
+        splash_off = SPLASH_VA - BASE_VA
+        self.mu.mem_map(BASE_VA, rx_len, UC_PROT_READ | UC_PROT_EXEC)
+        self.mu.mem_map(CTRL_VA, 0x00001000, UC_PROT_READ | UC_PROT_WRITE)
+        self.mu.mem_map(SPLASH_VA, FW_SIZE - splash_off, UC_PROT_READ)
+        self.mu.mem_write(BASE_VA, upd_bytes[FW_OFF : FW_OFF + rx_len])
+        self.mu.mem_write(CTRL_VA, upd_bytes[FW_OFF + rx_len : FW_OFF + splash_off])
+        self.mu.mem_write(SPLASH_VA, upd_bytes[FW_OFF + splash_off : FW_OFF + FW_SIZE])
         # RW RAM (FreeRTOS globals, vbuf0/vbuf1, malloc heap, stack, AWTK FB0/FB1)
         self.mu.mem_map(RAM_BASE, RAM_SIZE, UC_PROT_READ | UC_PROT_WRITE)
         # LCD MMIO 0x71000000 (4 KB) with original blending reg 0x7100008C = 0x00001000
@@ -93,6 +111,7 @@ class SimEnv:
         self.tick_step = 10
         self.heap_ptr = HEAP_START
         self.allocs = {}
+        self.freed_blocks = []
         self.mfc_handles = set()
         self.vbuf_locked = 0
         self.lcd_layer_en = {0: 0, 1: 1}
@@ -109,6 +128,11 @@ class SimEnv:
         self.rx_script = []  # list of actions triggered on select()
         self.tx_buf = bytearray()
         self.sock_closed = 0
+        self.sockopts = []
+        self.send_calls = 0
+        self.send_stall_after = None
+        self.send_max_chunk = None
+        self.on_send = None
         self.stop_on_delay = False
         self.delay_calls = []
         self.hook_stubs()
@@ -196,6 +220,7 @@ class SimEnv:
         ptr = uc.reg_read(UC_ARM_REG_R0)
         assert ptr in self.allocs, f"Invalid/double vPortFree(0x{ptr:08X})"
         sz = self.allocs.pop(ptr)
+        self.freed_blocks.append((ptr, ptr + sz))
         self.free_heap += sz
         return 0
 
@@ -279,7 +304,7 @@ class SimEnv:
                 continue
             elif act[0] == "set_allow":
                 self.rx_script.pop(0)
-                self.mu.mem_write(0x2028B01C, struct.pack("<I", act[1]))
+                self.mu.mem_write(CTRL_ALLOW_DISP, struct.pack("<I", act[1]))
                 continue
             elif act[0] == "mem_write":
                 self.rx_script.pop(0)
@@ -293,6 +318,10 @@ class SimEnv:
                 self.rx_script.pop(0)
                 self._last_ev_bits = 0x04  # FR_EV_EXCEPT
                 return 1
+            elif act[0] == "check":
+                self.rx_script.pop(0)
+                act[1](self)
+                continue
             elif act[0] == "idle":
                 if act[1] > 1:
                     self.rx_script[0] = ("idle", act[1] - 1)
@@ -311,6 +340,13 @@ class SimEnv:
         return 0
 
     def _fr_setsockopt(self, uc):
+        sock = uc.reg_read(UC_ARM_REG_R0)
+        level = uc.reg_read(UC_ARM_REG_R1)
+        opt = uc.reg_read(UC_ARM_REG_R2)
+        val_ptr = uc.reg_read(UC_ARM_REG_R3)
+        val_len = struct.unpack("<I", bytes(uc.mem_read(uc.reg_read(UC_ARM_REG_SP), 4)))[0]
+        val = struct.unpack("<I", bytes(uc.mem_read(val_ptr, 4)))[0] if val_len == 4 else None
+        self.sockopts.append((sock, level, opt, val))
         return 0
 
     def _fr_recv(self, uc):
@@ -318,8 +354,13 @@ class SimEnv:
         ask = uc.reg_read(UC_ARM_REG_R2)
         if len(self.rx_queue) == 0:
             return -1
-        # Verify dst is NOT in a freed buffer!
         take = min(ask, len(self.rx_queue))
+        # Verify dst write range [dst, dst + take) does NOT overlap any freed heap block (UAF guard)
+        for f_start, f_end in self.freed_blocks:
+            if dst < f_end and (dst + take) > f_start:
+                raise AssertionError(
+                    f"UAF in fr_recv: write [0x{dst:08X}, 0x{dst + take:08X}) overlaps freed block [0x{f_start:08X}, 0x{f_end:08X})"
+                )
         chunk = bytes(self.rx_queue[:take])
         del self.rx_queue[:take]
         uc.mem_write(dst, chunk)
@@ -328,8 +369,20 @@ class SimEnv:
     def _fr_send(self, uc):
         src = uc.reg_read(UC_ARM_REG_R1)
         n = uc.reg_read(UC_ARM_REG_R2)
-        self.tx_buf.extend(bytes(uc.mem_read(src, n)))
-        return n
+        raw = bytes(uc.mem_read(src, n))
+        if self.on_send is not None:
+            res = self.on_send(self, raw)
+            if res is not None:
+                if res > 0:
+                    self.tx_buf.extend(raw[:res])
+                return res & 0xFFFFFFFF
+        if self.send_stall_after is not None and self.send_calls >= self.send_stall_after:
+            self.ticks += 100
+            return 0
+        self.send_calls += 1
+        take = min(n, self.send_max_chunk) if self.send_max_chunk else n
+        self.tx_buf.extend(raw[:take])
+        return take
 
     def _dcache_clean(self, uc):
         s = uc.reg_read(UC_ARM_REG_R0)
@@ -491,9 +544,9 @@ def run_task_scenario(upd, script, allow_init=1):
     env.mu.emu_start(HOOK1_VA, 0x2006BFB4)
     assert env.task_entry is not None
     # Verify boot default allow_disp is ALWAYS 0!
-    assert struct.unpack("<I", bytes(env.mu.mem_read(0x2028B01C, 4)))[0] == 0
+    assert struct.unpack("<I", bytes(env.mu.mem_read(CTRL_ALLOW_DISP, 4)))[0] == 0
     if allow_init:
-        env.mu.mem_write(0x2028B01C, struct.pack("<I", allow_init))
+        env.mu.mem_write(CTRL_ALLOW_DISP, struct.pack("<I", allow_init))
     entry_va = env.task_entry[0]
 
     env.rx_script = list(script)
@@ -660,7 +713,7 @@ def main():
     env.mu.mem_write(p_in1, struct.pack("<I", 0xFF05080A))
     env.mu.mem_write(p_in2, struct.pack("<I", 0xFFEEEEEE))
     # 8a) Cutout mode=1 rect (320,48,640x384)
-    env.mu.mem_write(0x2028B000, struct.pack("<IIIIII", 1, 320, 48, 640, 384, 24))
+    env.mu.mem_write(CTRL_VA, struct.pack("<IIIIII", 1, 320, 48, 640, 384, 24))
     env.mu.reg_write(UC_ARM_REG_SP, STACK_TOP)
     env.mu.reg_write(UC_ARM_REG_R0, fb_node)
     env.mu.emu_start(HOOK2_VA, HOOK2_VA + 4, count=5_000_000)
@@ -673,7 +726,7 @@ def main():
     env.mu.mem_write(p_out, struct.pack("<I", 0xFF112233))  # B=0x33 >= 24 -> stays opaque!
     env.mu.mem_write(p_in1, struct.pack("<I", 0xFF05080A))  # R=5,G=8,B=10 < 24 -> alpha cleared!
     env.mu.mem_write(p_in2, struct.pack("<I", 0xFFEEEEEE))  # white >= 24 -> stays opaque!
-    env.mu.mem_write(0x2028B000, struct.pack("<IIIIII", 2, 0, 0, 1280, 480, 24))
+    env.mu.mem_write(CTRL_VA, struct.pack("<IIIIII", 2, 0, 0, 1280, 480, 24))
     env.mu.reg_write(UC_ARM_REG_SP, STACK_TOP)
     env.mu.reg_write(UC_ARM_REG_R0, fb_node)
     env.mu.emu_start(HOOK2_VA, HOOK2_VA + 4, count=20_000_000)
@@ -697,7 +750,7 @@ def main():
     assert errs == [(60, MSG_START, 0), (61, MSG_MJPEG, 0), (62, MSG_STOP, 0)], errs
     assert 40 in env.delay_calls, f"Missing 40ms stop drain delay: {env.delay_calls}"
     # Verify restore_cnt was armed to 4, and simulate an in-flight AWTK flush with alpha=0 pixel
-    rcnt = struct.unpack("<I", bytes(env.mu.mem_read(0x2028B018, 4)))[0]
+    rcnt = struct.unpack("<I", bytes(env.mu.mem_read(CTRL_RESTORE_CNT, 4)))[0]
     assert rcnt == 4, f"Expected restore_cnt=4, got {rcnt}"
     fb_node = 0x22040000
     env.mu.mem_write(fb_node + 8, struct.pack("<I", FB0_ADDR))
@@ -707,7 +760,7 @@ def main():
     env.mu.reg_write(UC_ARM_REG_R0, fb_node)
     env.mu.emu_start(HOOK2_VA, HOOK2_VA + 4, count=20_000_000)
     assert struct.unpack("<I", bytes(env.mu.mem_read(p_stale, 4)))[0] == 0xFF123456
-    assert struct.unpack("<I", bytes(env.mu.mem_read(0x2028B018, 4)))[0] == 3
+    assert struct.unpack("<I", bytes(env.mu.mem_read(CTRL_RESTORE_CNT, 4)))[0] == 3
     print("[PASS 9/10] V1.10 luma-key thresh=140 (>64) + race-free restore_cnt in-flight alpha recovery")
 
     # Test 10: Steering-wheel 5-page 2-second burst toggle (Hook3 @ 0x201924C4) + live display gate
@@ -733,7 +786,7 @@ def main():
         env.mu.reg_write(UC_ARM_REG_R1, cur_st)
         env.mu.reg_write(UC_ARM_REG_R2, wid)
         env.mu.emu_start(HOOK3_VA, HOOK3_VA + 4)
-        return struct.unpack("<I", bytes(env.mu.mem_read(0x2028B01C, 4)))[0]
+        return struct.unpack("<I", bytes(env.mu.mem_read(CTRL_ALLOW_DISP, 4)))[0]
 
     assert trigger_page(0, 100) == 0  # init page 0
     # Slow presses (650ms each -> 4*650 = 2600ms > 2500ms) across real car sequence 0->1->2->4->5->0 must NOT toggle
@@ -826,7 +879,7 @@ def main():
     print("[PASS 11/12] Isolated TCP 10011 veh10011 task (184B snapshot, delta push, 1s heartbeat, 0 heap)")
 
     # Test 12: V1.13 embedded Style A 2.0s splash (auto Dark/Light via pkt10[+0x68]) + exact disp_mode enum
-    sh_magic, dark_va, dark_len, light_va, light_len, dur_ms = struct.unpack_from("<6I", upd, FW_OFF + 0x28C000)
+    sh_magic, dark_va, dark_len, light_va, light_len, dur_ms = struct.unpack_from("<6I", upd, FW_OFF + (SPLASH_VA - BASE_VA))
     assert sh_magic == 0x484C5053 and dur_ms == 2000 and dark_va % 64 == 0 and light_va % 64 == 0
     for theme_val, exp_va, exp_len, label in [(1, dark_va, dark_len, "DARK"), (0, light_va, light_len, "LIGHT")]:
         env = SimEnv(upd)
@@ -837,8 +890,8 @@ def main():
         env.mu.mem_write(0x2207DF78 + 0x68, bytes([theme_val]))
         # Simulate 0->1 gate transition setting allow_disp=1 and splash_req=1 (+0x50)
         env.rx_script = [
-            ("mem_write", 0x2028B01C, struct.pack("<I", 1)),  # allow_disp = 1
-            ("mem_write", 0x2028B050, struct.pack("<I", 1)),  # splash_req = 1
+            ("mem_write", CTRL_ALLOW_DISP, struct.pack("<I", 1)),  # allow_disp = 1
+            ("mem_write", CTRL_SPLASH_REQ, struct.pack("<I", 1)),  # splash_req = 1
             ("idle", 2),
             ("push", pack_pkt(MSG_START, 90, struct.pack("<HHBBBBI", 320, 48, 1, 0, 0, 0, 0))),
             ("mfc_dim", 640, 384),
@@ -857,7 +910,7 @@ def main():
         # Clean restore on disconnect: layer 1 on, vbufs free, 0 heap/MFC leaks, video_state back to 0
         assert env.lcd_layer_en == {0: 0, 1: 1}
         assert env.vbuf_states() == (0, 0) and len(env.allocs) == 0 and len(env.mfc_handles) == 0
-        assert struct.unpack("<I", bytes(env.mu.mem_read(0x2028B054, 4)))[0] == 0
+        assert struct.unpack("<I", bytes(env.mu.mem_read(CTRL_VIDEO_STATE, 4)))[0] == 0
     print("[PASS 12/13] V1.13 Style A 2.0s splash (auto DARK/LIGHT via pkt10[+0x68], strict RO, 0 leaks)")
 
     # Test 13: V1.14 MSG_SET_GATE (0x14) host persistence control (magic guard, anim_done guard, play_splash=0/1)
@@ -883,7 +936,7 @@ def main():
         (105, MSG_SET_GATE, 0),
     ], acks
     assert len(env.mfc_calls) == 1  # only the video frame, NO splash when play_splash=0
-    assert struct.unpack("<I", bytes(env.mu.mem_read(0x2028B01C, 4)))[0] == 0
+    assert struct.unpack("<I", bytes(env.mu.mem_read(CTRL_ALLOW_DISP, 4)))[0] == 0
     assert env.lcd_layer_en == {0: 0, 1: 1} and env.vbuf_states() == (0, 0) and len(env.allocs) == 0
 
     # 13b) Host restore with play_splash=1 -> plays 2.0s dark splash first, then ACK err=0, then streams video
@@ -912,7 +965,7 @@ def main():
     env.mu.reg_write(UC_ARM_REG_SP, STACK_TOP)
     env.mu.reg_write(UC_ARM_REG_LR, 0x2006BFB4)
     env.mu.emu_start(HOOK1_VA, 0x2006BFB4)
-    env.mu.mem_write(0x2028B01C, struct.pack("<I", 1))
+    env.mu.mem_write(CTRL_ALLOW_DISP, struct.pack("<I", 1))
     p_fb2 = FB0_ADDR + 2 * FB_BYTES + (60 * 1280 + 340) * 4
     env.mu.mem_write(p_fb2, struct.pack("<I", 0xFF223344))
     env.rx_script = [
@@ -930,8 +983,254 @@ def main():
     # Confirm dcache_clean covered fb2 region during cutout AND restore (>= 2 clean calls in [FB0+2*FB_BYTES, FB0+3*FB_BYTES])
     fb2_cleans = [e for e in env.dcache_events if FB0_ADDR + 2 * FB_BYTES <= e[0] < FB0_ADDR + 3 * FB_BYTES]
     assert len(fb2_cleans) >= 2, f"Expected fb2 cutout+restore dcache_clean, got {fb2_cleans}"
-    print("[PASS 13/13] V1.15 MSG_SET_GATE + triple-buffer fb0/fb1/fb2 cutout & restore verified")
-    print("\nF510S_VID10010_V115_TRIPLEFB_UNICORN_13_OF_13_ALL_PASS")
+    print("[PASS 13/16] V1.15 MSG_SET_GATE + triple-buffer fb0/fb1/fb2 cutout & restore verified")
+
+    def init_env_with_hook1():
+        e = SimEnv(upd)
+        e.mu.reg_write(UC_ARM_REG_SP, STACK_TOP)
+        e.mu.reg_write(UC_ARM_REG_LR, 0x2006BFB4)
+        e.mu.emu_start(HOOK1_VA, 0x2006BFB4)
+        return e
+
+    def push_fb_via_hook2(e, fb_addr, fb_node=0x22040000):
+        e.mu.mem_write(fb_node + 8, struct.pack("<I", fb_addr))
+        e.mu.reg_write(UC_ARM_REG_SP, STACK_TOP)
+        e.mu.reg_write(UC_ARM_REG_R0, fb_node)
+        e.mu.emu_start(HOOK2_VA, HOOK2_VA + 4, count=5_000_000)
+
+    def run_vid_task(e, script, count=80_000_000):
+        e.rx_script = list(script)
+        e.stop_on_delay = True
+        e.mu.reg_write(UC_ARM_REG_SP, STACK_TOP - 0x4000)
+        e.mu.reg_write(UC_ARM_REG_R0, 0)
+        e.mu.emu_start(e.task_entry[0], 0, count=count)
+
+    # Test 14: Normal L1 capture under allow_disp=0 via Hook2 push into fb1 (with partial send chunking)
+    env = init_env_with_hook1()
+    assert struct.unpack("<II", bytes(env.mu.mem_read(CTRL_LAST_FB, 8))) == (0, 0)
+    fb1 = FB0_ADDR + FB_BYTES
+    probes = [
+        ((0, 0), 0xFF112233),
+        ((1279, 3), 0x80AABBCC),
+        ((640, 240), 0x00445566),
+        ((0, 476), 0xFFDEADB0),
+        ((1279, 479), 0xFFCAFE01),
+    ]
+    for (px, py), val in probes:
+        env.mu.mem_write(fb1 + (py * 1280 + px) * 4, struct.pack("<I", val))
+    push_fb_via_hook2(env, fb1)
+    assert struct.unpack("<II", bytes(env.mu.mem_read(CTRL_LAST_FB, 8))) == (fb1, 1)
+    env.send_max_chunk = 8192  # also verify send_all_bounded short-write loop
+    run_vid_task(env, [
+        ("push", pack_pkt(MSG_CAPTURE_REQ, 140)),
+        ("disconnect",),
+    ])
+    assert (0x22010000, 0, 0, 100) in env.sockopts, f"Missing FR_SO_RCVTIMEO=100: {env.sockopts}"
+    assert (0x22010000, 0, 1, 100) in env.sockopts, f"Missing FR_SO_SNDTIMEO=100: {env.sockopts}"
+    pkts = parse_pkts(bytes(env.tx_buf))
+    assert pkts[0][0] == MSG_TELEM
+    telem_caps = struct.unpack_from("<I", pkts[0][3], 4)[0]
+    assert telem_caps == 0x000000FF, f"Expected caps=0xFF, got 0x{telem_caps:08X}"
+    data_pkts = [p for p in pkts if p[0] == MSG_CAPTURE_DATA]
+    ack_pkts = [p for p in pkts if p[0] == MSG_ACK]
+    assert len(data_pkts) == CAPTURE_TOTAL_CHUNKS, f"Expected 120 chunks, got {len(data_pkts)}"
+    assert len(ack_pkts) == 1 and ack_pkts[0][2] == 140 and ack_pkts[0][3][:2] == bytes([MSG_CAPTURE_REQ, 0]), ack_pkts
+    assembled = bytearray()
+    for idx, (mtype, hflags, seq, body) in enumerate(data_pkts):
+        assert mtype == MSG_CAPTURE_DATA and hflags == 0 and seq == 140
+        assert len(body) == 8 + CAPTURE_CHUNK_BYTES
+        c_idx, c_y, c_rows, c_flags = struct.unpack_from("<HHHH", body, 0)
+        assert (c_idx, c_y, c_rows, c_flags) == (idx, idx * CAPTURE_CHUNK_ROWS, CAPTURE_CHUNK_ROWS, 0)
+        assembled.extend(body[8:])
+    assert bytes(assembled) == bytes(env.mu.mem_read(fb1, FB_BYTES))
+    for (px, py), val in probes:
+        off = (py * 1280 + px) * 4
+        assert struct.unpack_from("<I", assembled, off)[0] == val
+    assert env.delay_calls.count(1) == 29, f"Expected 29 yield ticks (every 4 chunks), got {env.delay_calls.count(1)}"
+    assert len(env.allocs) == 0 and len(env.mfc_handles) == 0 and env.vbuf_states() == (0, 0)
+    print("[PASS 14/16] V1.16 L1 capture under allow_disp=0 (120 chunks, exact pixels, caps=0xFF, SNDTIMEO=100, 0 leaks)")
+
+    # Test 15: Capture parameter/pool validation + CAPTURE_FLAG_REFRESHED on concurrent fb_push_seq bump
+    env = init_env_with_hook1()
+    push_fb_via_hook2(env, 0x23000100)  # invalid non-pool address must be ignored
+    assert struct.unpack("<II", bytes(env.mu.mem_read(CTRL_LAST_FB, 8))) == (0, 0)
+    run_vid_task(env, [
+        ("push", pack_pkt(MSG_CAPTURE_REQ, 150, b"\x01\x02\x03\x04")),          # non-zero payload -> ERR_BAD_FRAME (7)
+        ("push", pack_pkt(MSG_CAPTURE_REQ, 151)),                               # last_fb=0 -> ERR_BUSY (3)
+        ("mem_write", CTRL_LAST_FB, struct.pack("<I", 0x23000100)),
+        ("push", pack_pkt(MSG_CAPTURE_REQ, 152)),                               # misaligned/non-pool -> ERR_BUSY (3)
+        ("mem_write", CTRL_LAST_FB, struct.pack("<I", 0x24000000)),
+        ("push", pack_pkt(MSG_CAPTURE_REQ, 153)),                               # out of range -> ERR_BUSY (3)
+        ("mem_write", CTRL_LAST_FB, struct.pack("<I", FB0_ADDR + 3 * FB_BYTES)),
+        ("push", pack_pkt(MSG_CAPTURE_REQ, 154)),                               # 4th slot -> ERR_BUSY (3)
+        ("disconnect",),
+    ])
+    pkts15a = parse_pkts(bytes(env.tx_buf))
+    assert not any(p[0] == MSG_CAPTURE_DATA for p in pkts15a)
+    errs15a = [(p[2], p[3][0], p[3][1]) for p in pkts15a if p[0] == MSG_ACK]
+    assert errs15a == [
+        (150, MSG_CAPTURE_REQ, 7),
+        (151, MSG_CAPTURE_REQ, 3),
+        (152, MSG_CAPTURE_REQ, 3),
+        (153, MSG_CAPTURE_REQ, 3),
+        (154, MSG_CAPTURE_REQ, 3),
+    ], errs15a
+
+    env = init_env_with_hook1()
+    push_fb_via_hook2(env, FB0_ADDR)
+    assert struct.unpack("<II", bytes(env.mu.mem_read(CTRL_LAST_FB, 8))) == (FB0_ADDR, 1)
+    bumped = [False]
+    def on_send_refresh(e, data):
+        if not bumped[0] and len(data) == 28 and data[:4] == b"XG10" and data[5] == MSG_CAPTURE_DATA:
+            idx = struct.unpack_from("<H", data, 20)[0]
+            if idx == 50:
+                bumped[0] = True
+                e.mu.mem_write(CTRL_FB_PUSH_SEQ, struct.pack("<I", 2))
+        return None
+    env.on_send = on_send_refresh
+    run_vid_task(env, [
+        ("push", pack_pkt(MSG_CAPTURE_REQ, 155)),
+        ("disconnect",),
+    ])
+    pkts15b = parse_pkts(bytes(env.tx_buf))
+    d15b = [p for p in pkts15b if p[0] == MSG_CAPTURE_DATA]
+    a15b = [p for p in pkts15b if p[0] == MSG_ACK]
+    assert len(d15b) == CAPTURE_TOTAL_CHUNKS and len(a15b) == 1 and a15b[0][3][:2] == bytes([MSG_CAPTURE_REQ, 0])
+    for idx, p in enumerate(d15b):
+        fl = struct.unpack_from("<H", p[3], 6)[0]
+        exp_fl = 0 if idx <= 50 else CAPTURE_FLAG_REFRESHED
+        assert fl == exp_fl, f"Chunk {idx}: expected flags=0x{exp_fl:X}, got 0x{fl:X}"
+    assert len(env.allocs) == 0 and len(env.mfc_handles) == 0
+    print("[PASS 15/16] V1.16 capture validation (ERR_BAD_FRAME/ERR_BUSY, pool guard, CAPTURE_FLAG_REFRESHED)")
+
+    # Test 16: Bounded timeout, mid-capture allow_disp=0 immediate stop, and non-extending watchdog
+    # 16a) Half-frame send stall > 2500ms aborts cleanly, no fake ACK, disconnects & restores OEM
+    env = init_env_with_hook1()
+    push_fb_via_hook2(env, FB0_ADDR)
+    env.mu.mem_write(CTRL_ALLOW_DISP, struct.pack("<I", 1))
+    cap_off = [None]
+    stall_state = [0]
+    stall_ms = [0]
+    def on_send_stall(e, data):
+        if len(data) == 28 and data[:4] == b"XG10" and data[5] == MSG_CAPTURE_DATA:
+            idx = struct.unpack_from("<H", data, 20)[0]
+            if idx == 0 and cap_off[0] is None:
+                cap_off[0] = len(e.tx_buf)
+            if idx == 5:
+                stall_state[0] = 1
+            return None
+        if stall_state[0] == 1 and len(data) == CAPTURE_CHUNK_BYTES:
+            stall_state[0] = 2
+            return 512  # partial frame write
+        if stall_state[0] == 2:
+            e.ticks += 100
+            stall_ms[0] += 100
+            return 0
+        return None
+    env.on_send = on_send_stall
+    run_vid_task(env, [
+        ("push", pack_pkt(MSG_START, 160)),
+        ("push", pack_pkt(MSG_MJPEG, 161, fake_jpg1)),
+        ("push", pack_pkt(MSG_CAPTURE_REQ, 162)),
+    ])
+    assert env.sock_closed == 1
+    assert 2400 <= stall_ms[0] <= 2700, f"Unexpected stall timeout duration: {stall_ms[0]}ms"
+    assert cap_off[0] is not None
+    assert len(env.tx_buf) == cap_off[0] + 5 * (20 + 8 + CAPTURE_CHUNK_BYTES) + 28 + 512
+    assert env.lcd_layer_en == {0: 0, 1: 1}
+    assert env.vbuf_states() == (0, 0) and len(env.allocs) == 0 and len(env.mfc_handles) == 0
+
+    # 16b) Mid-capture allow_disp=0 stops video session immediately between chunks
+    env = init_env_with_hook1()
+    push_fb_via_hook2(env, FB0_ADDR)
+    env.mu.mem_write(CTRL_ALLOW_DISP, struct.pack("<I", 1))
+    restore_at_chunk = [None]
+    def on_send_cutoff(e, data):
+        if len(data) == 28 and data[:4] == b"XG10" and data[5] == MSG_CAPTURE_DATA:
+            idx = struct.unpack_from("<H", data, 20)[0]
+            if idx == 10:
+                e.mu.mem_write(CTRL_ALLOW_DISP, struct.pack("<I", 0))
+            elif idx > 10 and e.lcd_layer_en == {0: 0, 1: 1} and restore_at_chunk[0] is None:
+                restore_at_chunk[0] = idx
+        return None
+    env.on_send = on_send_cutoff
+    run_vid_task(env, [
+        ("push", pack_pkt(MSG_START, 163)),
+        ("push", pack_pkt(MSG_MJPEG, 164, fake_jpg1)),
+        ("push", pack_pkt(MSG_CAPTURE_REQ, 165)),
+        ("disconnect",),
+    ])
+    assert restore_at_chunk[0] is not None and restore_at_chunk[0] <= 11, f"Late restore at chunk {restore_at_chunk[0]}"
+    pkts16b = parse_pkts(bytes(env.tx_buf))
+    assert len([p for p in pkts16b if p[0] == MSG_CAPTURE_DATA]) == CAPTURE_TOTAL_CHUNKS
+    assert [p[3][:2] for p in pkts16b if p[0] == MSG_ACK and p[2] == 165] == [bytes([MSG_CAPTURE_REQ, 0])]
+    assert env.lcd_layer_en == {0: 0, 1: 1}
+    assert env.vbuf_states() == (0, 0) and len(env.allocs) == 0 and len(env.mfc_handles) == 0
+
+    # 16c) Capture does NOT extend the 3s video watchdog (both after full capture and mid-capture crossing)
+    env = init_env_with_hook1()
+    push_fb_via_hook2(env, FB0_ADDR)
+    env.mu.mem_write(CTRL_ALLOW_DISP, struct.pack("<I", 1))
+    pre_disc_state = []
+    run_vid_task(env, [
+        ("push", pack_pkt(MSG_START, 166)),
+        ("push", pack_pkt(MSG_MJPEG, 167, fake_jpg1)),
+        ("tick", 2000),
+        ("push", pack_pkt(MSG_CAPTURE_REQ, 168)),
+        ("tick", 1100),  # 3100ms since last MJPEG; MUST fire watchdog if capture did not touch activity
+        ("idle", 2),
+        ("check", lambda e: pre_disc_state.append((dict(e.lcd_layer_en), e.vbuf_states(), len(e.allocs), len(e.mfc_handles)))),
+        ("disconnect",),
+    ])
+    assert pre_disc_state == [({0: 0, 1: 1}, (0, 0), 0, 0)], f"Watchdog did not restore before disconnect: {pre_disc_state}"
+    pkts16c = parse_pkts(bytes(env.tx_buf))
+    assert len([p for p in pkts16c if p[0] == MSG_CAPTURE_DATA]) == CAPTURE_TOTAL_CHUNKS
+    assert env.lcd_layer_en == {0: 0, 1: 1}
+    assert env.vbuf_states() == (0, 0) and len(env.allocs) == 0 and len(env.mfc_handles) == 0
+
+    env = init_env_with_hook1()
+    push_fb_via_hook2(env, FB0_ADDR)
+    env.mu.mem_write(CTRL_ALLOW_DISP, struct.pack("<I", 1))
+    wd_at_chunk = [None]
+    def on_send_wd_mid(e, data):
+        if len(data) == 28 and data[:4] == b"XG10" and data[5] == MSG_CAPTURE_DATA:
+            idx = struct.unpack_from("<H", data, 20)[0]
+            if idx == 10:
+                e.ticks += 1100
+            elif idx > 10 and e.lcd_layer_en == {0: 0, 1: 1} and wd_at_chunk[0] is None:
+                wd_at_chunk[0] = idx
+        return None
+    env.on_send = on_send_wd_mid
+    run_vid_task(env, [
+        ("push", pack_pkt(MSG_START, 169)),
+        ("push", pack_pkt(MSG_MJPEG, 170, fake_jpg1)),
+        ("tick", 2000),
+        ("push", pack_pkt(MSG_CAPTURE_REQ, 171)),
+        ("disconnect",),
+    ])
+    assert wd_at_chunk[0] is not None and wd_at_chunk[0] <= 11, f"Late watchdog restore at chunk {wd_at_chunk[0]}"
+    assert env.lcd_layer_en == {0: 0, 1: 1}
+    assert env.vbuf_states() == (0, 0) and len(env.allocs) == 0 and len(env.mfc_handles) == 0
+
+    # 16d) Full MSG_VIDEO_MJPEG header arrives at ~2950ms, first payload byte stalls past 3000ms -> abort cleanly, 0 UAF
+    env = init_env_with_hook1()
+    env.mu.mem_write(CTRL_ALLOW_DISP, struct.pack("<I", 1))
+    hdr_only = struct.pack("<IBBHIII", XG10_MAGIC, 1, MSG_MJPEG, 0, 174, 1024, 0)
+    run_vid_task(env, [
+        ("push", pack_pkt(MSG_START, 172)),
+        ("push", pack_pkt(MSG_MJPEG, 173, fake_jpg1)),
+        ("tick", 2950),
+        ("push", hdr_only),
+        ("idle", 12),  # wait >100ms for first payload byte -> crosses 3000ms watchdog
+        ("push", b"\xFF\xD8" + b"\x44" * 1022),  # MUST NOT be written into freed jpg_buf
+    ])
+    assert env.sock_closed == 1
+    assert len(env.freed_blocks) == 1
+    assert any(act[0] == "push" for act in env.rx_script), "Expected abort before late payload arrived"
+    assert env.lcd_layer_en == {0: 0, 1: 1}
+    assert env.vbuf_states() == (0, 0) and len(env.allocs) == 0 and len(env.mfc_handles) == 0
+    print("[PASS 16/16] V1.16 bounded 2.5s stall abort, mid-capture allow_disp=0 stop, non-extending watchdog & header->payload UAF guard")
+    print("\nF510S_VID10010_V116_L1CAPTURE_UNICORN_16_OF_16_ALL_PASS")
 
 
 if __name__ == "__main__":

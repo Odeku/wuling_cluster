@@ -646,7 +646,7 @@
       ctx.fillStyle = fg;
       ctx.font = "16px ui-monospace, monospace";
       ctx.fillText(`车型配置 : ${v.model_name}`, 386, 174);
-      ctx.fillText(`显示能力 : caps=0x0000007F (XG10 v1)`, 386, 212);
+      ctx.fillText(`显示能力 : caps=0x000000FF (XG10 v1, bit7 截屏)`, 386, 212);
       ctx.fillText(`总里程   : ${v.odo_km} km (HEV ${v.hev_odo_km} km)`, 386, 250);
       ctx.fillText(`指示位图 : W1=${v.lamp_word1}  W2=${v.lamp_word2}`, 386, 288);
       ctx.fillText(`主题模式 : ${v.theme_dark ? "黑底夜间 (1)" : "白底白天 (0)"}`, 386, 326);

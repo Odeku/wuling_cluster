@@ -17,11 +17,17 @@ object Xg10Protocol {
     const val MSG_STOP_SESSION = 0x11
     const val MSG_PING = 0x12
     const val MSG_SET_GATE = 0x14
+    const val MSG_CAPTURE_REQ = 0x15
     const val MSG_VIDEO_MJPEG = 0x21
     const val MSG_ACK = 0x81
+    const val MSG_CAPTURE_DATA = 0x82
 
     const val FLAG_WANT_ACK = 0x0004
     const val SET_GATE_MAGIC = 0x00CCFFEE
+    const val CAP_FB_CAPTURE = 0x80
+    const val CAPTURE_CHUNK_ROWS = 4
+    const val CAPTURE_TOTAL_CHUNKS = 120
+    const val CAPTURE_FLAG_REFRESHED = 0x0001
 
     const val ERR_OK = 0
     const val ERR_BUSY = 3
