@@ -1,0 +1,439 @@
+package org.wulingcluster.hub
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.os.IBinder
+import android.view.Surface
+import org.wulingcluster.protocol.ClusterLinkSnapshot
+import org.wulingcluster.protocol.ClusterOutputMode
+import org.wulingcluster.protocol.ExternalVideoTcpServer
+import org.wulingcluster.protocol.F510sAdapter
+import org.wulingcluster.protocol.TelemetryWsServer
+import org.wulingcluster.protocol.VehicleAdapterListener
+import org.wulingcluster.renderer.ClusterCompositorEngine
+import org.wulingcluster.renderer.ExternalVideoManager
+import org.wulingcluster.sdk.ClusterHubConstants
+import org.wulingcluster.sdk.ClusterTopics
+import org.wulingcluster.sdk.IClusterDataCallback
+import org.wulingcluster.sdk.LayerSpec
+import org.wulingcluster.sdk.StandardVehicleState
+import org.wulingcluster.theme.ThemePackage
+import org.wulingcluster.theme.ThemeRepository
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
+
+data class LogEntry(val time: String, val level: String, val message: String)
+
+data class DataSubscriberInfo(
+    val clientPackage: String,
+    val topicMask: Int,
+    val maxHz: Int,
+    val callback: IClusterDataCallback,
+    @Volatile var lastPushMs: Long = 0L,
+)
+
+data class RenderStats(
+    val encodeMs: Float = 0f,
+    val jpegKb: Float = 0f,
+    val activeVideoLayers: Int = 0,
+)
+
+/**
+ * 车机聚合基座全局运行时单实例：
+ * 统一管理 F510sAdapter(10010/10011)、主题仓库、30fps 合成引擎、AIDL 开放数据/视频总线及本地 WS/TCP 服务。
+ */
+object ClusterHubRuntime {
+
+    private lateinit var appContext: Context
+    lateinit var themeRepo: ThemeRepository
+        private set
+    lateinit var adapter: F510sAdapter
+        private set
+    lateinit var videoManager: ExternalVideoManager
+        private set
+    lateinit var compositor: ClusterCompositorEngine
+        private set
+    private lateinit var telemetryWs: TelemetryWsServer
+    private lateinit var videoTcp: ExternalVideoTcpServer
+
+    @Volatile private var initialized = false
+    @Volatile private var started = false
+    @Volatile private var lastThemeDark: Boolean? = null
+    @Volatile private var lastLampWords: Pair<Long, Long> = 0L to 0L
+
+    private val subscribers = CopyOnWriteArrayList<DataSubscriberInfo>()
+    private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+
+    private val _link = MutableStateFlow(ClusterLinkSnapshot())
+    val link: StateFlow<ClusterLinkSnapshot> = _link.asStateFlow()
+
+    private val _vehicle = MutableStateFlow(StandardVehicleState())
+    val vehicle: StateFlow<StandardVehicleState> = _vehicle.asStateFlow()
+
+    private val _themes = MutableStateFlow<List<ThemePackage>>(emptyList())
+    val themes: StateFlow<List<ThemePackage>> = _themes.asStateFlow()
+
+    private val _activeTheme = MutableStateFlow<ThemePackage?>(null)
+    val activeTheme: StateFlow<ThemePackage?> = _activeTheme.asStateFlow()
+
+    private val _outputMode = MutableStateFlow(ClusterOutputMode.FULL_THEME)
+    val outputMode: StateFlow<ClusterOutputMode> = _outputMode.asStateFlow()
+
+    private val _previewBitmap = MutableStateFlow<Bitmap?>(null)
+    val previewBitmap: StateFlow<Bitmap?> = _previewBitmap.asStateFlow()
+
+    private val _renderStats = MutableStateFlow(RenderStats())
+    val renderStats: StateFlow<RenderStats> = _renderStats.asStateFlow()
+
+    private val _videoLayers = MutableStateFlow<List<LayerSpec>>(emptyList())
+    val videoLayers: StateFlow<List<LayerSpec>> = _videoLayers.asStateFlow()
+
+    private val _subscriberNames = MutableStateFlow<List<String>>(emptyList())
+    val subscriberNames: StateFlow<List<String>> = _subscriberNames.asStateFlow()
+
+    private val _wsClientCount = MutableStateFlow(0)
+    val wsClientCount: StateFlow<Int> = _wsClientCount.asStateFlow()
+
+    private val _logs = MutableStateFlow<List<LogEntry>>(emptyList())
+    val logs: StateFlow<List<LogEntry>> = _logs.asStateFlow()
+
+    private val _persistEnabled = MutableStateFlow(true)
+    val persistEnabled: StateFlow<Boolean> = _persistEnabled.asStateFlow()
+
+    private val _restoreSplash = MutableStateFlow(true)
+    val restoreSplash: StateFlow<Boolean> = _restoreSplash.asStateFlow()
+
+    private val _safetyOverlay = MutableStateFlow(true)
+    val safetyOverlay: StateFlow<Boolean> = _safetyOverlay.asStateFlow()
+
+    private val _whitelistEnabled = MutableStateFlow(false)
+    val whitelistEnabled: StateFlow<Boolean> = _whitelistEnabled.asStateFlow()
+
+    private val _allowedPackages = MutableStateFlow(setOf("org.wulingcluster.demo", "org.wulingcluster.hub"))
+    val allowedPackages: StateFlow<Set<String>> = _allowedPackages.asStateFlow()
+
+    @Synchronized
+    fun init(context: Context) {
+        if (initialized) return
+        appContext = context.applicationContext
+        themeRepo = ThemeRepository(appContext)
+
+        videoManager = ExternalVideoManager(
+            onLayersChanged = { list -> _videoLayers.value = list },
+            onLog = { lvl, msg -> addLog(lvl, msg) },
+        )
+
+        adapter = F510sAdapter(
+            port10010 = 10010,
+            port10011 = 10011,
+            listener = object : VehicleAdapterListener {
+                override fun onLinkChanged(snapshot: ClusterLinkSnapshot) {
+                    _link.value = snapshot
+                    notifySubscribersConn(snapshot)
+                }
+
+                override fun onVehicleState(state: StandardVehicleState) {
+                    _vehicle.value = state
+                    dispatchVehicleStateToOpenBus(state)
+                }
+
+                override fun onPageKeyEvent(prevPage: Int, newPage: Int, direction: Int) {
+                    addLog("info", "方向盘分页键: $prevPage -> $newPage (${if (direction > 0) "下翻" else "上翻"})")
+                    dispatchPageKeyToOpenBus(prevPage, newPage, direction)
+                }
+
+                override fun onProtocolLog(level: String, message: String) {
+                    addLog(level, message)
+                }
+            },
+        )
+
+        compositor = ClusterCompositorEngine(
+            adapter = adapter,
+            videoManager = videoManager,
+            onPreviewFrame = { bmp ->
+                _previewBitmap.value = bmp
+            },
+            onStats = { encMs, kb, layers ->
+                _renderStats.value = RenderStats(encMs, kb, layers)
+                _wsClientCount.value = telemetryWs.clientCount()
+            },
+        )
+
+        telemetryWs = TelemetryWsServer(
+            port = 10021,
+            bindHost = "0.0.0.0",
+            snapshotProvider = { _vehicle.value },
+            onLog = { lvl, msg -> addLog(lvl, msg) },
+        )
+
+        videoTcp = ExternalVideoTcpServer(
+            port = 10020,
+            bindHost = "0.0.0.0",
+            onFrame = { spec, jpeg -> videoManager.ingestTcpJpegFrame(spec, jpeg, _activeTheme.value) },
+            onLayerClosed = { lid -> videoManager.closeLayer(lid) },
+            onLog = { lvl, msg -> addLog(lvl, msg) },
+        )
+
+        // 自动扫描外部侧载目录（便于通过 adb push 直接加载原车 1:1 复刻 .wctheme.zip）
+        autoImportSideLoadedThemes()
+        refreshThemes()
+        val active = themeRepo.getTheme(themeRepo.getActiveThemeId())
+        _activeTheme.value = active
+        compositor.setTheme(active)
+
+        initialized = true
+        addLog("ok", "Wuling Cluster Hub 初始化完成，当前主题: ${active.manifest.name}")
+    }
+
+    @Synchronized
+    fun startServices() {
+        if (!initialized || started) return
+        started = true
+        adapter.setPersistEnabled(_persistEnabled.value, _restoreSplash.value)
+        adapter.start()
+        telemetryWs.start()
+        videoTcp.start()
+        compositor.start()
+    }
+
+    @Synchronized
+    fun stopServices() {
+        if (!started) return
+        started = false
+        compositor.stop()
+        videoTcp.stop()
+        telemetryWs.stop()
+        adapter.stop()
+    }
+
+    fun autoImportSideLoadedThemes() {
+        val dirs = listOfNotNull(
+            appContext.getExternalFilesDir("import_themes"),
+            File("/sdcard/WulingCluster/themes"),
+        )
+        for (dir in dirs) {
+            if (!dir.isDirectory) continue
+            dir.listFiles()?.filter { it.isFile && it.name.endsWith(".zip", ignoreCase = true) }?.forEach { zip ->
+                val marker = File(appContext.filesDir, "imported_${zip.name}_${zip.lastModified()}.flag")
+                if (!marker.exists()) {
+                    runCatching {
+                        FileInputStream(zip).use { fis ->
+                            val imported = themeRepo.importThemeZip(fis)
+                            marker.writeText(imported.manifest.id)
+                            themeRepo.setActiveThemeId(imported.manifest.id)
+                            addLog("ok", "已自动导入本地主题包: ${imported.manifest.name} (${zip.name})")
+                        }
+                    }.onFailure { e ->
+                        addLog("warn", "导入主题包失败 ${zip.name}: ${e.message}")
+                    }
+                }
+            }
+        }
+    }
+
+    fun refreshThemes() {
+        val list = themeRepo.listThemes()
+        _themes.value = list
+        val curId = _activeTheme.value?.manifest?.id ?: themeRepo.getActiveThemeId()
+        val active = list.firstOrNull { it.manifest.id == curId } ?: list.first()
+        _activeTheme.value = active
+        compositor.setTheme(active)
+    }
+
+    fun selectTheme(themeId: String) {
+        val pkg = themeRepo.getTheme(themeId)
+        themeRepo.setActiveThemeId(pkg.manifest.id)
+        _activeTheme.value = pkg
+        compositor.setTheme(pkg)
+        addLog("ok", "已切换仪表主题: ${pkg.manifest.name}")
+    }
+
+    fun saveAndApplyTheme(pkg: ThemePackage): ThemePackage {
+        val saved = themeRepo.saveTheme(pkg)
+        themeRepo.setActiveThemeId(saved.manifest.id)
+        compositor.invalidateThemeAssets()
+        refreshThemes()
+        _activeTheme.value = saved
+        compositor.setTheme(saved)
+        addLog("ok", "主题修改已保存并实时生效: ${saved.manifest.name}")
+        return saved
+    }
+
+    fun importThemeFromStream(input: InputStream): ThemePackage {
+        val pkg = themeRepo.importThemeZip(input)
+        themeRepo.setActiveThemeId(pkg.manifest.id)
+        compositor.invalidateThemeAssets()
+        refreshThemes()
+        _activeTheme.value = pkg
+        compositor.setTheme(pkg)
+        addLog("ok", "导入 .wctheme 成功: ${pkg.manifest.name}")
+        return pkg
+    }
+
+    fun exportThemeToExternal(themeId: String): File {
+        val exportDir = appContext.getExternalFilesDir("exports") ?: File(appContext.filesDir, "exports")
+        val outFile = File(exportDir, "${themeId}.wctheme.zip")
+        themeRepo.exportThemeZip(themeId, outFile)
+        addLog("ok", "主题已导出: ${outFile.absolutePath}")
+        return outFile
+    }
+
+    fun setOutputMode(mode: ClusterOutputMode) {
+        _outputMode.value = mode
+        compositor.setOutputMode(mode)
+        addLog("info", "切换输出模式: ${mode.label}")
+    }
+
+    fun toggleGate(enable: Boolean) {
+        adapter.requestGate(enable = enable, playSplash = enable && _restoreSplash.value)
+    }
+
+    fun setPersistence(enabled: Boolean, splash: Boolean) {
+        _persistEnabled.value = enabled
+        _restoreSplash.value = splash
+        adapter.setPersistEnabled(enabled, splash)
+    }
+
+    fun setSafetyOverlay(enabled: Boolean) {
+        _safetyOverlay.value = enabled
+        compositor.showSafetyOverlay = enabled
+    }
+
+    fun setWhitelistEnabled(enabled: Boolean) {
+        _whitelistEnabled.value = enabled
+    }
+
+    // ==================== AIDL 开放总线 ====================
+
+    fun registerDataSubscriber(pkg: String, topicMask: Int, maxHz: Int, cb: IClusterDataCallback): Boolean {
+        if (_whitelistEnabled.value && pkg !in _allowedPackages.value) {
+            addLog("warn", "拒绝未授权包订阅数据通道: $pkg")
+            return false
+        }
+        unregisterDataSubscriber(cb)
+        val info = DataSubscriberInfo(pkg, topicMask, maxHz.coerceIn(1, 20), cb)
+        subscribers.add(info)
+        runCatching {
+            cb.asBinder().linkToDeath(object : IBinder.DeathRecipient {
+                override fun binderDied() {
+                    unregisterDataSubscriber(cb)
+                }
+            }, 0)
+        }
+        syncSubscriberNames()
+        addLog("ok", "开放数据订阅成功: $pkg (mask=0x${topicMask.toString(16)}, ${info.maxHz}Hz)")
+        // 立即回推一次快照
+        runCatching {
+            cb.onVehicleStateJson(_vehicle.value.toJson().toString())
+            val l = _link.value
+            cb.onConnectionChanged(l.port10010Connected, l.port10011Connected, l.deviceInfo.modelId)
+        }
+        return true
+    }
+
+    fun unregisterDataSubscriber(cb: IClusterDataCallback) {
+        val binder = cb.asBinder()
+        subscribers.removeAll { it.callback.asBinder() == binder }
+        syncSubscriberNames()
+    }
+
+    fun openExternalSurface(spec: LayerSpec): Surface? {
+        if (_whitelistEnabled.value && spec.clientPackage.isNotEmpty() && spec.clientPackage !in _allowedPackages.value) {
+            addLog("warn", "拒绝未授权包注入视频层: ${spec.clientPackage}")
+            return null
+        }
+        return videoManager.openSurfaceLayer(spec, _activeTheme.value)
+    }
+
+    fun updateExternalLayer(spec: LayerSpec): Boolean =
+        videoManager.updateLayer(spec, _activeTheme.value)
+
+    fun closeExternalLayer(layerId: String) {
+        videoManager.closeLayer(layerId)
+    }
+
+    private fun syncSubscriberNames() {
+        _subscriberNames.value = subscribers.map { "${it.clientPackage} (${it.maxHz}Hz)" }
+    }
+
+    private fun dispatchVehicleStateToOpenBus(state: StandardVehicleState) {
+        telemetryWs.broadcastState(state)
+        val now = System.currentTimeMillis()
+        val json by lazy { state.toJson().toString() }
+
+        for (sub in subscribers) {
+            val minIntervalMs = 1000L / sub.maxHz.coerceIn(1, 20)
+            if (now - sub.lastPushMs < minIntervalMs) continue
+            sub.lastPushMs = now
+            try {
+                sub.callback.onVehicleStateJson(json)
+            } catch (_: Exception) {
+                subscribers.remove(sub)
+                syncSubscriberNames()
+            }
+        }
+
+        // 低频标准广播：主题变化 / 故障灯位变化
+        if (lastThemeDark != null && lastThemeDark != state.themeDark) {
+            appContext.sendBroadcast(Intent(ClusterHubConstants.BROADCAST_THEME_CHANGED).apply {
+                putExtra(ClusterHubConstants.EXTRA_THEME_DARK, state.themeDark)
+            })
+        }
+        lastThemeDark = state.themeDark
+
+        val lw = state.lampWord1 to state.lampWord2
+        if (lw != lastLampWords) {
+            lastLampWords = lw
+            appContext.sendBroadcast(Intent(ClusterHubConstants.BROADCAST_FAULT_ALERT).apply {
+                putExtra(ClusterHubConstants.EXTRA_LAMP_W1, state.lampWord1)
+                putExtra(ClusterHubConstants.EXTRA_LAMP_W2, state.lampWord2)
+            })
+        }
+    }
+
+    private fun dispatchPageKeyToOpenBus(prevPage: Int, newPage: Int, direction: Int) {
+        telemetryWs.broadcastPageKey(prevPage, newPage, direction)
+        for (sub in subscribers) {
+            if ((sub.topicMask and ClusterTopics.CLUSTER_EVENTS) == 0) continue
+            try {
+                sub.callback.onPageKeyEvent(prevPage, newPage, direction)
+            } catch (_: Exception) {
+                subscribers.remove(sub)
+                syncSubscriberNames()
+            }
+        }
+        appContext.sendBroadcast(Intent(ClusterHubConstants.BROADCAST_PAGE_KEY).apply {
+            putExtra(ClusterHubConstants.EXTRA_PREV_PAGE, prevPage)
+            putExtra(ClusterHubConstants.EXTRA_NEW_PAGE, newPage)
+            putExtra(ClusterHubConstants.EXTRA_DIRECTION, direction)
+        })
+    }
+
+    private fun notifySubscribersConn(snap: ClusterLinkSnapshot) {
+        for (sub in subscribers) {
+            try {
+                sub.callback.onConnectionChanged(snap.port10010Connected, snap.port10011Connected, snap.deviceInfo.modelId)
+            } catch (_: Exception) {
+                subscribers.remove(sub)
+                syncSubscriberNames()
+            }
+        }
+    }
+
+    fun addLog(level: String, msg: String) {
+        val entry = LogEntry(timeFmt.format(Date()), level, msg)
+        val cur = _logs.value
+        val next = if (cur.size >= 150) cur.drop(cur.size - 149) + entry else cur + entry
+        _logs.value = next
+    }
+}

@@ -30,8 +30,8 @@
             android:enabled="true"
             android:exported="true">
             <intent-filter>
-                <action android:name="com.wuling.cluster.action.DATA_SERVICE" />
-                <action android:name="com.wuling.cluster.action.VIDEO_SERVICE" />
+                <action android:name="org.wulingcluster.action.DATA_SERVICE" />
+                <action android:name="org.wulingcluster.action.VIDEO_SERVICE" />
             </intent-filter>
         </service>
     </application>

@@ -12,7 +12,7 @@ static inline uint8_t clamp_u8(int v) {
  * 严格按 BT.601 满幅/标准系数生成 Y + 交错 VU 平面，配合系统 native libjpeg-turbo 输出 Baseline SOF0 4:2:0 JPEG。
  */
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_wuling_cluster_renderer_NativeYuvConverter_bitmapRgbaToNv21(
+Java_org_wulingcluster_renderer_NativeYuvConverter_bitmapRgbaToNv21(
     JNIEnv* env,
     jobject /*thiz*/,
     jobject bitmap,

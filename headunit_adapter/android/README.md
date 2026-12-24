@@ -17,14 +17,14 @@ headunit_adapter/android/
 ## 开放接口速览
 
 ### 1. 开放车况数据通道（只读）
-- **Android AIDL（推荐）**：绑定 `com.wuling.cluster.hub` 的 Action `com.wuling.cluster.action.DATA_SERVICE`（`IClusterDataService`），支持按主题位图（`DRIVING` / `LAMPS` / `TPMS` / `CLUSTER_EVENTS`）与限频（1–20 Hz）订阅，亦可调用 `getLatestStateJson()` 同步取快照。
-- **低频广播**：`com.wuling.cluster.broadcast.PAGE_KEY`（方向盘分页键）、`THEME_CHANGED`（黑/白主题）、`FAULT_ALERT`（故障位图变更）。
+- **Android AIDL（推荐）**：绑定 `org.wulingcluster.hub` 的 Action `org.wulingcluster.action.DATA_SERVICE`（`IClusterDataService`），支持按主题位图（`DRIVING` / `LAMPS` / `TPMS` / `CLUSTER_EVENTS`）与限频（1–20 Hz）订阅，亦可调用 `getLatestStateJson()` 同步取快照。
+- **低频广播**：`org.wulingcluster.broadcast.PAGE_KEY`（方向盘分页键）、`THEME_CHANGED`（黑/白主题）、`FAULT_ALERT`（故障位图变更）。
 - **跨语言本地接口**：
   - WebSocket 实时推送：`ws://127.0.0.1:10021/telemetry`（UTF-8 JSON）
   - HTTP 快照：`GET http://127.0.0.1:10021/state`
 
 ### 2. 开放外部视频合成通道
-- **Android 同机零拷贝（推荐）**：绑定 `com.wuling.cluster.action.VIDEO_SERVICE`（`IClusterVideoService`），传入 `LayerSpec(layerId, x, y, width, height, zIndex, alpha, cornerRadius, slotName)` 获取标准 Android `Surface`；通过 `Presentation` / `VirtualDisplay` / `MediaCodec` / `Canvas` 绘制即可与仪表主题基底实时合成，并支持运行中调用 `updateVideoLayer()` 动态改坐标、尺寸与透明度。
+- **Android 同机零拷贝（推荐）**：绑定 `org.wulingcluster.action.VIDEO_SERVICE`（`IClusterVideoService`），传入 `LayerSpec(layerId, x, y, width, height, zIndex, alpha, cornerRadius, slotName)` 获取标准 Android `Surface`；通过 `Presentation` / `VirtualDisplay` / `MediaCodec` / `Canvas` 绘制即可与仪表主题基底实时合成，并支持运行中调用 `updateVideoLayer()` 动态改坐标、尺寸与透明度。
 - **跨语言 TCP 注入（`:10020`）**：发送帧 `[u32 BE magic=0x57435631][u32 BE metaLen][u32 BE jpegLen][UTF-8 JSON meta][JPEG]` 即可作为外部图层实时合成。
 
 ### 3. `.wctheme` 资产主题包格式

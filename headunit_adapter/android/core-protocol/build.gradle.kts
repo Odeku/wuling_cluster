@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "com.wuling.cluster.protocol"
+    namespace = "org.wulingcluster.protocol"
     compileSdk = 34
 
     defaultConfig {

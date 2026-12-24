@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "com.wuling.cluster.renderer"
+    namespace = "org.wulingcluster.renderer"
     compileSdk = 34
     ndkVersion = "26.1.10909125"
 

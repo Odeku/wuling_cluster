@@ -1,0 +1,223 @@
+package org.wulingcluster.sdk
+
+import android.os.Parcel
+import android.os.Parcelable
+import org.json.JSONArray
+import org.json.JSONObject
+
+object ClusterHubConstants {
+    const val HUB_PACKAGE = "org.wulingcluster.hub"
+    const val ACTION_DATA_SERVICE = "org.wulingcluster.action.DATA_SERVICE"
+    const val ACTION_VIDEO_SERVICE = "org.wulingcluster.action.VIDEO_SERVICE"
+
+    // 低频事件标准广播（第三方无需绑定服务即可监听）
+    const val BROADCAST_PAGE_KEY = "org.wulingcluster.broadcast.PAGE_KEY"
+    const val BROADCAST_THEME_CHANGED = "org.wulingcluster.broadcast.THEME_CHANGED"
+    const val BROADCAST_FAULT_ALERT = "org.wulingcluster.broadcast.FAULT_ALERT"
+
+    const val EXTRA_PREV_PAGE = "prev_page"
+    const val EXTRA_NEW_PAGE = "new_page"
+    const val EXTRA_DIRECTION = "direction"
+    const val EXTRA_THEME_DARK = "theme_dark"
+    const val EXTRA_LAMP_W1 = "lamp_w1"
+    const val EXTRA_LAMP_W2 = "lamp_w2"
+}
+
+object ClusterTopics {
+    const val DRIVING = 1 shl 0         // 车速/功率/挡位/SOC/续航/里程
+    const val LAMPS = 1 shl 1           // 30+ 故障与指示灯、弹窗
+    const val TPMS = 1 shl 2            // 四轮胎压与轮询胎温
+    const val CLUSTER_EVENTS = 1 shl 3  // 分页键/主题/显示模式变化
+    const val ALL = DRIVING or LAMPS or TPMS or CLUSTER_EVENTS
+}
+
+/** 外部视频合成层描述（跨进程 AIDL 传递） */
+data class LayerSpec(
+    val layerId: String,
+    val clientPackage: String = "",
+    val title: String = "",
+    val x: Int = 320,
+    val y: Int = 48,
+    val width: Int = 640,
+    val height: Int = 384,
+    val zIndex: Int = 20,
+    val alpha: Float = 1.0f,
+    val cornerRadius: Float = 16f,
+    val slotName: String = "", // 若非空且主题存在同名槽位，可自动贴合槽位坐标
+    val visible: Boolean = true,
+) : Parcelable {
+
+    constructor(parcel: Parcel) : this(
+        layerId = parcel.readString().orEmpty(),
+        clientPackage = parcel.readString().orEmpty(),
+        title = parcel.readString().orEmpty(),
+        x = parcel.readInt(),
+        y = parcel.readInt(),
+        width = parcel.readInt(),
+        height = parcel.readInt(),
+        zIndex = parcel.readInt(),
+        alpha = parcel.readFloat(),
+        cornerRadius = parcel.readFloat(),
+        slotName = parcel.readString().orEmpty(),
+        visible = parcel.readByte() != 0.toByte(),
+    )
+
+    override fun writeToParcel(parcel: Parcel, flags: Int) {
+        parcel.writeString(layerId)
+        parcel.writeString(clientPackage)
+        parcel.writeString(title)
+        parcel.writeInt(x)
+        parcel.writeInt(y)
+        parcel.writeInt(width)
+        parcel.writeInt(height)
+        parcel.writeInt(zIndex)
+        parcel.writeFloat(alpha)
+        parcel.writeFloat(cornerRadius)
+        parcel.writeString(slotName)
+        parcel.writeByte(if (visible) 1 else 0)
+    }
+
+    override fun describeContents(): Int = 0
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("layerId", layerId)
+        put("clientPackage", clientPackage)
+        put("title", title)
+        put("x", x)
+        put("y", y)
+        put("width", width)
+        put("height", height)
+        put("zIndex", zIndex)
+        put("alpha", alpha.toDouble())
+        put("cornerRadius", cornerRadius.toDouble())
+        put("slotName", slotName)
+        put("visible", visible)
+    }
+
+    companion object CREATOR : Parcelable.Creator<LayerSpec> {
+        override fun createFromParcel(parcel: Parcel): LayerSpec = LayerSpec(parcel)
+        override fun newArray(size: Int): Array<LayerSpec?> = arrayOfNulls(size)
+    }
+}
+
+/** 车型无关的归一化标准车况模型（由各车型 Adapter 解码输出） */
+data class StandardVehicleState(
+    val modelId: String = "F510S",
+    val screenWidth: Int = 1280,
+    val screenHeight: Int = 480,
+    val uptimeMs: Long = 0L,
+    val powertrain: String = "PHEV", // EV / PHEV
+    val themeDark: Boolean = true,
+    val gear: String = "P",
+    val driveMode: String = "N",
+    val speedKmh: Int = 0,
+    val powerKw: Int = 0,
+    val powerPct: Int = 0,
+    val soc: Int = 80,
+    val evRangeKm: Int = 100,
+    val fuelRangeKm: Int = 600,
+    val fuelBars: Int = 6,
+    val odoKm: Long = 0L,
+    val tripKm: Double = 0.0,
+    val hevOdoKm: Long = 0L,
+    val curPage: Int = 0,
+    val allowDisp: Boolean = false,
+    val dispMode: Int = 0, // 0=OEM, 1=SPLASH, 2=FULL, 3=PIP, 4=HUD
+    val animDone: Boolean = false,
+    val faultPopupId: Int = 0,
+    val adasPopupId: Int = 0,
+    val tireKpa: IntArray = intArrayOf(240, 240, 240, 240),
+    val tireTempC: IntArray = intArrayOf(25, 25, 25, 25),
+    val tireAlert: IntArray = intArrayOf(0, 0, 0, 0),
+    val lampWord1: Long = 0L,
+    val lampWord2: Long = 0L,
+    val activeLamps: List<String> = emptyList(),
+    val swVersion: String = "",
+    val clockText: String = "00:00",
+) {
+    fun hasLamp(key: String): Boolean = activeLamps.contains(key)
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("modelId", modelId)
+        put("screenWidth", screenWidth)
+        put("screenHeight", screenHeight)
+        put("uptimeMs", uptimeMs)
+        put("powertrain", powertrain)
+        put("themeDark", themeDark)
+        put("gear", gear)
+        put("driveMode", driveMode)
+        put("speedKmh", speedKmh)
+        put("powerKw", powerKw)
+        put("powerPct", powerPct)
+        put("soc", soc)
+        put("evRangeKm", evRangeKm)
+        put("fuelRangeKm", fuelRangeKm)
+        put("fuelBars", fuelBars)
+        put("odoKm", odoKm)
+        put("tripKm", tripKm)
+        put("hevOdoKm", hevOdoKm)
+        put("curPage", curPage)
+        put("allowDisp", allowDisp)
+        put("dispMode", dispMode)
+        put("animDone", animDone)
+        put("faultPopupId", faultPopupId)
+        put("adasPopupId", adasPopupId)
+        put("tireKpa", JSONArray(tireKpa.toList()))
+        put("tireTempC", JSONArray(tireTempC.toList()))
+        put("tireAlert", JSONArray(tireAlert.toList()))
+        put("lampWord1", lampWord1)
+        put("lampWord2", lampWord2)
+        put("activeLamps", JSONArray(activeLamps))
+        put("swVersion", swVersion)
+        put("clockText", clockText)
+    }
+
+    companion object {
+        fun fromJson(raw: String): StandardVehicleState {
+            val o = JSONObject(raw)
+            fun intArr(name: String, def: Int): IntArray {
+                val a = o.optJSONArray(name) ?: return intArrayOf(def, def, def, def)
+                return IntArray(4) { i -> a.optInt(i, def) }
+            }
+            val lamps = mutableListOf<String>()
+            val la = o.optJSONArray("activeLamps")
+            if (la != null) {
+                for (i in 0 until la.length()) lamps.add(la.optString(i))
+            }
+            return StandardVehicleState(
+                modelId = o.optString("modelId", "F510S"),
+                screenWidth = o.optInt("screenWidth", 1280),
+                screenHeight = o.optInt("screenHeight", 480),
+                uptimeMs = o.optLong("uptimeMs", 0L),
+                powertrain = o.optString("powertrain", "PHEV"),
+                themeDark = o.optBoolean("themeDark", true),
+                gear = o.optString("gear", "P"),
+                driveMode = o.optString("driveMode", "N"),
+                speedKmh = o.optInt("speedKmh", 0),
+                powerKw = o.optInt("powerKw", 0),
+                powerPct = o.optInt("powerPct", 0),
+                soc = o.optInt("soc", 80),
+                evRangeKm = o.optInt("evRangeKm", 100),
+                fuelRangeKm = o.optInt("fuelRangeKm", 600),
+                fuelBars = o.optInt("fuelBars", 6),
+                odoKm = o.optLong("odoKm", 0L),
+                tripKm = o.optDouble("tripKm", 0.0),
+                hevOdoKm = o.optLong("hevOdoKm", 0L),
+                curPage = o.optInt("curPage", 0),
+                allowDisp = o.optBoolean("allowDisp", false),
+                dispMode = o.optInt("dispMode", 0),
+                animDone = o.optBoolean("animDone", false),
+                faultPopupId = o.optInt("faultPopupId", 0),
+                adasPopupId = o.optInt("adasPopupId", 0),
+                tireKpa = intArr("tireKpa", 240),
+                tireTempC = intArr("tireTempC", 25),
+                tireAlert = intArr("tireAlert", 0),
+                lampWord1 = o.optLong("lampWord1", 0L),
+                lampWord2 = o.optLong("lampWord2", 0L),
+                activeLamps = lamps,
+                swVersion = o.optString("swVersion", ""),
+                clockText = o.optString("clockText", "00:00"),
+            )
+        }
+    }
+}

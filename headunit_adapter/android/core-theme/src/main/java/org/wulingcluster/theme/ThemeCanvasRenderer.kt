@@ -1,0 +1,503 @@
+package org.wulingcluster.theme
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import org.wulingcluster.sdk.StandardVehicleState
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * 声明式资产主题渲染器：
+ * - 支持加载主题目录中的真实原厂 PNG 资产（黑/白双模式）与 TTF 字体
+ * - 支持将渲染拆分为「底层仪表（topSafety=false）」与「安全置顶层（topSafety=true）」，以便外部视频夹层合成
+ * - 内置车速/功率平滑插值，保证 30fps 丝滑无抖动
+ */
+class ThemeCanvasRenderer {
+
+    private val bitmapCache = ConcurrentHashMap<String, Bitmap>()
+    private val fontCache = ConcurrentHashMap<String, Typeface>()
+
+    private var smoothSpeed = 0f
+    private var smoothPower = 0f
+
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+    fun clearCache() {
+        bitmapCache.values.forEach { runCatching { it.recycle() } }
+        bitmapCache.clear()
+        fontCache.clear()
+    }
+
+    /**
+     * 渲染主题图层。
+     * @param safetyPassOnly false=渲染主题底图与普通组件；true=仅渲染 topSafety=true 安全置顶组件（叠加在外部视频之上）
+     * @param showEditorSelection 若非空，高亮选中组件边框供可视化主题编辑器使用
+     */
+    fun render(
+        canvas: Canvas,
+        theme: ThemePackage,
+        state: StandardVehicleState,
+        safetyPassOnly: Boolean = false,
+        showVideoSlotGuides: Boolean = false,
+        selectedWidgetId: String? = null,
+    ) {
+        if (!safetyPassOnly) {
+            // 平滑插值（约 30fps 下 120ms 追平目标值）
+            smoothSpeed += (state.speedKmh - smoothSpeed) * 0.28f
+            smoothPower += (state.powerPct - smoothPower) * 0.28f
+            if (kotlin.math.abs(state.speedKmh - smoothSpeed) < 0.25f) smoothSpeed = state.speedKmh.toFloat()
+            if (kotlin.math.abs(state.powerPct - smoothPower) < 0.25f) smoothPower = state.powerPct.toFloat()
+        }
+
+        val sorted = theme.widgets
+            .filter { it.visible && it.topSafety == safetyPassOnly }
+            .filter { it.pageFilter < 0 || it.pageFilter == state.curPage }
+            .sortedBy { it.zIndex }
+
+        for (w in sorted) {
+            drawWidget(canvas, theme, w, state, showVideoSlotGuides)
+            if (selectedWidgetId != null && w.id == selectedWidgetId) {
+                strokePaint.color = Color.parseColor("#38BDF8")
+                strokePaint.strokeWidth = 3f
+                canvas.drawRect(
+                    w.x.toFloat(),
+                    w.y.toFloat(),
+                    (w.x + w.width).toFloat(),
+                    (w.y + w.height).toFloat(),
+                    strokePaint,
+                )
+            }
+        }
+    }
+
+    private fun drawWidget(
+        canvas: Canvas,
+        theme: ThemePackage,
+        w: ThemeWidget,
+        state: StandardVehicleState,
+        showVideoSlotGuides: Boolean,
+    ) {
+        val dark = state.themeDark
+        val dst = RectF(w.x.toFloat(), w.y.toFloat(), (w.x + w.width).toFloat(), (w.y + w.height).toFloat())
+
+        when (w.type) {
+            WidgetType.BACKGROUND -> {
+                val bmp = loadThemeBitmap(theme, if (dark) w.assetDark else w.assetLight)
+                if (bmp != null) {
+                    canvas.drawBitmap(bmp, null, dst, imgPaint)
+                } else {
+                    val base = parseColorSafe(if (dark) w.colorDark else w.colorLight, if (dark) 0xFF080D15.toInt() else 0xFFEEF2F7.toInt())
+                    val topC = adjustBrightness(base, if (dark) 1.15f else 1.03f)
+                    val botC = adjustBrightness(base, if (dark) 0.88f else 0.95f)
+                    fillPaint.shader = LinearGradient(0f, dst.top, 0f, dst.bottom, topC, botC, Shader.TileMode.CLAMP)
+                    canvas.drawRect(dst, fillPaint)
+                    fillPaint.shader = null
+                }
+            }
+
+            WidgetType.IMAGE -> {
+                if (w.lampKey.isNotEmpty() && !state.hasLamp(w.lampKey)) return
+                val bmp = loadThemeBitmap(theme, if (dark) w.assetDark else w.assetLight)
+                if (bmp != null) {
+                    canvas.drawBitmap(bmp, null, dst, imgPaint)
+                }
+            }
+
+            WidgetType.TEXT -> {
+                val text = resolveBindingText(w, state)
+                if (text.isEmpty()) return
+                val color = if (w.binding == "powertrain_mode" || w.binding == "gear") {
+                    parseColorSafe(w.accentColor, 0xFF2F7CF6.toInt())
+                } else {
+                    parseColorSafe(if (dark) w.colorDark else w.colorLight, if (dark) Color.WHITE else 0xFF080D11.toInt())
+                }
+
+                if (w.binding == "gear_strip") {
+                    drawGearStrip(canvas, dst, state.gear, dark, parseColorSafe(w.accentColor, 0xFF2F7CF6.toInt()), w.fontSize)
+                    return
+                }
+
+                textPaint.color = color
+                textPaint.textSize = w.fontSize
+                textPaint.typeface = resolveTypeface(theme, w.fontPath, w.bold)
+                textPaint.textAlign = when (w.align.lowercase()) {
+                    "left" -> Paint.Align.LEFT
+                    "right" -> Paint.Align.RIGHT
+                    else -> Paint.Align.CENTER
+                }
+                val tx = when (textPaint.textAlign) {
+                    Paint.Align.LEFT -> dst.left
+                    Paint.Align.RIGHT -> dst.right
+                    else -> dst.centerX()
+                }
+                val fm = textPaint.fontMetrics
+                val ty = dst.centerY() - (fm.ascent + fm.descent) / 2f
+                canvas.drawText(text, tx, ty, textPaint)
+            }
+
+            WidgetType.ARC_GAUGE -> {
+                val pad = 12f
+                val oval = RectF(dst.left + pad, dst.top + pad, dst.right - pad, dst.bottom - pad)
+                strokePaint.strokeWidth = 12f
+                strokePaint.strokeCap = Paint.Cap.ROUND
+                strokePaint.color = if (dark) 0xFF1E293B.toInt() else 0xFFCBD5E1.toInt()
+                canvas.drawArc(oval, 138f, 264f, false, strokePaint)
+
+                val accent = parseColorSafe(w.accentColor, 0xFF2F7CF6.toInt())
+                if (w.binding == "power_pct") {
+                    val norm = (smoothPower / 100f).coerceIn(-1f, 1f)
+                    strokePaint.color = when {
+                        norm < -0.02f -> 0xFF18A979.toInt()
+                        norm > 0.65f -> 0xFFE67E22.toInt()
+                        else -> accent
+                    }
+                    val mid = 228f
+                    val sweep = norm * 132f
+                    canvas.drawArc(oval, mid, sweep, false, strokePaint)
+                } else {
+                    val pct = (smoothSpeed / 180f).coerceIn(0f, 1f)
+                    strokePaint.color = accent
+                    canvas.drawArc(oval, 138f, 264f * pct, false, strokePaint)
+                }
+            }
+
+            WidgetType.PROGRESS_BAR -> {
+                val pct = when (w.binding) {
+                    "soc" -> (state.soc / 100f).coerceIn(0f, 1f)
+                    "fuel_bars" -> (state.fuelBars / 8f).coerceIn(0f, 1f)
+                    else -> 0.5f
+                }
+                val r = dst.height() / 2f
+                fillPaint.color = if (dark) 0xFF1E293B.toInt() else 0xFFCBD5E1.toInt()
+                canvas.drawRoundRect(dst, r, r, fillPaint)
+                fillPaint.color = if (w.binding == "soc" && state.soc <= 20) 0xFFEF4444.toInt()
+                else parseColorSafe(w.accentColor, 0xFF18A979.toInt())
+                val bar = RectF(dst.left, dst.top, dst.left + dst.width() * pct, dst.bottom)
+                canvas.drawRoundRect(bar, r, r, fillPaint)
+            }
+
+            WidgetType.LAMP -> {
+                if (w.lampKey == "ALL_STRIP") {
+                    drawLampStrip(canvas, dst, state, dark)
+                    return
+                }
+                val active = state.hasLamp(w.lampKey)
+                val blinkOn = if (w.blinkMs > 0) ((System.currentTimeMillis() / w.blinkMs) % 2L == 0L) else true
+                if (!active || !blinkOn) {
+                    // 转向灯熄灭态留淡色轮廓
+                    if (w.lampKey == "turn_left" || w.lampKey == "turn_right") {
+                        textPaint.color = if (dark) 0xFF1F2A3A.toInt() else 0xFFCBD5E1.toInt()
+                        textPaint.textSize = 24f
+                        textPaint.textAlign = Paint.Align.CENTER
+                        canvas.drawText(if (w.lampKey == "turn_left") "◀" else "▶", dst.centerX(), dst.centerY() + 8f, textPaint)
+                    }
+                    return
+                }
+                val bmp = loadThemeBitmap(theme, if (dark) w.assetDark else w.assetLight)
+                if (bmp != null) {
+                    canvas.drawBitmap(bmp, null, dst, imgPaint)
+                } else if (w.lampKey == "turn_left" || w.lampKey == "turn_right") {
+                    textPaint.color = 0xFF18A979.toInt()
+                    textPaint.textSize = 24f
+                    textPaint.textAlign = Paint.Align.CENTER
+                    canvas.drawText(if (w.lampKey == "turn_left") "◀" else "▶", dst.centerX(), dst.centerY() + 8f, textPaint)
+                } else {
+                    fillPaint.color = 0xFFEF4444.toInt()
+                    canvas.drawRoundRect(dst, 6f, 6f, fillPaint)
+                    textPaint.color = Color.WHITE
+                    textPaint.textSize = 12f
+                    textPaint.textAlign = Paint.Align.CENTER
+                    canvas.drawText(w.label.take(4), dst.centerX(), dst.centerY() + 4f, textPaint)
+                }
+            }
+
+            WidgetType.PAGE_CARD -> {
+                drawCenterPageCard(canvas, dst, state, dark, w.cornerRadius)
+            }
+
+            WidgetType.VIDEO_SLOT -> {
+                if (showVideoSlotGuides) {
+                    strokePaint.color = 0xAA38BDF8.toInt()
+                    strokePaint.strokeWidth = 2f
+                    canvas.drawRoundRect(dst, w.cornerRadius, w.cornerRadius, strokePaint)
+                    textPaint.color = 0xCC38BDF8.toInt()
+                    textPaint.textSize = 14f
+                    textPaint.textAlign = Paint.Align.LEFT
+                    canvas.drawText(
+                        "VIDEO SLOT [${w.slotName}] (${w.x},${w.y}) ${w.width}x${w.height}",
+                        dst.left + 10f,
+                        dst.top + 22f,
+                        textPaint,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun drawGearStrip(canvas: Canvas, dst: RectF, gear: String, dark: Boolean, accent: Int, fontSize: Float) {
+        val gears = arrayOf("P", "R", "N", "D")
+        val step = dst.width() / gears.size
+        textPaint.textAlign = Paint.Align.CENTER
+        for (i in gears.indices) {
+            val g = gears[i]
+            val act = g.equals(gear, ignoreCase = true)
+            textPaint.textSize = if (act) fontSize else fontSize * 0.78f
+            textPaint.typeface = if (act) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            textPaint.color = when {
+                act && g == "R" -> 0xFFEF4444.toInt()
+                act -> accent
+                dark -> 0xFF64748B.toInt()
+                else -> 0xFF94A3B8.toInt()
+            }
+            val cx = dst.left + step * (i + 0.5f)
+            canvas.drawText(g, cx, dst.centerY() + textPaint.textSize * 0.35f, textPaint)
+        }
+    }
+
+    private fun drawLampStrip(canvas: Canvas, dst: RectF, state: StandardVehicleState, dark: Boolean) {
+        val show = state.activeLamps.filter { it != "turn_left" && it != "turn_right" }
+        var x = dst.left
+        textPaint.textSize = 12f
+        textPaint.typeface = Typeface.DEFAULT_BOLD
+        textPaint.textAlign = Paint.Align.CENTER
+        for (key in show.take(12)) {
+            if (x > 550f && x < 720f) x = 720f
+            if (x + 56f > dst.right) break
+            val label = shortLampLabel(key)
+            val color = lampColor(key)
+            fillPaint.color = color
+            val r = RectF(x, dst.top, x + 54f, dst.bottom)
+            canvas.drawRoundRect(r, 5f, 5f, fillPaint)
+            textPaint.color = Color.WHITE
+            canvas.drawText(label, r.centerX(), r.centerY() + 4f, textPaint)
+            x += 60f
+        }
+    }
+
+    private fun drawCenterPageCard(canvas: Canvas, dst: RectF, state: StandardVehicleState, dark: Boolean, radius: Float) {
+        fillPaint.color = if (dark) 0xD0121B28.toInt() else 0xD8FFFFFF.toInt()
+        canvas.drawRoundRect(dst, radius, radius, fillPaint)
+        strokePaint.color = if (dark) 0x3338BDF8 else 0x220F172A
+        strokePaint.strokeWidth = 1.5f
+        canvas.drawRoundRect(dst, radius, radius, strokePaint)
+
+        val fg = if (dark) 0xFFE8EDF4.toInt() else 0xFF0F172A.toInt()
+        val sub = if (dark) 0xFF94A3B8.toInt() else 0xFF475569.toInt()
+        val accent = 0xFF2F7CF6.toInt()
+        val title = pageTitle(state.curPage)
+
+        textPaint.textAlign = Paint.Align.LEFT
+        textPaint.textSize = 16f
+        textPaint.typeface = Typeface.DEFAULT_BOLD
+        textPaint.color = accent
+        canvas.drawText("● 分页 ${state.curPage} · $title", dst.left + 22f, dst.top + 32f, textPaint)
+
+        // 5 页指示点
+        val pages = intArrayOf(0, 1, 2, 4, 5)
+        for (i in pages.indices) {
+            fillPaint.color = if (pages[i] == state.curPage) accent else (if (dark) 0xFF334155.toInt() else 0xFFCBD5E1.toInt())
+            canvas.drawCircle(dst.right - 92f + i * 16f, dst.top + 26f, if (pages[i] == state.curPage) 5f else 3.5f, fillPaint)
+        }
+
+        val cx = dst.centerX()
+        val cy = dst.centerY()
+        textPaint.textAlign = Paint.Align.CENTER
+        when (state.curPage) {
+            0 -> {
+                strokePaint.color = accent
+                strokePaint.strokeWidth = 2f
+                val car = RectF(cx - 56f, cy - 92f, cx + 56f, cy + 92f)
+                canvas.drawRoundRect(car, 28f, 28f, strokePaint)
+                textPaint.color = fg
+                textPaint.textSize = 18f
+                canvas.drawText(if (state.hasLamp("hv_ready")) "READY 可行驶" else "待机中", cx, cy + 6f, textPaint)
+                textPaint.color = if (state.hasLamp("door_open")) 0xFFEF4444.toInt() else sub
+                textPaint.textSize = 14f
+                canvas.drawText(if (state.hasLamp("door_open")) "⚠ 检测到车门未关" else "全车门盖闭合正常", cx, dst.bottom - 26f, textPaint)
+            }
+            1 -> {
+                textPaint.color = fg
+                textPaint.textSize = 36f
+                canvas.drawText("${state.evRangeKm} km", cx - dst.width() * 0.22f, cy - 6f, textPaint)
+                canvas.drawText(if (state.powertrain == "PHEV") "${state.fuelRangeKm} km" else "--", cx + dst.width() * 0.22f, cy - 6f, textPaint)
+                textPaint.color = sub
+                textPaint.textSize = 15f
+                canvas.drawText("纯电续航", cx - dst.width() * 0.22f, cy + 28f, textPaint)
+                canvas.drawText("燃油续航", cx + dst.width() * 0.22f, cy + 28f, textPaint)
+                canvas.drawText("小计 ${"%.1f".format(state.tripKm)} km · 实时 ${state.powerKw} kW", cx, dst.bottom - 30f, textPaint)
+            }
+            2 -> {
+                val labels = arrayOf("左前 LF", "右前 RF", "左后 LR", "右后 RR")
+                val dx = dst.width() * 0.24f
+                val dy = dst.height() * 0.19f
+                val pts = arrayOf(cx - dx to cy - dy, cx + dx to cy - dy, cx - dx to cy + dy, cx + dx to cy + dy)
+                for (i in 0..3) {
+                    val warn = state.tireAlert[i] > 0 || state.tireKpa[i] < 200
+                    textPaint.color = if (warn) 0xFFEF4444.toInt() else fg
+                    textPaint.textSize = 26f
+                    canvas.drawText("${state.tireKpa[i]} kPa", pts[i].first, pts[i].second, textPaint)
+                    textPaint.color = sub
+                    textPaint.textSize = 14f
+                    canvas.drawText("${labels[i]} · ${state.tireTempC[i]}°C", pts[i].first, pts[i].second + 24f, textPaint)
+                }
+            }
+            4 -> {
+                strokePaint.color = accent
+                strokePaint.strokeWidth = 3f
+                canvas.drawLine(cx - 110f, dst.bottom - 36f, cx - 42f, dst.top + 88f, strokePaint)
+                canvas.drawLine(cx + 110f, dst.bottom - 36f, cx + 42f, dst.top + 88f, strokePaint)
+                textPaint.color = fg
+                textPaint.textSize = 20f
+                canvas.drawText(if (state.adasPopupId > 0) "ADAS 提示 ID: ${state.adasPopupId}" else "驾驶辅助监控中", cx, cy + 6f, textPaint)
+            }
+            else -> {
+                textPaint.textAlign = Paint.Align.LEFT
+                textPaint.color = fg
+                textPaint.textSize = 16f
+                val x0 = dst.left + 32f
+                canvas.drawText("车型标识: ${state.modelId} (${state.powertrain})", x0, dst.top + 96f, textPaint)
+                canvas.drawText("总里程  : ${state.odoKm} km (HEV ${state.hevOdoKm} km)", x0, dst.top + 136f, textPaint)
+                canvas.drawText("故障位图: W1=0x${state.lampWord1.toString(16)}  W2=0x${state.lampWord2.toString(16)}", x0, dst.top + 176f, textPaint)
+                canvas.drawText("软件版本: ${state.swVersion.ifBlank { "F510S" }}", x0, dst.top + 216f, textPaint)
+            }
+        }
+
+        if (state.faultPopupId > 0) {
+            fillPaint.color = 0xE6EF4444.toInt()
+            val banner = RectF(dst.left + 60f, dst.bottom - 52f, dst.right - 60f, dst.bottom - 12f)
+            canvas.drawRoundRect(banner, 8f, 8f, fillPaint)
+            textPaint.color = Color.WHITE
+            textPaint.textAlign = Paint.Align.CENTER
+            textPaint.textSize = 16f
+            canvas.drawText("⚠ 仪表告警弹窗 ID = ${state.faultPopupId}", banner.centerX(), banner.centerY() + 6f, textPaint)
+        }
+    }
+
+    private fun resolveBindingText(w: ThemeWidget, st: StandardVehicleState): String {
+        val raw: Any = when (w.binding) {
+            "" -> return w.format
+            "speed_kmh" -> smoothSpeed.roundToInt()
+            "power_pct" -> {
+                val v = smoothPower.roundToInt()
+                if (v > 0) "+$v" else "$v"
+            }
+            "power_kw" -> if (st.powerKw > 0) "+${st.powerKw}" else "${st.powerKw}"
+            "soc" -> st.soc
+            "soc_range" -> return "SOC ${st.soc}% · 纯电 ${st.evRangeKm} km"
+            "ev_range" -> st.evRangeKm
+            "fuel_range" -> if (st.powertrain == "PHEV") st.fuelRangeKm else "--"
+            "gear" -> st.gear
+            "gear_strip" -> st.gear
+            "clock" -> st.clockText
+            "odo_km" -> st.odoKm
+            "odo_short" -> return "ODO ${st.odoKm} km"
+            "trip_km" -> "%.1f".format(st.tripKm)
+            "odo_trip" -> return "ODO ${st.odoKm} km   TRIP ${"%.1f".format(st.tripKm)} km"
+            "powertrain_mode" -> {
+                val dm = when (st.driveMode) {
+                    "E" -> "ECO 经济"
+                    "S" -> "SPORT 运动"
+                    else -> "STANDARD 标准"
+                }
+                return "${st.powertrain}  ·  $dm"
+            }
+            "page_label" -> return "PAGE ${st.curPage} · ${pageTitle(st.curPage)}"
+            "tire_kpa_0" -> st.tireKpa[0]
+            "tire_kpa_1" -> st.tireKpa[1]
+            "tire_kpa_2" -> st.tireKpa[2]
+            "tire_kpa_3" -> st.tireKpa[3]
+            "tire_temp_0" -> st.tireTempC[0]
+            "tire_temp_1" -> st.tireTempC[1]
+            "tire_temp_2" -> st.tireTempC[2]
+            "tire_temp_3" -> st.tireTempC[3]
+            else -> ""
+        }
+        return runCatching { String.format(w.format, raw.toString()) }.getOrDefault(raw.toString())
+    }
+
+    private fun loadThemeBitmap(theme: ThemePackage, relPath: String): Bitmap? {
+        if (relPath.isBlank() || theme.rootDirPath.isBlank()) return null
+        val full = File(theme.rootDirPath, relPath)
+        if (!full.isFile) return null
+        val key = "${full.absolutePath}@${full.lastModified()}"
+        return bitmapCache.computeIfAbsent(key) {
+            BitmapFactory.decodeFile(full.absolutePath)
+        }
+    }
+
+    private fun resolveTypeface(theme: ThemePackage, fontPath: String, bold: Boolean): Typeface {
+        if (fontPath.isNotBlank() && theme.rootDirPath.isNotBlank()) {
+            val full = File(theme.rootDirPath, fontPath)
+            if (full.isFile) {
+                return fontCache.computeIfAbsent(full.absolutePath) {
+                    runCatching { Typeface.createFromFile(full) }.getOrDefault(Typeface.DEFAULT)
+                }
+            }
+        }
+        return if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+    }
+
+    private fun parseColorSafe(hex: String, fallback: Int): Int =
+        runCatching { Color.parseColor(hex) }.getOrDefault(fallback)
+
+    private fun adjustBrightness(color: Int, factor: Float): Int {
+        val r = min(255, max(0, (Color.red(color) * factor).roundToInt()))
+        val g = min(255, max(0, (Color.green(color) * factor).roundToInt()))
+        val b = min(255, max(0, (Color.blue(color) * factor).roundToInt()))
+        return Color.rgb(r, g, b)
+    }
+
+    private fun pageTitle(p: Int): String = when (p) {
+        0 -> "行车总览"
+        1 -> "能耗续航"
+        2 -> "胎压监测"
+        4 -> "驾驶辅助"
+        5 -> "车辆信息"
+        else -> "分页 $p"
+    }
+
+    private fun shortLampLabel(key: String): String = when (key) {
+        "hv_ready" -> "READY"
+        "low_beam" -> "近光"
+        "side_marker" -> "示廓"
+        "front_fog" -> "前雾"
+        "rear_fog" -> "后雾"
+        "door_open" -> "车门"
+        "hood_open" -> "机盖"
+        "trunk_open" -> "尾门"
+        "seat_belt" -> "主带"
+        "seat_belt2" -> "副带"
+        "airbag" -> "气囊"
+        "epb_work" -> "P驻车"
+        "epb_fault" -> "EPB"
+        "avh_work" -> "AVH"
+        "tire_pressure" -> "胎压"
+        "abs_fault" -> "ABS"
+        "brake_system" -> "制动"
+        "power_recycle" -> "回收"
+        "charging_status" -> "充电"
+        "engine_fault" -> "发故障"
+        else -> key.take(4).uppercase()
+    }
+
+    private fun lampColor(key: String): Int = when (key) {
+        "hv_ready", "low_beam", "side_marker", "front_fog", "avh_work", "power_recycle", "charging_status" -> 0xFF18A979.toInt()
+        "charging_line", "batt_heat" -> 0xFF2F7CF6.toInt()
+        "soc_low", "rear_fog", "epb_fault", "avh_fault", "tire_pressure", "abs_fault", "power_limit", "engine_fault", "esc_work", "esc_off" -> 0xFFD97706.toInt()
+        else -> 0xFFDC2626.toInt()
+    }
+}

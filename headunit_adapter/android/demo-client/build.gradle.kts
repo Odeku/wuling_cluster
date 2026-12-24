@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "com.wuling.cluster.demo"
+    namespace = "org.wulingcluster.demo"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.wuling.cluster.demo"
+        applicationId = "org.wulingcluster.demo"
         minSdk = 28
         targetSdk = 34
         versionCode = 1
