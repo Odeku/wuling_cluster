@@ -8,12 +8,28 @@
 
 “模拟车况”只作用于编辑预览。草稿自动保存在应用私有目录，“应用”才切换仪表。使用中的主题和上一版本会以副本打开。“我的主题”支持回退。查看[主题包格式、信号字典与示例](../docs/theme-v2/README.md)。
 
+视频槽默认不画辅助框。在节点树中选中视频槽可查看并调整该槽位，切换到普通节点后辅助框消失。底部“槽位辅助线”可临时显示当前页所有可见槽位，离开工作室后重置。它与“模拟车况”里的“模拟视频”分开控制，不影响外部应用定位、投屏或导出。
+
+### 编辑未点亮的灯
+
+画布默认“淡显灯位”。点淡色图标，或在节点树选“只看灯”并按名称、信号键搜索。选中的灯临时常亮，闪烁暂停。点属性栏“放大定位”居中查看，拖中心移动，拖角缩放，也可以直接改 X、Y、宽和高。“适应”恢复全景。灯带是一个整体节点，独立灯位可用单个指示灯组件。
+
+点工具栏“淡显灯位”可切换至“全部常亮”或“跟随模拟”。辅助显示仅在编辑画布生效，预览、导出和实际投屏始终使用原绑定。当前页以外的条件灯可从节点树选中临时查看。手动隐藏、上级隐藏、零不透明度或锁定仍会生效。
+
 缺少系统文件选择器时可以直接在内置素材库选择。各车机的实际路径以素材库显示为准，Android 外部应用目录下的约定为
 
 - `import_themes/` 存放 .wctheme.zip
 - `import_assets/images/` 存放 PNG、WebP 或 JPEG
 - `import_assets/fonts/` 存放 TTF 或 OTF
 - `exports/` 存放导出的可编辑单文件主题
+
+## 失效回退与恢复
+
+- 10011 关闭后立即停止视频会话。静默或重复旧时间戳达到 1.8 秒同样失效。用仪表毫秒计数的前进判断新报文，允许 32 位计数自然回绕。只有收到新车况且显示权限仍开启，才会重新建立会话。
+- 切换模式或开窗位置、尺寸时等待旧会话停止回执，再开启新会话。仪表端的 3 秒看门狗继续生效。
+- 外部图层超过 3 秒没有新帧就释放。画中画或 HUD 失去最后一路可见画面时，保留所选模式并恢复原车显示。静态内容的生产者也要定期刷新，超时释放的 Surface 需要重新申请。
+- 更新后的 SDK 使用 openOwnedVideoLayer 传入 Binder 生命周期令牌，生产进程退出会释放对应图层。原 openVideoLayer 接口继续保留，旧客户端可使用超时清理。
+- 上述保护已在 Android 台架和软件模拟器上测试。请单独验证实际固件、车辆信号更新间隔和供电行为。
 
 ## 模块结构
 
@@ -48,7 +64,7 @@ headunit_adapter/android/
 
 ```bash
 # 编译基座 APK 与独立 Demo APK
-gradle :app:assembleDebug :demo-client:assembleDebug :core-theme:testDebugUnitTest :app:lintDebug
+gradle :app:assembleDebug :demo-client:assembleDebug :core-theme:testDebugUnitTest :core-protocol:testDebugUnitTest :app:lintDebug
 
 # 配合离线模拟器 cluster_simulator 联调真机/台架车机
 adb -s "$SERIAL" forward --no-rebind tcp:10010 tcp:10010

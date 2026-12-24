@@ -10,11 +10,15 @@ import android.graphics.RectF
 import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.IBinder
+import android.os.SystemClock
 import android.view.Surface
+import java.util.concurrent.ConcurrentHashMap
+import org.json.JSONArray
+import org.wulingcluster.protocol.ClusterOutputMode
+import org.wulingcluster.protocol.VideoWindow
 import org.wulingcluster.sdk.LayerSpec
 import org.wulingcluster.theme.ThemePackage
-import org.json.JSONArray
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 多路外部视频合成层管理器：
@@ -37,70 +41,102 @@ class ExternalVideoManager(
         var imageReader: ImageReader? = null,
         @Volatile var latestBitmap: Bitmap? = null,
         @Volatile var frameCount: Long = 0L,
-        @Volatile var lastFrameMs: Long = 0L,
+        @Volatile var lastFrameMs: Long = SystemClock.elapsedRealtime(),
+        val owner: IBinder? = null,
+        val token: Any = Any(),
     ) {
         val lock = Any()
+        var death: IBinder.DeathRecipient? = null
     }
 
     private val layers = ConcurrentHashMap<String, ManagedLayer>()
     private val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val clipPath = Path()
 
-    fun openSurfaceLayer(rawSpec: LayerSpec, activeTheme: ThemePackage?): Surface {
+    fun openSurfaceLayer(
+        rawSpec: LayerSpec,
+        activeTheme: ThemePackage?,
+        owner: IBinder?,
+    ): Surface? {
         val spec = resolveSlotSpec(rawSpec, activeTheme)
         closeLayer(spec.layerId)
 
         val w = spec.width.coerceIn(32, screenWidth)
         val h = spec.height.coerceIn(32, screenHeight)
         val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3)
-        val layer = ManagedLayer(
-            spec = spec.copy(width = w, height = h),
-            sourceType = "AIDL_SURFACE",
-            imageReader = reader,
+        val layer =
+            ManagedLayer(
+                spec = spec.copy(width = w, height = h),
+                sourceType = "AIDL_SURFACE",
+                imageReader = reader,
+                owner = owner,
+            )
+
+        reader.setOnImageAvailableListener(
+            { r ->
+                val img =
+                    try {
+                        r.acquireLatestImage()
+                    } catch (_: IllegalStateException) {
+                        null
+                    } ?: return@setOnImageAvailableListener
+                try {
+                    val plane = img.planes[0]
+                    val rowStride = plane.rowStride
+                    val pixelStride = plane.pixelStride
+                    val rowPadding = rowStride - pixelStride * img.width
+                    val bufW = img.width + rowPadding / pixelStride
+                    synchronized(layer.lock) {
+                        if (layers[spec.layerId] !== layer) return@synchronized
+                        var bmp = layer.latestBitmap
+                        if (bmp == null || bmp.width != bufW || bmp.height != img.height) {
+                            bmp?.recycle()
+                            bmp = Bitmap.createBitmap(bufW, img.height, Bitmap.Config.ARGB_8888)
+                            layer.latestBitmap = bmp
+                        }
+                        plane.buffer.rewind()
+                        bmp.copyPixelsFromBuffer(plane.buffer)
+                        layer.frameCount++
+                        layer.lastFrameMs = SystemClock.elapsedRealtime()
+                    }
+                } catch (_: Exception) {} finally {
+                    img.close()
+                }
+            },
+            readerHandler,
         )
 
-        reader.setOnImageAvailableListener({ r ->
-            val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+        val surface = reader.surface
+        layers.put(spec.layerId, layer)?.let(::releaseLayer)
+        if (owner != null) {
+            val death = IBinder.DeathRecipient { removeIfCurrent(layer) }
+            layer.death = death
             try {
-                val plane = img.planes[0]
-                val rowStride = plane.rowStride
-                val pixelStride = plane.pixelStride
-                val rowPadding = rowStride - pixelStride * img.width
-                val bufW = img.width + rowPadding / pixelStride
-                synchronized(layer.lock) {
-                    var bmp = layer.latestBitmap
-                    if (bmp == null || bmp.width != bufW || bmp.height != img.height) {
-                        bmp?.recycle()
-                        bmp = Bitmap.createBitmap(bufW, img.height, Bitmap.Config.ARGB_8888)
-                        layer.latestBitmap = bmp
-                    }
-                    plane.buffer.rewind()
-                    bmp.copyPixelsFromBuffer(plane.buffer)
-                    layer.frameCount++
-                    layer.lastFrameMs = System.currentTimeMillis()
-                }
-            } catch (_: Exception) {
-            } finally {
-                img.close()
+                owner.linkToDeath(death, 0)
+            } catch (_: android.os.RemoteException) {
+                removeIfCurrent(layer)
+                return null
             }
-        }, readerHandler)
-
-        layers[spec.layerId] = layer
-        onLog("ok", "外部视频层已注册 (AIDL Surface): ${spec.layerId} (${spec.x},${spec.y}) ${w}x${h} Z=${spec.zIndex}")
+        }
+        onLog(
+            "ok",
+            "外部视频层已注册 (AIDL Surface): ${spec.layerId} (${spec.x},${spec.y}) ${w}x${h} Z=${spec.zIndex}",
+        )
         notifyChanged()
-        return reader.surface
+        return surface
     }
 
     fun updateLayer(rawSpec: LayerSpec, activeTheme: ThemePackage?): Boolean {
         val layer = layers[rawSpec.layerId] ?: return false
         val resolved = resolveSlotSpec(rawSpec, activeTheme)
-        layer.spec = resolved.copy(
-            x = resolved.x.coerceIn(0, screenWidth - 32),
-            y = resolved.y.coerceIn(0, screenHeight - 32),
-            width = resolved.width.coerceIn(32, screenWidth),
-            height = resolved.height.coerceIn(32, screenHeight),
-            alpha = resolved.alpha.coerceIn(0f, 1f),
-        )
+        layer.spec =
+            resolved.copy(
+                x = resolved.x.coerceIn(0, screenWidth - 32),
+                y = resolved.y.coerceIn(0, screenHeight - 32),
+                width = resolved.width.coerceIn(32, screenWidth),
+                height = resolved.height.coerceIn(32, screenHeight),
+                alpha = resolved.alpha.coerceIn(0f, 1f),
+            )
         notifyChanged()
         return true
     }
@@ -110,31 +146,63 @@ class ExternalVideoManager(
         val resolved = resolveSlotSpec(rawSpec, activeTheme)
         val existing = layers[resolved.layerId]
         if (existing == null) {
-            val layer = ManagedLayer(resolved, "TCP_WCV1", latestBitmap = bmp, frameCount = 1, lastFrameMs = System.currentTimeMillis())
-            layers[resolved.layerId] = layer
-            onLog("ok", "外部视频层已连入 (TCP WCV1): ${resolved.layerId} (${resolved.x},${resolved.y}) ${resolved.width}x${resolved.height}")
+            val layer =
+                ManagedLayer(
+                    resolved,
+                    "TCP_WCV1",
+                    latestBitmap = bmp,
+                    frameCount = 1,
+                    lastFrameMs = SystemClock.elapsedRealtime(),
+                )
+            layers.put(resolved.layerId, layer)?.let(::releaseLayer)
+            onLog(
+                "ok",
+                "外部视频层已连入 (TCP WCV1): ${resolved.layerId} (${resolved.x},${resolved.y}) ${resolved.width}x${resolved.height}",
+            )
             notifyChanged()
         } else {
-            existing.spec = resolved
+            val changed = existing.spec != resolved
             synchronized(existing.lock) {
+                if (layers[resolved.layerId] !== existing) {
+                    bmp.recycle()
+                    return
+                }
+                existing.spec = resolved
                 val old = existing.latestBitmap
                 existing.latestBitmap = bmp
                 old?.recycle()
                 existing.frameCount++
-                existing.lastFrameMs = System.currentTimeMillis()
+                existing.lastFrameMs = SystemClock.elapsedRealtime()
             }
+            if (changed) notifyChanged()
+        }
+    }
+
+    fun expireStalledLayers() {
+        val now = SystemClock.elapsedRealtime()
+        for (layer in layers.values) {
+            if (now - layer.lastFrameMs > 3000L) removeIfCurrent(layer)
         }
     }
 
     fun closeLayer(layerId: String) {
-        val removed = layers.remove(layerId) ?: return
+        layers[layerId]?.let(::removeIfCurrent)
+    }
+
+    private fun removeIfCurrent(layer: ManagedLayer) {
+        if (!layers.remove(layer.spec.layerId, layer)) return
+        releaseLayer(layer)
+        onLog("info", "外部视频层已释放：${layer.spec.layerId}")
+        notifyChanged()
+    }
+
+    private fun releaseLayer(removed: ManagedLayer) {
+        removed.death?.let { runCatching { removed.owner?.unlinkToDeath(it, 0) } }
         runCatching { removed.imageReader?.close() }
         synchronized(removed.lock) {
             runCatching { removed.latestBitmap?.recycle() }
             removed.latestBitmap = null
         }
-        onLog("info", "外部视频层已释放: $layerId")
-        notifyChanged()
     }
 
     fun listSpecs(): List<LayerSpec> = layers.values.map { it.spec }.sortedBy { it.zIndex }
@@ -142,34 +210,65 @@ class ExternalVideoManager(
     fun listLayersJson(): String {
         val arr = JSONArray()
         for (l in layers.values.sortedBy { it.spec.zIndex }) {
-            arr.put(l.spec.toJson().apply {
-                put("sourceType", l.sourceType)
-                put("frames", l.frameCount)
-            })
+            arr.put(
+                l.spec.toJson().apply {
+                    put("sourceType", l.sourceType)
+                    put("frames", l.frameCount)
+                }
+            )
         }
         return arr.toString()
     }
 
-    fun firstActiveLayer(): LayerSpec? =
-        layers.values.filter { it.spec.visible && it.latestBitmap != null }
-            .maxByOrNull { it.spec.zIndex }?.spec
+    data class DrawnLayers(val count: Int, val top: LayerSpec?, val token: Any?)
 
-    /** 将所有可见外部视频层按 zIndex 合成到目标 Canvas 上（支持圆角与透明度） */
-    fun compositeOnto(canvas: Canvas): Int {
-        val ordered = layers.values.filter { it.spec.visible }.sortedBy { it.spec.zIndex }
+    fun stillActive(drawn: DrawnLayers): Boolean {
+        val spec = drawn.top ?: return false
+        val latest = layers[spec.layerId] ?: return false
+        return latest.token === drawn.token && latest.spec == spec
+    }
+
+    fun pipWindow(spec: LayerSpec): VideoWindow {
+        val x = (spec.x.coerceIn(0, screenWidth - 32) and -2)
+        val y = (spec.y.coerceIn(0, screenHeight - 32) and -2)
+        val w = spec.width.coerceIn(32, screenWidth - x) and -16
+        val h = spec.height.coerceIn(32, screenHeight - y) and -16
+        return VideoWindow(ClusterOutputMode.OEM_PIP, x, y, w, h)
+    }
+
+    fun compositeOnto(canvas: Canvas): DrawnLayers {
+        val ordered = layers.values.sortedBy { it.spec.zIndex }
         var drawn = 0
+        var top: LayerSpec? = null
+        var token: Any? = null
         for (layer in ordered) {
             synchronized(layer.lock) {
                 val bmp = layer.latestBitmap ?: return@synchronized
                 if (bmp.isRecycled) return@synchronized
                 val sp = layer.spec
-                val dst = RectF(
-                    sp.x.toFloat(),
-                    sp.y.toFloat(),
-                    (sp.x + sp.width).coerceAtMost(screenWidth).toFloat(),
-                    (sp.y + sp.height).coerceAtMost(screenHeight).toFloat(),
+                if (
+                    !sp.visible ||
+                        sp.alpha <= 0f ||
+                        sp.x !in 0 until screenWidth ||
+                        sp.y !in 0 until screenHeight ||
+                        sp.width <= 0 ||
+                        sp.height <= 0
                 )
-                val srcRect = android.graphics.Rect(0, 0, sp.width.coerceAtMost(bmp.width), sp.height.coerceAtMost(bmp.height))
+                    return@synchronized
+                val dst =
+                    RectF(
+                        sp.x.toFloat(),
+                        sp.y.toFloat(),
+                        (sp.x + sp.width).coerceAtMost(screenWidth).toFloat(),
+                        (sp.y + sp.height).coerceAtMost(screenHeight).toFloat(),
+                    )
+                val srcRect =
+                    android.graphics.Rect(
+                        0,
+                        0,
+                        sp.width.coerceAtMost(bmp.width),
+                        sp.height.coerceAtMost(bmp.height),
+                    )
                 canvas.save()
                 if (sp.cornerRadius > 0.5f) {
                     clipPath.reset()
@@ -180,9 +279,11 @@ class ExternalVideoManager(
                 canvas.drawBitmap(bmp, srcRect, dst, drawPaint)
                 canvas.restore()
                 drawn++
+                top = sp
+                token = layer.token
             }
         }
-        return drawn
+        return DrawnLayers(drawn, top, token)
     }
 
     fun updateSlots(theme: ThemePackage) {
@@ -190,7 +291,8 @@ class ExternalVideoManager(
             val spec = layer.spec
             if (spec.slotName.isNotBlank()) {
                 val slot = theme.findVideoSlot(spec.slotName)
-                layer.spec = if (slot == null) spec.copy(visible = false)
+                layer.spec =
+                    if (slot == null) spec.copy(visible = false)
                     else resolveSlotSpec(spec.copy(cornerRadius = 0f), theme)
             }
         }

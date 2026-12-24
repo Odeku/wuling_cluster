@@ -190,6 +190,10 @@ fun ThemeWidget.matches(state: StandardVehicleState): Boolean {
     }
 }
 
+internal fun ThemeWidget.pickableAt(px: Float, py: Float): Boolean =
+    !locked && type != WidgetType.GROUP && type != WidgetType.VIDEO_SLOT &&
+        px >= x && py >= y && px < x + width && py < y + height
+
 /** Scene nodes use local coordinates. Only this projection produces screen coordinates. */
 class Scene(val theme: ThemePackage) {
     val nodes = theme.widgets.associateBy { it.id }
@@ -267,16 +271,7 @@ class Scene(val theme: ThemePackage) {
                 !s.hasLamp(w.lampKey))
 
     fun hits(x: Float, y: Float, state: StandardVehicleState) =
-        ordered.asReversed().filter {
-            !it.locked &&
-                it.type != WidgetType.GROUP &&
-                it.type != WidgetType.VIDEO_SLOT &&
-                shown(it, state) &&
-                x >= it.x &&
-                y >= it.y &&
-                x < it.x + it.width &&
-                y < it.y + it.height
-        }
+        ordered.asReversed().filter { it.pickableAt(x, y) && shown(it, state) }
 
     fun problems(target: TargetProfile): List<String> = buildList {
         val m = theme.manifest

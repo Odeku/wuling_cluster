@@ -219,7 +219,9 @@ private fun OverviewScreen(
         when {
             !link.port10010Connected -> "等待仪表"
             !link.animDone -> "仪表启动中"
-            !link.port10011Connected -> "车况未连接"
+            !link.vehicleFresh -> "车况失效 · 已暂停投屏"
+            mode != ClusterOutputMode.FULL_THEME && layers.none { it.visible && it.alpha > 0 } ->
+                "等待视频 · 原车仪表"
             link.dispMode == 1 -> "欢迎画面"
             link.dispMode in 2..4 -> "投屏中"
             else -> "原车仪表"
@@ -252,15 +254,22 @@ private fun OverviewScreen(
                 Action("更换主题", primary = true, click = library)
             }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                preview?.let {
-                    Image(
-                        it.asImageBitmap(),
-                        "车机合成预览",
-                        Modifier.aspectRatio(profile.width.toFloat() / profile.height)
-                            .clip(RoundedCornerShape(18.dp)),
-                        contentScale = ContentScale.Fit,
-                    )
-                }
+                if (link.port10010Connected && !link.vehicleFresh) Title("等待新车况，仪表暂停投屏")
+                else if (
+                    mode != ClusterOutputMode.FULL_THEME &&
+                        layers.none { it.visible && it.alpha > 0 }
+                )
+                    Title("等待外部视频，收到新画面后自动恢复")
+                else
+                    preview?.let {
+                        Image(
+                            it.asImageBitmap(),
+                            "车机合成预览",
+                            Modifier.aspectRatio(profile.width.toFloat() / profile.height)
+                                .clip(RoundedCornerShape(18.dp)),
+                            contentScale = ContentScale.Fit,
+                        )
+                    }
             }
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -280,7 +289,10 @@ private fun OverviewScreen(
                 Spacer(Modifier.width(16.dp))
                 Action(
                     if (link.allowDisp) "恢复原车仪表" else "开启投屏",
-                    enabled = link.port10010Connected && link.animDone,
+                    enabled =
+                        link.port10010Connected &&
+                            link.animDone &&
+                            (link.vehicleFresh || link.allowDisp),
                 ) {
                     scope.launch(Dispatchers.IO) { Hub.toggleGate(!link.allowDisp) }
                 }
@@ -319,6 +331,7 @@ internal fun ThemeImage(
 @Composable
 private fun ThemeLibrary(back: () -> Unit, open: (ThemePackage, Boolean) -> Unit) {
     val themes by Hub.themes.collectAsState()
+    val previous by Hub.previousThemeId.collectAsState()
     val active by Hub.activeTheme.collectAsState()
     var chosen by remember { mutableStateOf<ThemePackage?>(null) }
     var confirm by remember { mutableStateOf("") }
@@ -373,10 +386,15 @@ private fun ThemeLibrary(back: () -> Unit, open: (ThemePackage, Boolean) -> Unit
             }
             Action("导入主题") { import = true }
             Action(if (dark) "夜间" else "日间") { dark = !dark }
-            repo.previous()?.let { id ->
+            if (previous != null) {
                 Action("回退上一版") {
-                    chosen = themes.find { it.manifest.id == id }
-                    confirm = "回退"
+                    val id = repo.previous()
+                    val target = Hub.themes.value.find { it.manifest.id == id }
+                    if (target == null) notice("上一版不可用")
+                    else {
+                        chosen = target
+                        confirm = "回退"
+                    }
                 }
             }
         }
@@ -426,7 +444,10 @@ private fun ThemeLibrary(back: () -> Unit, open: (ThemePackage, Boolean) -> Unit
             Confirm(
                 "$action · ${pkg.manifest.name}",
                 if (action == "删除") "删除主题及其本地素材。" else "校验通过后切换，保留上一版。",
-                { confirm = "" },
+                {
+                    confirm = ""
+                    if (action == "回退") chosen = null
+                },
             ) {
                 chosen = null
                 job {
@@ -435,7 +456,7 @@ private fun ThemeLibrary(back: () -> Unit, open: (ThemePackage, Boolean) -> Unit
                         Hub.refreshThemes()
                         "已删除"
                     } else {
-                        Hub.selectTheme(id)
+                        Hub.selectTheme(id, rollback = action == "回退")
                         "已应用 · ${pkg.manifest.name}"
                     }
                 }

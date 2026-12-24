@@ -28,10 +28,10 @@ class AndroidHeadUnit(private val context: Context) : PlatformAdapter {
             Xg10Protocol.F510S_LAMP_TABLE.associate { it.key to it.label },
         )
 
-    override fun connect(listener: VehicleAdapterListener) = F510sAdapter(listener = listener)
+    override fun connect(listener: VehicleAdapterListener) = F510sAdapter(listener = listener, elapsedMs = android.os.SystemClock::elapsedRealtime)
 
     override val leftOverlayDp: Int
-        get() = if (android.os.Build.MODEL == "spm8666p2_64_car") 88 else 0
+        get() = if (android.os.Build.MODEL == "spm8666p2_64_car") 144 else 0
 
     override val topOverlayDp: Int
         get() =

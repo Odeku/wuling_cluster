@@ -28,6 +28,7 @@ class ClusterHubClient(private val context: Context) {
     }
 
     private var dataService: IClusterDataService? = null
+    private val owner = android.os.Binder()
     private var videoService: IClusterVideoService? = null
     private var dataListener: DataListener? = null
     private var videoListener: VideoListener? = null
@@ -100,8 +101,18 @@ class ClusterHubClient(private val context: Context) {
         return context.bindService(intent, videoConn, Context.BIND_AUTO_CREATE)
     }
 
-    fun openVideoLayer(spec: LayerSpec): Surface? =
-        runCatching { videoService?.openVideoLayer(spec.copy(clientPackage = context.packageName)) }.getOrNull()
+    fun openVideoLayer(spec: LayerSpec): Surface? {
+        val service = videoService ?: return null
+        val request = spec.copy(clientPackage = context.packageName)
+        return runCatching {
+            try {
+                service.openOwnedVideoLayer(request, owner)
+            } catch (_: android.os.RemoteException) {
+                // Pre-V2 hubs only implement the original transaction.
+                service.openVideoLayer(request)
+            }
+        }.getOrNull()
+    }
 
     fun updateVideoLayer(spec: LayerSpec): Boolean =
         runCatching { videoService?.updateVideoLayer(spec.copy(clientPackage = context.packageName)) ?: false }.getOrDefault(false)

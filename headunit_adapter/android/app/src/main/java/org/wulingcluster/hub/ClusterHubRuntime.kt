@@ -86,6 +86,9 @@ object ClusterHubRuntime {
     private val _themes = MutableStateFlow<List<ThemePackage>>(emptyList())
     val themes: StateFlow<List<ThemePackage>> = _themes.asStateFlow()
 
+    private val _previousThemeId = MutableStateFlow<String?>(null)
+    val previousThemeId = _previousThemeId.asStateFlow()
+
     private val _activeTheme = MutableStateFlow<ThemePackage?>(null)
     val activeTheme: StateFlow<ThemePackage?> = _activeTheme.asStateFlow()
 
@@ -141,8 +144,12 @@ object ClusterHubRuntime {
         adapter = platform.connect(
             object : VehicleAdapterListener {
                 override fun onLinkChanged(snapshot: ClusterLinkSnapshot) {
+                    val old = _link.value
                     _link.value = snapshot
-                    notifySubscribersConn(snapshot)
+                    if (!snapshot.vehicleFresh) _previewBitmap.value = null
+                    if (old.port10010Connected != snapshot.port10010Connected ||
+                        old.vehicleFresh != snapshot.vehicleFresh || old.deviceInfo.modelId != snapshot.deviceInfo.modelId)
+                        notifySubscribersConn(snapshot)
                 }
 
                 override fun onVehicleState(state: StandardVehicleState) {
@@ -165,7 +172,7 @@ object ClusterHubRuntime {
             adapter = adapter,
             videoManager = videoManager,
             onPreviewFrame = { bmp ->
-                _previewBitmap.value = bmp
+                _previewBitmap.value = if (_link.value.vehicleFresh || !_link.value.port10010Connected) bmp else null
             },
             onStats = { encMs, kb, layers ->
                 _renderStats.value = RenderStats(encMs, kb, layers)
@@ -254,9 +261,11 @@ object ClusterHubRuntime {
     fun refreshThemes() {
         val list = themeRepo.listThemes()
         _themes.value = list
+        _previousThemeId.value = themeRepo.previous()
     }
 
-    @Synchronized fun selectTheme(themeId: String) {
+    @Synchronized fun selectTheme(themeId: String, rollback: Boolean = false) {
+        if (rollback) check(themeRepo.previous() == themeId) { "回退目标已变化，请重新选择" }
         val profile = platform.profile
         val link = adapter.currentLink()
         if (link.port10010Connected && link.animDone) {
@@ -337,7 +346,7 @@ object ClusterHubRuntime {
         runCatching {
             cb.onVehicleStateJson(_vehicle.value.toJson().toString())
             val l = _link.value
-            cb.onConnectionChanged(l.port10010Connected, l.port10011Connected, l.deviceInfo.modelId)
+            cb.onConnectionChanged(l.port10010Connected, l.vehicleFresh, l.deviceInfo.modelId)
         }
         return true
     }
@@ -348,12 +357,12 @@ object ClusterHubRuntime {
         syncSubscriberNames()
     }
 
-    fun openExternalSurface(spec: LayerSpec): Surface? {
+    fun openExternalSurface(spec: LayerSpec, owner: IBinder? = null): Surface? {
         if (_whitelistEnabled.value && spec.clientPackage.isNotEmpty() && spec.clientPackage !in _allowedPackages.value) {
             addLog("warn", "拒绝未授权包注入视频层: ${spec.clientPackage}")
             return null
         }
-        return videoManager.openSurfaceLayer(spec, _activeTheme.value)
+        return videoManager.openSurfaceLayer(spec, _activeTheme.value, owner)
     }
 
     fun updateExternalLayer(spec: LayerSpec): Boolean =
@@ -423,7 +432,7 @@ object ClusterHubRuntime {
     private fun notifySubscribersConn(snap: ClusterLinkSnapshot) {
         for (sub in subscribers) {
             try {
-                sub.callback.onConnectionChanged(snap.port10010Connected, snap.port10011Connected, snap.deviceInfo.modelId)
+                sub.callback.onConnectionChanged(snap.port10010Connected, snap.vehicleFresh, snap.deviceInfo.modelId)
             } catch (_: Exception) {
                 subscribers.remove(sub)
                 syncSubscriberNames()

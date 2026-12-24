@@ -1,7 +1,7 @@
 package org.wulingcluster.protocol
 
-import org.wulingcluster.sdk.StandardVehicleState
 import org.json.JSONObject
+import org.wulingcluster.sdk.StandardVehicleState
 
 data class AdapterDeviceInfo(
     val modelId: String = "F510S",
@@ -12,15 +12,16 @@ data class AdapterDeviceInfo(
     val detectedBy: String = "auto",
     val swVersion: String = "",
 ) {
-    fun toJson(): JSONObject = JSONObject().apply {
-        put("modelId", modelId)
-        put("displayName", displayName)
-        put("screenWidth", screenWidth)
-        put("screenHeight", screenHeight)
-        put("caps", "0x${caps.toString(16).uppercase()}")
-        put("detectedBy", detectedBy)
-        put("swVersion", swVersion)
-    }
+    fun toJson(): JSONObject =
+        JSONObject().apply {
+            put("modelId", modelId)
+            put("displayName", displayName)
+            put("screenWidth", screenWidth)
+            put("screenHeight", screenHeight)
+            put("caps", "0x${caps.toString(16).uppercase()}")
+            put("detectedBy", detectedBy)
+            put("swVersion", swVersion)
+        }
 }
 
 enum class ClusterOutputMode(val keepLayer1: Int, val label: String) {
@@ -32,6 +33,7 @@ enum class ClusterOutputMode(val keepLayer1: Int, val label: String) {
 data class ClusterLinkSnapshot(
     val port10010Connected: Boolean = false,
     val port10011Connected: Boolean = false,
+    val vehicleFresh: Boolean = false,
     val remote10010: String = "",
     val remote10011: String = "",
     val animDone: Boolean = false,
@@ -48,23 +50,53 @@ data class ClusterLinkSnapshot(
 
 interface VehicleAdapterListener {
     fun onLinkChanged(snapshot: ClusterLinkSnapshot)
+
     fun onVehicleState(state: StandardVehicleState)
+
     fun onPageKeyEvent(prevPage: Int, newPage: Int, direction: Int)
+
     fun onProtocolLog(level: String, message: String)
 }
 
+/** Only frames from the exact acknowledged session and telemetry generation may be sent. */
+data class VideoWindow(
+    val mode: ClusterOutputMode,
+    val x: Int,
+    val y: Int,
+    val width: Int,
+    val height: Int,
+    val hudThreshold: Int = 0,
+)
+
+data class VehicleSample(
+    val state: StandardVehicleState,
+    val generation: Long,
+    val receivedAtMs: Long,
+)
+
 interface VehicleAdapter : ClusterDriver {
-    fun currentState(): StandardVehicleState
+    fun currentSample(): VehicleSample?
 }
 
 interface ClusterDriver {
     fun start()
+
     fun stop()
+
     fun setPersistEnabled(enabled: Boolean, playSplashOnRestore: Boolean)
+
     fun requestGate(enable: Boolean, playSplash: Boolean)
-    fun configureSession(x: Int, y: Int, mode: ClusterOutputMode, hudThreshold: Int = 24)
+
+    fun prepareSession(window: VideoWindow, sample: VehicleSample): Int?
+
     fun stopSession()
-    fun sendVideoFrame(jpegBytes: ByteArray, wantAck: Boolean = false): Boolean
-    fun sendPing()
+
+    fun sendVideoFrame(
+        session: Int,
+        sample: VehicleSample,
+        jpegBytes: ByteArray,
+        wantAck: Boolean = false,
+    ): Boolean
+
     fun currentLink(): ClusterLinkSnapshot
 }

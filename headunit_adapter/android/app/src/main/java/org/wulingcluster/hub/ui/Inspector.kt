@@ -61,35 +61,41 @@ internal fun TextEntry(
 ) {
     var text by remember { mutableStateOf(initial) }
     StudioDialog(title, close) {
-        OutlinedTextField(
-            text,
-            { text = it.take(512) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            keyboardOptions =
-                KeyboardOptions(
-                    keyboardType = if (number) KeyboardType.Decimal else KeyboardType.Text
-                ),
-        )
-        if (number)
-            Bar {
-                listOf(-10, -1, 1, 10).forEach { step ->
-                    Action(if (step > 0) "+$step" else "$step") {
-                        text = ((text.toFloatOrNull() ?: 0f) + step).toString().removeSuffix(".0")
+        Column(
+            Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            OutlinedTextField(
+                text,
+                { text = it.take(512) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions =
+                    KeyboardOptions(
+                        keyboardType = if (number) KeyboardType.Decimal else KeyboardType.Text
+                    ),
+            )
+            if (number)
+                Bar {
+                    listOf(-10, -1, 1, 10).forEach { step ->
+                        Action(if (step > 0) "+$step" else "$step") {
+                            text =
+                                ((text.toFloatOrNull() ?: 0f) + step).toString().removeSuffix(".0")
+                        }
+                    }
+                    Action("正负") {
+                        text = if (text.startsWith("-")) text.removePrefix("-") else "-$text"
                     }
                 }
-                Action("正负") {
-                    text = if (text.startsWith("-")) text.removePrefix("-") else "-$text"
-                }
+            Action(
+                "确定",
+                primary = true,
+                enabled = !number || text.toFloatOrNull()?.isFinite() == true,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                close()
+                change(text)
             }
-        Action(
-            "确定",
-            primary = true,
-            enabled = !number || text.toFloatOrNull()?.isFinite() == true,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            close()
-            change(text)
         }
     }
 }
@@ -300,7 +306,31 @@ internal fun Inspector(s: StudioState, modifier: Modifier) {
                     Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) panel@{
-                    Title("属性  /  ${typeLabels[n.type]}")
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Title("属性  /  ${typeLabels[n.type]}", Modifier.weight(1f))
+                        if (n.isLampNode)
+                            Action("放大定位", selected = true) {
+                                s.locateLamp = n.id
+                                s.drawer = ""
+                            }
+                    }
+                    if (n.isLampNode) {
+                        val world = s.scene.world.getValue(n.id)
+                        val note =
+                            when {
+                                !world.visible -> "节点或上级已隐藏，请先恢复显示"
+                                world.opacity == 0 -> "不透明度为零，请检查节点与上级"
+                                s.lampView == LampView.SIMULATED -> "跟随模拟 · 轻触可切换灯位显示"
+                                n.lampKey == "ALL_STRIP" -> "示例灯带 · 拖动调整整条灯带"
+                                else -> "编辑常亮 · 拖中心移动，拖角缩放"
+                            }
+                        Text(
+                            note,
+                            color = BizColors.Accent,
+                            fontSize = 14.sp,
+                            modifier = Modifier.clickable { s.popup = "lampView" },
+                        )
+                    }
                     Toggle("锁定编辑", n.locked) { v -> s.edit { it.copy(locked = v) } }
                     if (s.scene.world.getValue(n.id).locked) {
                         Text("${n.label} · 已锁定，请先解锁自身或上级节点。", color = BizColors.Warn)

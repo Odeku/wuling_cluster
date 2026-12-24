@@ -110,6 +110,10 @@ class ThemeArchive(private val root: File, private val inspect: (File) -> Unit =
 
     fun checkResources(pkg: ThemePackage) {
         val base = File(pkg.rootDirPath)
+        pkg.widgets.forEach { w ->
+            require(w.fontPath.isEmpty() || w.fontPath.startsWith("fonts/")) { "字体引用无效" }
+            require(listOf(w.assetDark, w.assetLight).all { it.isEmpty() || it.startsWith("assets/") }) { "图片引用无效" }
+        }
         pkg.assets().forEach { path ->
             require(isAsset(path)) { "不支持的素材路径 $path" }
             val file = base.child(path)

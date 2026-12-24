@@ -1,6 +1,5 @@
 package org.wulingcluster.protocol
 
-import org.wulingcluster.sdk.StandardVehicleState
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
@@ -15,6 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
+import org.wulingcluster.sdk.StandardVehicleState
 
 /**
  * F510S（星光 S）双端口适配驱动：
@@ -25,6 +25,7 @@ class F510sAdapter(
     private val port10010: Int = 10010,
     private val port10011: Int = 10011,
     private val listener: VehicleAdapterListener,
+    private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) : VehicleAdapter {
 
     private val running = AtomicBoolean(false)
@@ -48,17 +49,17 @@ class F510sAdapter(
     @Volatile private var gateSplashInFlight = false
     @Volatile private var seenFirstTelemThisConn = false
 
-    // 当前会话配置
-    @Volatile private var cfgX = 0
-    @Volatile private var cfgY = 0
-    @Volatile private var cfgMode = ClusterOutputMode.FULL_THEME
-    @Volatile private var cfgHudThr = 24
-    @Volatile private var sessionActive = false
-    @Volatile private var sessionPending = false
+    // A START ack echoes the request seq on both the F510S firmware and simulator.
+    private data class Pending(val seq: Int, val since: Long)
 
-    // 状态快照
+    private var startRequest: Pending? = null
+    private var stopRequest: Pending? = null
+    private var gateRequest: Int? = null
+    private var window: VideoWindow? = null
+    private var activeSession: Int? = null
+
     private val linkRef = AtomicReference(ClusterLinkSnapshot())
-    private val stateRef = AtomicReference(StandardVehicleState())
+    private val telemetry = VehicleFreshness()
 
     // 胎温四轮轮询缓存 & 分页历史
     private val tireTempCache = intArrayOf(25, 25, 25, 25)
@@ -75,6 +76,12 @@ class F510sAdapter(
         listener.onProtocolLog("info", "F510sAdapter 启动监听: TCP $port10010 & TCP $port10011")
         ioExec.execute { acceptLoop10010() }
         ioExec.execute { acceptLoop10011() }
+        ioExec.execute {
+            while (running.get()) {
+                Thread.sleep(100)
+                checkTimeouts()
+            }
+        }
     }
 
     override fun stop() {
@@ -87,7 +94,18 @@ class F510sAdapter(
         srv10011 = null
         sock10010 = null
         out10010 = null
-        updateLink { it.copy(port10010Connected = false, port10011Connected = false, sessionReady = false) }
+        synchronized(this) {
+            resetControl()
+            telemetry.reset()
+            updateLink {
+                it.copy(
+                    port10010Connected = false,
+                    port10011Connected = false,
+                    vehicleFresh = false,
+                    sessionReady = false,
+                )
+            }
+        }
         listener.onProtocolLog("warn", "F510sAdapter 已停止")
     }
 
@@ -96,52 +114,127 @@ class F510sAdapter(
         restoreWithSplash = playSplashOnRestore
     }
 
+    @Synchronized
     override fun requestGate(enable: Boolean, playSplash: Boolean) {
         desiredGateOn = enable
-        if (!enable) {
-            sessionActive = false
-            sessionPending = false
-            gateSplashInFlight = false
-        } else {
-            gateSplashInFlight = true
+        if (enable && currentSample() == null) {
+            gateRestoreSentThisConn = false
+            listener.onProtocolLog("warn", "等待有效车况后才能投屏")
+            return
         }
-        send10010(Xg10Protocol.MSG_SET_GATE, Xg10Protocol.packSetGate(enable, playSplash))
-        listener.onProtocolLog("info", "下发 SET_GATE(enable=$enable, splash=$playSplash)")
+        if (!enable) stopSession()
+        gateSplashInFlight = true
+        val seq = seq10010.getAndIncrement()
+        gateRequest = seq
+        if (
+            !send10010(
+                Xg10Protocol.MSG_SET_GATE,
+                Xg10Protocol.packSetGate(enable, playSplash),
+                seq = seq,
+            )
+        ) {
+            gateRequest = null
+            gateSplashInFlight = false
+        }
     }
 
     @Synchronized
-    override fun configureSession(x: Int, y: Int, mode: ClusterOutputMode, hudThreshold: Int) {
-        val changed = (cfgX != x || cfgY != y || cfgMode != mode || cfgHudThr != hudThreshold)
-        cfgX = x
-        cfgY = y
-        cfgMode = mode
-        cfgHudThr = hudThreshold.coerceIn(1, 255)
+    private fun restoreGateIfNeeded() {
         val link = linkRef.get()
-        if (!link.port10010Connected || !link.animDone || !link.allowDisp || gateSplashInFlight) return
-        if (sessionActive && changed) {
-            send10010(Xg10Protocol.MSG_STOP_SESSION)
-            sessionActive = false
+        if (
+            link.port10010Connected &&
+                link.animDone &&
+                !link.allowDisp &&
+                persistGateEnabled &&
+                desiredGateOn &&
+                !gateRestoreSentThisConn &&
+                !gateSplashInFlight &&
+                currentSample() != null
+        ) {
+            gateRestoreSentThisConn = true
+            requestGate(true, restoreWithSplash)
         }
-        if (!sessionActive && !sessionPending) {
-            sessionPending = true
-            val l0 = if (cfgMode == ClusterOutputMode.OEM_HUD) cfgHudThr else 0
-            send10010(
-                Xg10Protocol.MSG_START_SESSION,
-                Xg10Protocol.packStartSession(cfgX, cfgY, cfgMode.keepLayer1, 0, l0),
+    }
+
+    private fun resetControl() {
+        startRequest = null
+        stopRequest = null
+        activeSession = null
+        window = null
+        gateRequest = null
+        gateSplashInFlight = false
+    }
+
+    // Only the compositor requests sessions. The reader acknowledges them but never starts
+    // another session from cached coordinates. STOP must be acknowledged before the next START.
+    @Synchronized
+    override fun prepareSession(window: VideoWindow, sample: VehicleSample): Int? {
+        val link = linkRef.get()
+        if (
+            !link.port10010Connected ||
+                !link.allowDisp ||
+                !link.animDone ||
+                gateSplashInFlight ||
+                !telemetry.accepts(sample, elapsedMs()) ||
+                stopRequest != null
+        )
+            return null
+        if (
+            window.x < 0 ||
+                window.y < 0 ||
+                window.width <= 0 ||
+                window.height <= 0 ||
+                window.x + window.width > link.deviceInfo.screenWidth ||
+                window.y + window.height > link.deviceInfo.screenHeight
+        ) {
+            stopSession()
+            return null
+        }
+        if (this.window == window) return activeSession
+        if (startRequest != null || activeSession != null) {
+            stopSession()
+            return null
+        }
+        val seq = seq10010.getAndIncrement()
+        this.window = window
+        startRequest = Pending(seq, elapsedMs())
+        val command =
+            Xg10Protocol.packStartSession(
+                window.x,
+                window.y,
+                window.mode.keepLayer1,
+                0,
+                window.hudThreshold,
             )
-            listener.onProtocolLog("info", "请求 START_SESSION: (${cfgX},${cfgY}) ${cfgMode.label}")
-        }
+        if (!send10010(Xg10Protocol.MSG_START_SESSION, command, seq = seq)) resetControl()
+        return null
     }
 
+    @Synchronized
     override fun stopSession() {
-        sessionActive = false
-        sessionPending = false
-        send10010(Xg10Protocol.MSG_STOP_SESSION)
-        updateLink { it.copy(sessionReady = false) }
+        if (activeSession == null && startRequest == null) return
+        activeSession = null
+        startRequest = null
+        window = null
+        val seq = seq10010.getAndIncrement()
+        stopRequest = Pending(seq, elapsedMs())
+        if (!send10010(Xg10Protocol.MSG_STOP_SESSION, seq = seq)) stopRequest = null
+        updateLink { it.copy(sessionReady = false, outputFps = 0f) }
     }
 
-    override fun sendVideoFrame(jpegBytes: ByteArray, wantAck: Boolean): Boolean {
-        if (!sessionActive || jpegBytes.size < 16 || jpegBytes.size > Xg10Protocol.MAX_JPEG_BYTES) return false
+    @Synchronized
+    override fun sendVideoFrame(
+        session: Int,
+        sample: VehicleSample,
+        jpegBytes: ByteArray,
+        wantAck: Boolean,
+    ): Boolean {
+        if (
+            session != activeSession ||
+                !telemetry.accepts(sample, elapsedMs()) ||
+                jpegBytes.size !in 16..Xg10Protocol.MAX_JPEG_BYTES
+        )
+            return false
         val flags = if (wantAck) Xg10Protocol.FLAG_WANT_ACK else 0
         val ok = send10010(Xg10Protocol.MSG_VIDEO_MJPEG, jpegBytes, flags)
         if (ok) {
@@ -165,14 +258,39 @@ class F510sAdapter(
         return ok
     }
 
-    override fun sendPing() {
-        if (linkRef.get().port10010Connected) {
-            send10010(Xg10Protocol.MSG_PING)
+    override fun currentLink(): ClusterLinkSnapshot = linkRef.get()
+
+    @Synchronized override fun currentSample(): VehicleSample? = telemetry.current(elapsedMs())
+
+    @Synchronized
+    private fun checkTimeouts() {
+        val now = elapsedMs()
+        if (linkRef.get().vehicleFresh && telemetry.current(now) == null) {
+            invalidateVehicle("车况更新超时")
+        }
+        val pending = stopRequest ?: startRequest
+        if (pending != null && now - pending.since > 2500) {
+            runCatching { sock10010?.close() }
         }
     }
 
-    override fun currentLink(): ClusterLinkSnapshot = linkRef.get()
-    override fun currentState(): StandardVehicleState = stateRef.get()
+    @Synchronized
+    private fun invalidateVehicle(reason: String, disconnect: Boolean = false) {
+        val wasFresh = linkRef.get().vehicleFresh
+        telemetry.reset(keepTick = !disconnect)
+        stopSession()
+        lastKnownPage = -1
+        tireTempCache.fill(25)
+        updateLink {
+            it.copy(
+                vehicleFresh = false,
+                dispMode = 0,
+                port10011Connected = it.port10011Connected && !disconnect,
+                remote10011 = if (disconnect) "" else it.remote10011,
+            )
+        }
+        if (wasFresh) listener.onProtocolLog("warn", "$reason，停止会话并恢复原车仪表")
+    }
 
     @Synchronized
     private fun updateLink(block: (ClusterLinkSnapshot) -> ClusterLinkSnapshot) {
@@ -181,8 +299,13 @@ class F510sAdapter(
         listener.onLinkChanged(next)
     }
 
-    private fun send10010(msgType: Int, payload: ByteArray = ByteArray(0), flags: Int = 0): Boolean {
-        val pkt = Xg10Protocol.packFrame(msgType, seq10010.getAndIncrement(), payload, flags)
+    private fun send10010(
+        msgType: Int,
+        payload: ByteArray = ByteArray(0),
+        flags: Int = 0,
+        seq: Int = seq10010.getAndIncrement(),
+    ): Boolean {
+        val pkt = Xg10Protocol.packFrame(msgType, seq, payload, flags)
         synchronized(writeLock10010) {
             val out = out10010 ?: return false
             return try {
@@ -201,17 +324,16 @@ class F510sAdapter(
     private fun acceptLoop10010() {
         while (running.get()) {
             try {
-                val server = ServerSocket().apply {
-                    reuseAddress = true
-                    bind(InetSocketAddress("0.0.0.0", port10010))
-                }
+                val server =
+                    ServerSocket().apply {
+                        reuseAddress = true
+                        bind(InetSocketAddress("0.0.0.0", port10010))
+                    }
                 srv10010 = server
                 while (running.get()) {
                     val sock = server.accept()
                     val epoch = connEpoch10010.incrementAndGet()
-                    synchronized(writeLock10010) {
-                        runCatching { sock10010?.close() }
-                    }
+                    synchronized(writeLock10010) { runCatching { sock10010?.close() } }
                     ioExec.execute { handleClient10010(sock, epoch) }
                 }
             } catch (e: Exception) {
@@ -227,27 +349,28 @@ class F510sAdapter(
         val remote = sock.remoteSocketAddress.toString()
         sock.tcpNoDelay = true
         sock.soTimeout = 5500 // 5 秒读超时，防止锁车异常掉电半开连接
-        synchronized(writeLock10010) {
+        synchronized(this) {
             if (connEpoch10010.get() != epoch) {
-                runCatching { sock.close() }
+                sock.close()
                 return
             }
             sock10010 = sock
             out10010 = BufferedOutputStream(sock.getOutputStream(), 128 * 1024)
-        }
-        gateRestoreSentThisConn = false
-        gateSplashInFlight = false
-        seenFirstTelemThisConn = false
-        sessionActive = false
-        sessionPending = false
-        updateLink {
-            it.copy(
-                port10010Connected = true,
-                remote10010 = remote,
-                animDone = false,
-                allowDisp = false,
-                sessionReady = false,
-            )
+            resetControl()
+            gateRestoreSentThisConn = false
+            seenFirstTelemThisConn = false
+            // After reconnect require a new packet; never display a previous connection's state.
+            telemetry.reset(keepTick = true)
+            updateLink {
+                it.copy(
+                    port10010Connected = true,
+                    remote10010 = remote,
+                    vehicleFresh = false,
+                    animDone = false,
+                    allowDisp = false,
+                    sessionReady = false,
+                )
+            }
         }
         listener.onProtocolLog("ok", "10010 仪表已连入: $remote")
 
@@ -255,109 +378,71 @@ class F510sAdapter(
             val input = DataInputStream(BufferedInputStream(sock.getInputStream(), 32 * 1024))
             while (running.get() && !sock.isClosed && connEpoch10010.get() == epoch) {
                 val frame = Xg10Protocol.readFrame(input)
-                when (frame.msgType) {
-                    Xg10Protocol.MSG_HELLO_TELEMETRY -> {
-                        val t = Xg10Protocol.parseTelemetry(frame.payload) ?: continue
-                        val prevLink = linkRef.get()
-
-                        // 仅在本次连接收到首包之后且非 SET_GATE 水印期间，才把仪表 allow_disp 翻转记为用户手势操作
-                        if (seenFirstTelemThisConn && !gateSplashInFlight && t.animDone && t.allowDisp != prevLink.allowDisp) {
-                            desiredGateOn = t.allowDisp
-                            if (!t.allowDisp) {
-                                sessionActive = false
-                                sessionPending = false
-                            }
-                        }
-                        seenFirstTelemThisConn = true
-                        updateLink {
-                            it.copy(
-                                animDone = t.animDone,
-                                allowDisp = t.allowDisp,
-                                sessionReady = sessionActive,
-                                clusterDecodedFrames = t.decodedFrames,
-                                clusterErrFrames = t.errFrames,
-                                deviceInfo = it.deviceInfo.copy(screenWidth=t.screenW, screenHeight=t.screenH, caps=t.caps),
-                            )
-                        }
-                        val st = stateRef.get().copy(
-                            screenWidth = t.screenW,
-                            screenHeight = t.screenH,
-                            animDone = t.animDone,
-                            allowDisp = t.allowDisp,
-                            curPage = t.curPage,
-                        )
-                        stateRef.set(st)
-
-                        // 持久化自动恢复：anim_done=1 且期望开启、当前 allow_disp=0 时自动发 SET_GATE
-                        if (t.animDone && !t.allowDisp && persistGateEnabled && desiredGateOn && !gateRestoreSentThisConn) {
-                            gateRestoreSentThisConn = true
-                            listener.onProtocolLog("ok", "检测到开机动画完成，自动恢复显示权限 (playSplash=$restoreWithSplash)")
-                            requestGate(enable = true, playSplash = restoreWithSplash)
-                        } else if (t.animDone && t.allowDisp && !gateSplashInFlight && !sessionActive && !sessionPending) {
-                            configureSession(cfgX, cfgY, cfgMode, cfgHudThr)
-                        }
-                    }
-
-                    Xg10Protocol.MSG_DEVICE_INFO -> {
-                        // 可选扩展包：UTF-8 JSON {"modelId":"F510S","displayName":"...","swVersion":"..."}
-                        runCatching {
-                            val o = org.json.JSONObject(String(frame.payload, Charsets.UTF_8))
-                            val dev = linkRef.get().deviceInfo.copy(
-                                modelId = o.optString("modelId", "F510S"),
-                                displayName = o.optString("displayName", "五菱液晶仪表"),
-                                detectedBy = "MSG_DEVICE_INFO(0x03)",
-                                swVersion = o.optString("swVersion", ""),
-                            )
-                            updateLink { it.copy(deviceInfo = dev) }
-                            listener.onProtocolLog("ok", "收到扩展机型声明 0x03: ${dev.modelId} (${dev.displayName})")
-                        }
-                    }
-
-                    Xg10Protocol.MSG_ACK -> {
-                        val ack = Xg10Protocol.parseAck(frame.payload) ?: continue
-                        when (ack.reqType) {
-                            Xg10Protocol.MSG_SET_GATE -> {
-                                gateSplashInFlight = false
-                                if (ack.errCode == Xg10Protocol.ERR_OK) {
-                                    listener.onProtocolLog("ok", "SET_GATE 成功 (err=0)")
-                                    if (desiredGateOn) {
-                                        updateLink { it.copy(allowDisp = true) }
-                                        configureSession(cfgX, cfgY, cfgMode, cfgHudThr)
-                                    }
-                                } else {
-                                    listener.onProtocolLog("warn", "SET_GATE 返回 err=${ack.errCode}")
-                                    if (ack.errCode == Xg10Protocol.ERR_BUSY) {
-                                        gateRestoreSentThisConn = false
-                                    }
+                synchronized(this) {
+                    if (connEpoch10010.get() != epoch) return
+                    when (frame.msgType) {
+                        Xg10Protocol.MSG_HELLO_TELEMETRY ->
+                            Xg10Protocol.parseTelemetry(frame.payload)?.let { t ->
+                                val prev = linkRef.get()
+                                if (
+                                    seenFirstTelemThisConn &&
+                                        !gateSplashInFlight &&
+                                        t.animDone &&
+                                        t.allowDisp != prev.allowDisp
+                                ) {
+                                    desiredGateOn = t.allowDisp
                                 }
-                            }
-                            Xg10Protocol.MSG_START_SESSION -> {
-                                sessionPending = false
-                                if (ack.errCode == Xg10Protocol.ERR_OK) {
-                                    sessionActive = true
-                                    updateLink { it.copy(sessionReady = true) }
-                                    listener.onProtocolLog("ok", "视频会话已就绪 (${cfgX},${cfgY}) ${cfgMode.label}")
-                                } else {
-                                    sessionActive = false
-                                    updateLink { it.copy(sessionReady = false) }
-                                    listener.onProtocolLog("warn", "START_SESSION 被拒: err=${ack.errCode}")
+                                if (!t.allowDisp || !t.animDone) {
+                                    startRequest = null
+                                    activeSession = null
+                                    window = null
                                 }
-                            }
-                            Xg10Protocol.MSG_STOP_SESSION -> {
-                                sessionActive = false
-                                sessionPending = false
-                                updateLink { it.copy(sessionReady = false) }
-                            }
-                            Xg10Protocol.MSG_VIDEO_MJPEG -> {
-                                if (ack.errCode != Xg10Protocol.ERR_OK) {
-                                    listener.onProtocolLog("error", "视频帧回执报错: err=${ack.errCode}")
-                                    if (ack.errCode == Xg10Protocol.ERR_NO_SESSION || ack.errCode == Xg10Protocol.ERR_DISALLOWED) {
-                                        sessionActive = false
-                                        updateLink { it.copy(sessionReady = false) }
-                                    }
+                                seenFirstTelemThisConn = true
+                                updateLink {
+                                    it.copy(
+                                        animDone = t.animDone,
+                                        allowDisp = t.allowDisp,
+                                        sessionReady = activeSession != null,
+                                        clusterDecodedFrames = t.decodedFrames,
+                                        clusterErrFrames = t.errFrames,
+                                        deviceInfo =
+                                            it.deviceInfo.copy(
+                                                screenWidth = t.screenW,
+                                                screenHeight = t.screenH,
+                                                caps = t.caps,
+                                            ),
+                                    )
                                 }
+                                restoreGateIfNeeded()
+                            }
+                        Xg10Protocol.MSG_DEVICE_INFO -> {
+                            // 可选扩展包：UTF-8 JSON
+                            // {"modelId":"F510S","displayName":"...","swVersion":"..."}
+                            runCatching {
+                                val o = org.json.JSONObject(String(frame.payload, Charsets.UTF_8))
+                                val dev =
+                                    linkRef
+                                        .get()
+                                        .deviceInfo
+                                        .copy(
+                                            modelId = o.optString("modelId", "F510S"),
+                                            displayName = o.optString("displayName", "五菱液晶仪表"),
+                                            detectedBy = "MSG_DEVICE_INFO(0x03)",
+                                            swVersion = o.optString("swVersion", ""),
+                                        )
+                                updateLink { it.copy(deviceInfo = dev) }
+                                listener.onProtocolLog(
+                                    "ok",
+                                    "收到扩展机型声明 0x03: ${dev.modelId} (${dev.displayName})",
+                                )
                             }
                         }
+
+                        Xg10Protocol.MSG_ACK ->
+                            Xg10Protocol.parseAck(frame.payload)?.let { ack ->
+                                handleAck(frame.seq, ack.reqType, ack.errCode)
+                            }
+                        else -> Unit
                     }
                 }
             }
@@ -367,30 +452,58 @@ class F510sAdapter(
             listener.onProtocolLog("warn", "10010 仪表已断开: $remote")
         } finally {
             runCatching { sock.close() }
-            if (connEpoch10010.get() == epoch) {
-                synchronized(writeLock10010) {
-                    if (sock10010 === sock) {
-                        runCatching { out10010?.close() }
-                        out10010 = null
-                        sock10010 = null
+            synchronized(this) {
+                if (connEpoch10010.get() == epoch && sock10010 === sock) {
+                    out10010 = null
+                    sock10010 = null
+                    resetControl()
+                    updateLink {
+                        it.copy(
+                            port10010Connected = false,
+                            remote10010 = "",
+                            animDone = false,
+                            allowDisp = false,
+                            sessionReady = false,
+                            outputFps = 0f,
+                        )
                     }
-                }
-                sessionActive = false
-                sessionPending = false
-                gateSplashInFlight = false
-                seenFirstTelemThisConn = false
-                updateLink {
-                    it.copy(
-                        port10010Connected = false,
-                        remote10010 = "",
-                        animDone = false,
-                        allowDisp = false,
-                        sessionReady = false,
-                        outputFps = 0f,
-                    )
                 }
             }
         }
+    }
+
+    private fun handleAck(seq: Int, request: Int, error: Int) {
+        val ok = error == Xg10Protocol.ERR_OK
+        when (request) {
+            Xg10Protocol.MSG_SET_GATE -> {
+                if (gateRequest != seq) return
+                gateRequest = null
+                gateSplashInFlight = false
+                if (ok) updateLink { it.copy(allowDisp = desiredGateOn) }
+                else if (error == Xg10Protocol.ERR_BUSY) gateRestoreSentThisConn = false
+            }
+            Xg10Protocol.MSG_STOP_SESSION -> {
+                if (stopRequest?.seq != seq) return
+                stopRequest = null
+                if (!ok) runCatching { sock10010?.close() }
+            }
+            Xg10Protocol.MSG_START_SESSION -> {
+                if (startRequest?.seq != seq) return
+                startRequest = null
+                if (ok) {
+                    activeSession = seq
+                    if (currentSample() == null || !linkRef.get().allowDisp) stopSession()
+                    else updateLink { it.copy(sessionReady = true) }
+                } else window = null
+            }
+            Xg10Protocol.MSG_VIDEO_MJPEG -> {
+                val start = activeSession ?: return
+                if (seq - start <= 0) return
+                if (error == Xg10Protocol.ERR_NO_SESSION || error == Xg10Protocol.ERR_DISALLOWED)
+                    stopSession()
+            }
+        }
+        if (!ok) listener.onProtocolLog("warn", "指令 $request 返回 err=$error")
     }
 
     // ==================== TCP 10011 Accept & Vehicle Telemetry Loop ====================
@@ -398,10 +511,11 @@ class F510sAdapter(
     private fun acceptLoop10011() {
         while (running.get()) {
             try {
-                val server = ServerSocket().apply {
-                    reuseAddress = true
-                    bind(InetSocketAddress("0.0.0.0", port10011))
-                }
+                val server =
+                    ServerSocket().apply {
+                        reuseAddress = true
+                        bind(InetSocketAddress("0.0.0.0", port10011))
+                    }
                 srv10011 = server
                 while (running.get()) {
                     val sock = server.accept()
@@ -422,27 +536,40 @@ class F510sAdapter(
     private fun handleClient10011(sock: Socket, epoch: Int) {
         val remote = sock.remoteSocketAddress.toString()
         sock.soTimeout = 5500
-        updateLink { it.copy(port10011Connected = true, remote10011 = remote) }
+        synchronized(this) {
+            if (epoch != connEpoch10011.get()) {
+                sock.close()
+                return
+            }
+            invalidateVehicle("车况通道更换", disconnect = true)
+            updateLink { it.copy(port10011Connected = true, remote10011 = remote) }
+        }
         listener.onProtocolLog("ok", "10011 车身通道已连入: $remote")
 
         try {
             val input = DataInputStream(BufferedInputStream(sock.getInputStream(), 16 * 1024))
             while (running.get() && !sock.isClosed && connEpoch10011.get() == epoch) {
                 val frame = Xg10Protocol.readFrame(input)
-                if (frame.msgType != Xg10Protocol.MSG_VEHICLE_STATE || frame.payload.size < 184) continue
-                decodeVehicleState184(frame.payload)
+                if (frame.msgType != Xg10Protocol.MSG_VEHICLE_STATE || frame.payload.size < 184)
+                    continue
+                val state =
+                    synchronized(this) {
+                        if (epoch != connEpoch10011.get()) return
+                        decodeVehicleState184(frame.payload)
+                    }
+                if (state != null) listener.onVehicleState(state)
             }
         } catch (_: Exception) {
             listener.onProtocolLog("warn", "10011 车身通道已断开: $remote")
         } finally {
             runCatching { sock.close() }
-            if (connEpoch10011.get() == epoch) {
-                updateLink { it.copy(port10011Connected = false, remote10011 = "") }
+            synchronized(this) {
+                if (connEpoch10011.get() == epoch) invalidateVehicle("车况通道断开", disconnect = true)
             }
         }
     }
 
-    private fun decodeVehicleState184(payload: ByteArray) {
+    private fun decodeVehicleState184(payload: ByteArray): StandardVehicleState? {
         val bb = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
         val uptimeMs = bb.int.toLong() and 0xFFFFFFFFL
         bb.int // seqChanges
@@ -452,10 +579,13 @@ class F510sAdapter(
         bb.get() // flags
         val pkt10Len = bb.short.toInt() and 0xFFFF
         val pkt11Len = bb.short.toInt() and 0xFFFF
-        if (pkt10Len < 112 || pkt11Len < 56 || payload.size < 16 + pkt10Len + pkt11Len) return
+        if (pkt10Len != 112 || pkt11Len != 56 || payload.size != 16 + pkt10Len + pkt11Len)
+            return null
+        if (!telemetry.advances(uptimeMs)) return null
 
         val p10 = ByteBuffer.wrap(payload, 16, pkt10Len).slice().order(ByteOrder.LITTLE_ENDIAN)
-        val p11 = ByteBuffer.wrap(payload, 16 + pkt10Len, pkt11Len).slice().order(ByteOrder.LITTLE_ENDIAN)
+        val p11 =
+            ByteBuffer.wrap(payload, 16 + pkt10Len, pkt11Len).slice().order(ByteOrder.LITTLE_ENDIAN)
 
         val powertrain = if ((p10.get(0x01).toInt() and 0xFF) == 0) "EV" else "PHEV"
         val word1 = p10.getInt(0x08).toLong() and 0xFFFFFFFFL
@@ -478,16 +608,18 @@ class F510sAdapter(
         val adasPopupId = p10.get(0x46).toInt() and 0xFF
 
         val tpmsAlertWord = p10.getShort(0x48).toInt() and 0xFFFF
-        val tireAlert = intArrayOf(
-            tpmsAlertWord and 0x7,
-            (tpmsAlertWord ushr 3) and 0x7,
-            (tpmsAlertWord ushr 8) and 0x7,
-            (tpmsAlertWord ushr 11) and 0x7,
-        )
-        val tireKpa = IntArray(4) { i ->
-            val raw = p10.get(0x4A + i).toInt() and 0xFF
-            (raw * 137 + 50) / 100
-        }
+        val tireAlert =
+            intArrayOf(
+                tpmsAlertWord and 0x7,
+                (tpmsAlertWord ushr 3) and 0x7,
+                (tpmsAlertWord ushr 8) and 0x7,
+                (tpmsAlertWord ushr 11) and 0x7,
+            )
+        val tireKpa =
+            IntArray(4) { i ->
+                val raw = p10.get(0x4A + i).toInt() and 0xFF
+                (raw * 137 + 50) / 100
+            }
         val muxIdx = p10.get(0x4E).toInt() and 0x03
         val rawTemp = p10.get(0x4F).toInt() and 0xFF
         tireTempCache[muxIdx] = (rawTemp * 65 + 50) / 100 - 40
@@ -500,24 +632,32 @@ class F510sAdapter(
         for (i in swBytes.indices) {
             swBytes[i] = p11.get(0x18 + i)
         }
-        val swVersion = swBytes.takeWhile { it != 0.toByte() }.toByteArray().toString(Charsets.US_ASCII)
+        val swVersion =
+            swBytes.takeWhile { it != 0.toByte() }.toByteArray().toString(Charsets.US_ASCII)
         val hevOdoKm = p11.getInt(0x2C).toLong() and 0xFFFFFFFFL
 
         // 自动机型识别（若未收到 0x03 扩展包，根据软件号特征 + 1280x480 识别 F510S）
         val curLink = linkRef.get()
         if (curLink.deviceInfo.detectedBy != "MSG_DEVICE_INFO(0x03)" && swVersion.isNotBlank()) {
-            val detectedModel = when {
-                swVersion.contains("510S", ignoreCase = true) -> "F510S"
-                swVersion.contains("510C", ignoreCase = true) -> "F510C"
-                else -> "F510S"
-            }
-            if (curLink.deviceInfo.swVersion != swVersion || curLink.deviceInfo.modelId != detectedModel) {
-                val dev = curLink.deviceInfo.copy(
-                    modelId = detectedModel,
-                    displayName = if (detectedModel == "F510S") "五菱星光 S (F510S)" else "五菱车型 ($detectedModel)",
-                    detectedBy = "pkt11软件号+分辨率自动识别",
-                    swVersion = swVersion,
-                )
+            val detectedModel =
+                when {
+                    swVersion.contains("510S", ignoreCase = true) -> "F510S"
+                    swVersion.contains("510C", ignoreCase = true) -> "F510C"
+                    else -> "F510S"
+                }
+            if (
+                curLink.deviceInfo.swVersion != swVersion ||
+                    curLink.deviceInfo.modelId != detectedModel
+            ) {
+                val dev =
+                    curLink.deviceInfo.copy(
+                        modelId = detectedModel,
+                        displayName =
+                            if (detectedModel == "F510S") "五菱星光 S (F510S)"
+                            else "五菱车型 ($detectedModel)",
+                        detectedBy = "pkt11软件号+分辨率自动识别",
+                        swVersion = swVersion,
+                    )
                 updateLink { it.copy(dispMode = dispMode, deviceInfo = dev) }
             } else if (curLink.dispMode != dispMode) {
                 updateLink { it.copy(dispMode = dispMode) }
@@ -533,42 +673,47 @@ class F510sAdapter(
         }
         lastKnownPage = curPage
 
-        val st = StandardVehicleState(
-            modelId = linkRef.get().deviceInfo.modelId,
-            screenWidth = linkRef.get().deviceInfo.screenWidth,
-            screenHeight = linkRef.get().deviceInfo.screenHeight,
-            uptimeMs = uptimeMs,
-            powertrain = powertrain,
-            themeDark = themeDark,
-            gear = gear,
-            driveMode = driveMode,
-            speedKmh = speedKmh,
-            powerKw = powerKw,
-            powerPct = powerPct,
-            soc = soc,
-            evRangeKm = evRangeKm,
-            fuelRangeKm = fuelRangeKm,
-            fuelBars = fuelBars,
-            odoKm = odoKm,
-            tripKm = tripKm,
-            hevOdoKm = hevOdoKm,
-            curPage = curPage,
-            allowDisp = allowDisp,
-            dispMode = dispMode,
-            animDone = linkRef.get().animDone,
-            faultPopupId = faultPopupId,
-            adasPopupId = adasPopupId,
-            tireKpa = tireKpa,
-            tireTempC = tireTempCache.copyOf(),
-            tireAlert = tireAlert,
-            lampWord1 = word1,
-            lampWord2 = word2,
-            activeLamps = Xg10Protocol.decodeActiveLamps(word1, word2),
-            swVersion = swVersion,
-            clockText = clockText,
-        )
-        stateRef.set(st)
-        listener.onVehicleState(st)
+        val st =
+            StandardVehicleState(
+                modelId = linkRef.get().deviceInfo.modelId,
+                screenWidth = linkRef.get().deviceInfo.screenWidth,
+                screenHeight = linkRef.get().deviceInfo.screenHeight,
+                uptimeMs = uptimeMs,
+                powertrain = powertrain,
+                themeDark = themeDark,
+                gear = gear,
+                driveMode = driveMode,
+                speedKmh = speedKmh,
+                powerKw = powerKw,
+                powerPct = powerPct,
+                soc = soc,
+                evRangeKm = evRangeKm,
+                fuelRangeKm = fuelRangeKm,
+                fuelBars = fuelBars,
+                odoKm = odoKm,
+                tripKm = tripKm,
+                hevOdoKm = hevOdoKm,
+                curPage = curPage,
+                allowDisp = allowDisp,
+                dispMode = dispMode,
+                animDone = linkRef.get().animDone,
+                faultPopupId = faultPopupId,
+                adasPopupId = adasPopupId,
+                tireKpa = tireKpa,
+                tireTempC = tireTempCache.copyOf(),
+                tireAlert = tireAlert,
+                lampWord1 = word1,
+                lampWord2 = word2,
+                activeLamps = Xg10Protocol.decodeActiveLamps(word1, word2),
+                swVersion = swVersion,
+                clockText = clockText,
+            )
+        telemetry.publish(st, elapsedMs())
+        if (!linkRef.get().vehicleFresh) {
+            updateLink { it.copy(vehicleFresh = true, dispMode = dispMode) }
+            restoreGateIfNeeded()
+        }
+        return st
     }
 
     private fun computePageDirection(prev: Int, curr: Int): Int {

@@ -58,14 +58,13 @@ class ThemeRepository(context: Context) {
 
     private fun inspect(file: File) {
         if (file.extension.lowercase() in listOf("ttf","otf")) {
-            require(file.length() > 0)
-            Typeface.createFromFile(file)
+            FontAsset.load(file)
         } else {
             val opt = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.path, opt)
             require(opt.outWidth > 0 && opt.outHeight > 0 &&
                 opt.outWidth.toLong() * opt.outHeight <= 8_388_608 && opt.outMimeType in listOf("image/png","image/jpeg","image/webp")) {
-                "图片无效或超过 800 万像素：${file.name}"
+                "图片无效或超过 800 万像素"
             }
             opt.inJustDecodeBounds = false
             opt.inSampleSize = 4
@@ -81,8 +80,8 @@ class ThemeRepository(context: Context) {
         try {
             input.copyBounded(temp, 16L * 1024 * 1024)
             val ext = if (font) {
-                Typeface.createFromFile(temp)
-                if (temp.inputStream().use { DataInputStream(it).readInt() } == 0x4F54544F) "otf" else "ttf"
+                FontAsset.load(temp)
+                FontAsset.extension(temp)
             } else {
                 inspect(temp)
                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }

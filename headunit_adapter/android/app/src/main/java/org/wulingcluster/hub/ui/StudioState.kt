@@ -59,12 +59,16 @@ internal class StudioState(initial: ThemePackage) {
             setOfNotNull(
                 initial.widgets
                     .firstOrNull { it.binding == "speed_kmh" && it.type == WidgetType.TEXT }
-                    ?.id ?: initial.widgets.firstOrNull()?.id
+                    ?.id ?: initial.widgets.firstOrNull { it.type != WidgetType.VIDEO_SLOT }?.id
             )
         )
     var multiple by mutableStateOf(false)
     var folds by mutableStateOf(emptySet<String>())
     var showSlot by mutableStateOf(false)
+    var showAllSlotGuides by mutableStateOf(false)
+    var lampView by mutableStateOf(LampView.DIM)
+    var lampsOnly by mutableStateOf(false)
+    var locateLamp by mutableStateOf<String?>(null)
     var popup by mutableStateOf("")
     var message by mutableStateOf("")
     var candidates by mutableStateOf(emptyList<String>())

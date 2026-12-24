@@ -45,6 +45,9 @@ class ClusterHubService : Service() {
         override fun openVideoLayer(spec: LayerSpec): Surface? =
             ClusterHubRuntime.openExternalSurface(spec)
 
+        override fun openOwnedVideoLayer(spec: LayerSpec, owner: IBinder): Surface? =
+            ClusterHubRuntime.openExternalSurface(spec, owner)
+
         override fun updateVideoLayer(spec: LayerSpec): Boolean =
             ClusterHubRuntime.updateExternalLayer(spec)
 

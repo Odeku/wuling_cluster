@@ -93,9 +93,7 @@ class ThemeCanvasRenderer {
         val scene = theme.scene
         for (w in scene.ordered) {
             if (w.topSafety != safetyPassOnly || !scene.shown(w, state)) continue
-            if (w.opacity < 100) canvas.saveLayerAlpha(null, w.opacity * 255 / 100)
-            drawWidget(canvas, theme, w, state, showVideoSlotGuides)
-            if (w.opacity < 100) canvas.restore()
+            drawItem(canvas, theme, w, state, showVideoSlotGuides)
             if (selectedWidgetId != null && w.id == selectedWidgetId) {
                 strokePaint.color = Color.parseColor("#38BDF8")
                 strokePaint.strokeWidth = 3f
@@ -108,6 +106,36 @@ class ThemeCanvasRenderer {
                 )
             }
         }
+    }
+
+    /** Editing aids stay out of render(), preview(), exports and the compositor. */
+    fun renderEditor(canvas: Canvas, editor: EditorScene, showSlot: Boolean) {
+        val theme = editor.scene.theme
+        smoothSpeed = editor.state.speedKmh.toFloat()
+        smoothPower = editor.state.powerPct.toFloat()
+        for (pass in 0..1) {
+            if (pass == 1 && showSlot) drawSlotSamples(canvas, theme, editor.state)
+            for (item in editor.items) {
+                if (item.widget.type != WidgetType.VIDEO_SLOT && item.widget.topSafety == (pass == 1)) {
+                    drawItem(canvas, theme, item.widget, item.sample, guides = false)
+                }
+            }
+        }
+        for (slot in editor.slotGuides) {
+            drawItem(canvas, theme, slot, editor.state, guides = true)
+        }
+    }
+
+    private fun drawItem(
+        canvas: Canvas,
+        theme: ThemePackage,
+        widget: ThemeWidget,
+        state: StandardVehicleState,
+        guides: Boolean,
+    ) {
+        if (widget.opacity < 100) canvas.saveLayerAlpha(null, widget.opacity * 255 / 100)
+        drawWidget(canvas, theme, widget, state, guides)
+        if (widget.opacity < 100) canvas.restore()
     }
 
     private fun drawWidget(

@@ -12,6 +12,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
@@ -20,12 +21,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlin.math.*
@@ -96,6 +96,22 @@ fun ThemeStudioScreen(initial: ThemePackage, back: () -> Unit, applied: () -> Un
             else -> save(exit = true)
         }
     }
+    // Stay inside the same inset-aware host, including OEM overlays not reported as insets.
+    if (s.popup == "preview") {
+        BackHandler { s.popup = "" }
+        Column(Modifier.fillMaxSize().background(BizColors.Bg)) {
+            Bar {
+                Action("‹ 继续编辑") { s.popup = "" }
+                Action(if (s.dark) "夜间" else "日间") { s.dark = !s.dark }
+                Hub.platform.profile.pages.forEach { page ->
+                    Action("第 $page 页", selected = s.page == page) { s.page = page }
+                }
+            }
+            ThemeImage(s.doc, s.preview, Modifier.weight(1f).fillMaxWidth(), s.showSlot)
+        }
+        return
+    }
+
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth()
@@ -125,7 +141,8 @@ fun ThemeStudioScreen(initial: ThemePackage, back: () -> Unit, applied: () -> Un
             Action("应用", primary = true) { s.popup = "apply" }
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            val compact = maxWidth < 1200.dp || maxHeight < 530.dp
+            // IME resize must not dispose Inspector or its active number/text dialog.
+            val compact = maxWidth < 1200.dp || LocalConfiguration.current.screenHeightDp < 598
             val large = maxWidth >= 1500.dp
             Row(Modifier.fillMaxSize()) {
                 if (!compact && !focus) Tree(s, Modifier.width(if (large) 290.dp else 236.dp))
@@ -135,6 +152,9 @@ fun ThemeStudioScreen(initial: ThemePackage, back: () -> Unit, applied: () -> Un
                             Action("节点") { s.drawer = "tree" }
                             Action("属性") { s.drawer = "props" }
                         } else Action(if (focus) "展开面板" else "收起面板") { focus = !focus }
+                        Action(s.lampView.title, selected = s.lampView != LampView.SIMULATED) {
+                            s.popup = "lampView"
+                        }
                         Action("模拟车况") { s.popup = "simulate" }
                         Action(if (s.dark) "夜间" else "日间", selected = true) { s.dark = !s.dark }
                         Action("第 ${s.page} 页") { s.popup = "page" }
@@ -152,6 +172,11 @@ fun ThemeStudioScreen(initial: ThemePackage, back: () -> Unit, applied: () -> Un
                         Action("网格", selected = s.grid) { s.grid = !s.grid }
                         Action("锁比例", selected = s.ratio) { s.ratio = !s.ratio }
                         Action("对齐") { s.popup = "align" }
+                        if (s.doc.widgets.any { it.type == WidgetType.VIDEO_SLOT }) {
+                            Action("槽位辅助线", selected = s.showAllSlotGuides) {
+                                s.showAllSlotGuides = !s.showAllSlotGuides
+                            }
+                        }
                     }
                 }
                 if (!compact && !focus) Inspector(s, Modifier.width(if (large) 376.dp else 314.dp))
@@ -193,21 +218,25 @@ fun ThemeStudioScreen(initial: ThemePackage, back: () -> Unit, applied: () -> Un
                 if (it.isNotBlank())
                     s.change(s.doc.copy(manifest = s.doc.manifest.copy(name = it.take(80))))
             }
-        "preview" ->
-            Dialog(::close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-                Column(
-                    Modifier.fillMaxSize().background(BizColors.Bg),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Bar {
-                        Action("‹ 继续编辑", click = ::close)
-                        Action(if (s.dark) "夜间" else "日间") { s.dark = !s.dark }
-                        pages.forEach { page ->
-                            Action("第 $page 页", selected = s.page == page) { s.page = page }
-                        }
+        "lampView" ->
+            StudioDialog("灯位显示 · 仅编辑画布", ::close) {
+                val explanations =
+                    mapOf(
+                        LampView.DIM to "熄灭的灯淡显，选中后常亮",
+                        LampView.ON to "当前页灯位全部点亮，暂停闪烁",
+                        LampView.SIMULATED to "按模拟车况显示，熄灭的灯不补亮",
+                    )
+                LampView.entries.forEach { view ->
+                    Action(
+                        view.title + "  ·  " + explanations.getValue(view),
+                        selected = view == s.lampView,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        s.lampView = view
+                        close()
                     }
-                    ThemeImage(s.doc, s.preview, Modifier.weight(1f).fillMaxWidth(), s.showSlot)
                 }
+                Text("灯位辅助不会改变主题或实际投屏。点“预览”查看模拟效果。", color = BizColors.TextSecondary)
             }
         "simulate" -> Simulation(s, ::close)
         "apply" -> Confirm("应用到仪表？", "校验通过后使用真实车况，保留上一版本。", ::close) { save(apply = true) }
@@ -322,18 +351,25 @@ private fun Simulation(s: StudioState, close: () -> Unit) {
 private fun Tree(s: StudioState, modifier: Modifier) {
     var query by remember { mutableStateOf("") }
     val rows = mutableListOf<Pair<ThemeWidget, Int>>()
+    val names = Hub.platform.profile.lamps
     fun visit(parent: String, depth: Int) {
         for (w in s.scene.children[parent].orEmpty().sortedByDescending { it.zIndex }) {
-            if (query.isBlank() || w.label.contains(query, true) || w.id.contains(query, true))
-                rows.add(w to depth)
-            if (w.id !in s.folds || query.isNotBlank()) visit(w.id, depth + 1)
+            val matches =
+                query.isBlank() ||
+                    w.label.contains(query, true) ||
+                    w.id.contains(query, true) ||
+                    w.lampKey.contains(query, true) ||
+                    names[w.lampKey]?.contains(query, true) == true
+            if (matches && (!s.lampsOnly || w.isLampNode))
+                rows.add(w to if (s.lampsOnly) 0 else depth)
+            if (s.lampsOnly || w.id !in s.folds || query.isNotBlank()) visit(w.id, depth + 1)
         }
     }
     visit("", 0)
     val listState = rememberLazyListState()
     var drop by remember { mutableStateOf("") }
     val currentRows by rememberUpdatedState(rows)
-    LaunchedEffect(s.ids) {
+    LaunchedEffect(s.ids, s.lampsOnly, query) {
         val idx = rows.indexOfFirst { it.first.id == s.ids.lastOrNull() }
         if (idx >= 0 && listState.layoutInfo.visibleItemsInfo.none { it.index == idx })
             listState.scrollToItem(idx)
@@ -347,16 +383,20 @@ private fun Tree(s: StudioState, modifier: Modifier) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Title("节点 ${s.doc.widgets.size}")
+            Title(if (s.lampsOnly) "灯位 ${rows.size}" else "节点 ${s.doc.widgets.size}")
             Action("＋ 新建", selected = true) { s.popup = "new" }
         }
         OutlinedTextField(
             query,
             { query = it },
-            placeholder = { Text("搜索节点") },
+            placeholder = { Text(if (s.lampsOnly) "搜索灯位" else "搜索节点") },
+            trailingIcon = { Action("只看灯", selected = s.lampsOnly) { s.lampsOnly = !s.lampsOnly } },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
+        if (rows.isEmpty() && s.lampsOnly) {
+            Text("没有匹配的灯位，关闭“只看灯”可查看其他节点。", color = BizColors.TextSecondary)
+        }
         LazyColumn(Modifier.weight(1f), state = listState) {
             items(rows, key = { it.first.id }) { (w, depth) ->
                 val chosen = w.id in s.ids
@@ -402,10 +442,10 @@ private fun Tree(s: StudioState, modifier: Modifier) {
                         .padding(start = (depth * 12).coerceAtMost(48).dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val expandable = w.id in s.scene.children
+                    val expandable = !s.lampsOnly && w.id in s.scene.children
                     Text(
                         if (expandable) (if (w.id in s.folds) "▶" else "▼")
-                        else if (w.locked) "◆" else "·",
+                        else if (w.locked) "◆" else if (w.isLampNode) "灯" else "·",
                         modifier =
                             Modifier.clickable(enabled = expandable) {
                                     s.folds =
@@ -458,16 +498,55 @@ private fun StudioCanvas(s: StudioState, modifier: Modifier) {
     val renderer = remember { ThemeCanvasRenderer() }
     val state =
         remember(s.dark, s.speed, s.page, s.sample, s.lamps, s.electric, s.demoGear) { s.preview }
+    // Keep gesture detectors alive across selection and drag while always hit-testing the
+    // same projection that painted the current frame.
+    val editor by
+        rememberUpdatedState(
+            remember(s.doc, state, s.ids, s.lampView, s.showAllSlotGuides) {
+                EditorScene(
+                    s.scene,
+                    state,
+                    s.ids,
+                    s.lampView,
+                    Hub.platform.profile.lamps.keys,
+                    showAllSlotGuides = s.showAllSlotGuides,
+                )
+            }
+        )
     var size by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     val fit = min((size.width - 34f) / m.width, (size.height - 34f) / m.height).coerceAtLeast(.01f)
     fun origin(scale: Float) =
         Offset((size.width - scale * m.width) / 2, (size.height - scale * m.height) / 2) + s.pan
+    LaunchedEffect(s.locateLamp, s.ids, size) {
+        if (size.width == 0 || size.height == 0) return@LaunchedEffect
+        val selected = s.current ?: return@LaunchedEffect
+        val w = s.scene.world.getValue(selected.id)
+        if (!w.isLampNode) return@LaunchedEffect
+        val requested = s.locateLamp == w.id
+        val scale = fit * s.zoom
+        val corner = origin(scale) + Offset(w.x * scale, w.y * scale)
+        val offscreen =
+            corner.x < 0 ||
+                corner.y < 0 ||
+                corner.x + w.width * scale > size.width ||
+                corner.y + w.height * scale > size.height
+        if (requested || offscreen) {
+            if (requested) {
+                val target = min(size.width * 0.75f / w.width, size.height * 0.38f / w.height)
+                s.zoom = (target / fit).coerceIn(1f, 6f)
+                s.locateLamp = null
+            }
+            s.pan =
+                Offset((m.width - w.width) / 2f - w.x, (m.height - w.height) / 2f - w.y) *
+                    (fit * s.zoom)
+        }
+    }
     fun point(touch: Offset): Offset {
         val scale = fit * s.zoom
         return (touch - origin(scale)) / scale
     }
     val outline = BizColors.Accent
-    Box(modifier.background(Color(0xFF0A0E14))) {
+    Box(modifier.clipToBounds().background(Color(0xFF0A0E14))) {
         Canvas(
             Modifier.fillMaxSize()
                 .onSizeChanged { size = it }
@@ -475,11 +554,15 @@ private fun StudioCanvas(s: StudioState, modifier: Modifier) {
                     detectTapGestures(
                         onTap = { touch ->
                             val p = point(touch)
-                            s.scene.hits(p.x, p.y, s.preview).firstOrNull()?.let { s.select(it.id) }
+                            val hit = editor.hits(p.x, p.y).firstOrNull()
+                            if (hit != null) s.select(hit.id)
+                            else if (!s.multiple && s.current?.type == WidgetType.VIDEO_SLOT) {
+                                s.ids = emptySet()
+                            }
                         },
                         onLongPress = { touch ->
                             val p = point(touch)
-                            s.candidates = s.scene.hits(p.x, p.y, s.preview).map { it.id }
+                            s.candidates = editor.hits(p.x, p.y).map { it.id }
                             if (s.candidates.isNotEmpty()) s.popup = "hits"
                         },
                     )
@@ -491,21 +574,29 @@ private fun StudioCanvas(s: StudioState, modifier: Modifier) {
                         val n = s.current?.let { s.scene.world[it.id] }
                         val handle = 24.dp.toPx() / (fit * s.zoom)
                         val corner =
-                            if (n == null || s.ids.size > 1 || n.locked) -1
+                            if (n == null || s.ids.size > 1 || n.locked || !editor.shown(n.id)) -1
                             else
                                 (0..3).firstOrNull { c ->
-                                    abs(anchor.x - n.x - (c % 2) * n.width) < handle &&
-                                        abs(anchor.y - n.y - (c / 2) * n.height) < handle
+                                    val dx =
+                                        (anchor.x - n.x - (c % 2) * n.width) *
+                                            (if (c % 2 == 0) 1 else -1)
+                                    val dy =
+                                        (anchor.y - n.y - (c / 2) * n.height) *
+                                            (if (c / 2 == 0) 1 else -1)
+                                    dx >= -handle &&
+                                        dx < min(handle, n.width / 4f) &&
+                                        dy >= -handle &&
+                                        dy < min(handle, n.height / 4f)
                                 } ?: -1
                         val inside =
                             n != null &&
                                 !n.locked &&
-                                n.visible &&
+                                editor.shown(n.id) &&
                                 anchor.x >= n.x &&
                                 anchor.x <= n.x + n.width &&
                                 anchor.y >= n.y &&
                                 anchor.y <= n.y + n.height
-                        val hit = s.scene.hits(anchor.x, anchor.y, s.preview).firstOrNull()
+                        val hit = editor.hits(anchor.x, anchor.y).firstOrNull()
                         var multi = false
                         var dragging = false
                         var moving = false
@@ -572,9 +663,7 @@ private fun StudioCanvas(s: StudioState, modifier: Modifier) {
             c.scale(scale, scale)
             c.clipRect(0, 0, m.width, m.height)
             c.drawColor(android.graphics.Color.BLACK)
-            renderer.render(c, s.doc, state, false, true, frozen = true)
-            if (s.showSlot) renderer.drawSlotSamples(c, s.doc, state)
-            renderer.render(c, s.doc, state, true, true, frozen = true)
+            renderer.renderEditor(c, editor, s.showSlot)
             c.restore()
             drawRect(
                 Color(0x665DA9B9),
@@ -598,9 +687,9 @@ private fun StudioCanvas(s: StudioState, modifier: Modifier) {
                 val w = s.scene.world[id] ?: continue
                 val xy = pos + Offset(w.x * scale, w.y * scale)
                 val wh = Size(w.width * scale, w.height * scale)
-                val color = if (w.locked || !s.scene.shown(w, state)) BizColors.Warn else outline
+                val color = if (w.locked || !editor.shown(w.id)) BizColors.Warn else outline
                 drawRect(color, xy, wh, style = Stroke(2.dp.toPx()))
-                if (!w.locked)
+                if (!w.locked && editor.shown(w.id))
                     for (i in 0..3) drawCircle(
                         color,
                         6.dp.toPx(),

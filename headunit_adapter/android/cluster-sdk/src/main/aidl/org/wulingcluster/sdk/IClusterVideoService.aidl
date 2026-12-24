@@ -18,4 +18,7 @@ interface IClusterVideoService {
 
     /** 查询当前已注册的全部外部视频图层描述 JSON */
     String listVideoLayersJson();
+
+    /** Appended for wire compatibility. Release the Surface when its producer dies. */
+    Surface openOwnedVideoLayer(in LayerSpec spec, IBinder owner);
 }

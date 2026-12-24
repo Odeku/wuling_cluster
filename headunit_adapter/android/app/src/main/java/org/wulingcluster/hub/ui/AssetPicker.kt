@@ -73,9 +73,7 @@ private fun AssetThumb(file: File, font: Boolean) {
         val face by
             produceState<Typeface?>(null, file) {
                 value =
-                    withContext(Dispatchers.IO) {
-                        runCatching { Typeface.createFromFile(file) }.getOrNull()
-                    }
+                    withContext(Dispatchers.IO) { runCatching { FontAsset.load(file) }.getOrNull() }
             }
         Text("086 km/h 星光", fontFamily = face?.let { FontFamily(it) }, fontSize = 20.sp)
     } else {
@@ -163,7 +161,14 @@ internal fun AssetPicker(
                 if (zip) notify(result)
                 close()
             } catch (e: Exception) {
-                error = "无法导入 · ${e.message}"
+                error =
+                    when {
+                        font -> "无法导入 · 请选择可解析的 TTF 或 OTF 字体"
+                        !zip -> "无法导入 · 请检查图片格式和尺寸"
+                        e is IllegalArgumentException && e.message?.contains('/') == false ->
+                            "无法导入 · ${e.message}"
+                        else -> "无法导入 · 请检查主题包格式、清单和资源是否完整"
+                    }
             } finally {
                 loading = false
             }
@@ -240,12 +245,23 @@ internal fun AssetPicker(
                         .background(BizColors.CardSub)
                         .clickable(enabled = !loading) {
                             if (existing && useExisting != null) {
-                                useExisting(
-                                    file
-                                        .relativeTo(File(project!!.rootDirPath))
-                                        .invariantSeparatorsPath
-                                )
-                                close()
+                                loading = true
+                                scope.launch {
+                                    try {
+                                        if (font)
+                                            withContext(Dispatchers.IO) { FontAsset.load(file) }
+                                        useExisting(
+                                            file
+                                                .relativeTo(File(project!!.rootDirPath))
+                                                .invariantSeparatorsPath
+                                        )
+                                        close()
+                                    } catch (_: Exception) {
+                                        error = "素材不可用，请重新导入"
+                                    } finally {
+                                        loading = false
+                                    }
+                                }
                             } else read { file.inputStream() }
                         }
                         .padding(12.dp),
