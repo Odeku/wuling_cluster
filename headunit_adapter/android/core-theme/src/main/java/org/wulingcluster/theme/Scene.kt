@@ -265,9 +265,9 @@ class Scene(val theme: ThemePackage) {
     fun shown(w: ThemeWidget, s: StandardVehicleState): Boolean =
         w.opacity > 0 &&
             lineage.getValue(w.id).all { it.matches(s) } &&
-            !(w.type in listOf(WidgetType.LAMP, WidgetType.IMAGE) &&
+            !((w.type == WidgetType.LAMP || w.type == WidgetType.IMAGE) &&
                 w.lampKey.isNotBlank() &&
-                w.lampKey !in listOf("ALL_STRIP", "turn_left", "turn_right") &&
+                w.lampKey != "ALL_STRIP" && w.lampKey != "turn_left" && w.lampKey != "turn_right" &&
                 !s.hasLamp(w.lampKey))
 
     fun hits(x: Float, y: Float, state: StandardVehicleState) =

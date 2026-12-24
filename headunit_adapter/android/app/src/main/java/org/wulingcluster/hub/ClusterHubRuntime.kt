@@ -15,6 +15,7 @@ import org.wulingcluster.protocol.TelemetryWsServer
 import org.wulingcluster.protocol.VehicleAdapterListener
 import org.wulingcluster.renderer.ClusterCompositorEngine
 import org.wulingcluster.renderer.ExternalVideoManager
+import org.wulingcluster.renderer.RenderStats
 import org.wulingcluster.sdk.ClusterHubConstants
 import org.wulingcluster.sdk.ClusterTopics
 import org.wulingcluster.sdk.IClusterDataCallback
@@ -41,12 +42,6 @@ data class DataSubscriberInfo(
     val maxHz: Int,
     val callback: IClusterDataCallback,
     @Volatile var lastPushMs: Long = 0L,
-)
-
-data class RenderStats(
-    val encodeMs: Float = 0f,
-    val jpegKb: Float = 0f,
-    val activeVideoLayers: Int = 0,
 )
 
 /**
@@ -98,8 +93,9 @@ object ClusterHubRuntime {
     private val _previewBitmap = MutableStateFlow<Bitmap?>(null)
     val previewBitmap: StateFlow<Bitmap?> = _previewBitmap.asStateFlow()
 
-    private val _renderStats = MutableStateFlow(RenderStats())
-    val renderStats: StateFlow<RenderStats> = _renderStats.asStateFlow()
+    // Short, in-memory history. No vehicle payloads, locations or bitmaps.
+    private val _renderStats = MutableStateFlow<List<RenderStats>>(emptyList())
+    val renderStats = _renderStats.asStateFlow()
 
     private val _videoLayers = MutableStateFlow<List<LayerSpec>>(emptyList())
     val videoLayers: StateFlow<List<LayerSpec>> = _videoLayers.asStateFlow()
@@ -146,13 +142,15 @@ object ClusterHubRuntime {
                 override fun onLinkChanged(snapshot: ClusterLinkSnapshot) {
                     val old = _link.value
                     _link.value = snapshot
-                    if (!snapshot.vehicleFresh) _previewBitmap.value = null
+                    if (!snapshot.vehicleFresh && snapshot.port10010Connected) _previewBitmap.value = null
+                    compositor.wake()
                     if (old.port10010Connected != snapshot.port10010Connected ||
                         old.vehicleFresh != snapshot.vehicleFresh || old.deviceInfo.modelId != snapshot.deviceInfo.modelId)
                         notifySubscribersConn(snapshot)
                 }
 
                 override fun onVehicleState(state: StandardVehicleState) {
+                    compositor.onVehicleSample()
                     _vehicle.value = state
                     dispatchVehicleStateToOpenBus(state)
                 }
@@ -174,8 +172,8 @@ object ClusterHubRuntime {
             onPreviewFrame = { bmp ->
                 _previewBitmap.value = if (_link.value.vehicleFresh || !_link.value.port10010Connected) bmp else null
             },
-            onStats = { encMs, kb, layers ->
-                _renderStats.value = RenderStats(encMs, kb, layers)
+            onStats = { stats ->
+                _renderStats.value = _renderStats.value.takeLast(59) + stats
                 _wsClientCount.value = telemetryWs.clientCount()
             },
         )

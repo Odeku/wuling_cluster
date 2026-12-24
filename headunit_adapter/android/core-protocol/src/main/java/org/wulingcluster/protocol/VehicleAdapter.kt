@@ -91,11 +91,16 @@ interface ClusterDriver {
 
     fun stopSession()
 
+    /** Only the compositor may renew an active session after checking its live inputs. */
+    fun keepAlive(session: Int, sample: VehicleSample): Boolean
+
+    /** Consumes the given prefix synchronously. The caller owns and may reuse the buffer. */
     fun sendVideoFrame(
         session: Int,
         sample: VehicleSample,
         jpegBytes: ByteArray,
         wantAck: Boolean = false,
+        length: Int = jpegBytes.size,
     ): Boolean
 
     fun currentLink(): ClusterLinkSnapshot

@@ -10,10 +10,11 @@ import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.math.max
 import org.wulingcluster.sdk.StandardVehicleState
 
 /**
@@ -40,6 +41,20 @@ class F510sAdapter(
     @Volatile private var sock10011: Socket? = null
     @Volatile private var out10010: BufferedOutputStream? = null
     private val writeLock10010 = Any()
+    // Socket.soTimeout only covers reads. Bound writes separately so a receiver that
+    // stops consuming JPEGs cannot prevent the telemetry watchdog or STOP from running.
+    private val writeTimer =
+        ScheduledThreadPoolExecutor(1) { task ->
+                Thread(task, "ClusterWriteTimeout").apply { isDaemon = true }
+            }
+            .apply {
+                removeOnCancelPolicy = true
+                setKeepAliveTime(5, TimeUnit.SECONDS)
+                allowCoreThreadTimeOut(true)
+            }
+    private val header = ByteBuffer.allocate(Xg10Protocol.HDR_SIZE)
+    private var firstFrame: Int? = null
+    private var firstFrameConfirmed = false
 
     // 持久化记忆策略（断连不覆盖，下次上电 anim_done=1 自动恢复）
     @Volatile private var persistGateEnabled = true
@@ -56,19 +71,21 @@ class F510sAdapter(
     private var stopRequest: Pending? = null
     private var gateRequest: Int? = null
     private var window: VideoWindow? = null
-    private var activeSession: Int? = null
+    @Volatile private var activeSession: Int? = null
 
     private val linkRef = AtomicReference(ClusterLinkSnapshot())
     private val telemetry = VehicleFreshness()
 
     // 胎温四轮轮询缓存 & 分页历史
+    private var previousPayload: ByteArray? = null
     private val tireTempCache = intArrayOf(25, 25, 25, 25)
     @Volatile private var lastKnownPage = -1
     private val pageCycle = intArrayOf(0, 1, 2, 4, 5)
 
     // 发送帧率统计
-    private var fpsWindowStart = System.currentTimeMillis()
+    private var fpsWindowStart = 0L
     private var fpsWindowFrames = 0
+    private var lastFrameKb = 0f
     @Volatile private var totalSentFrames = 0L
 
     override fun start() {
@@ -223,39 +240,48 @@ class F510sAdapter(
     }
 
     @Synchronized
+    override fun keepAlive(session: Int, sample: VehicleSample): Boolean {
+        if (
+            session != activeSession ||
+                !firstFrameConfirmed ||
+                !linkRef.get().allowDisp ||
+                !telemetry.accepts(sample, elapsedMs())
+        )
+            return false
+        return send10010(Xg10Protocol.MSG_PING)
+    }
+
     override fun sendVideoFrame(
         session: Int,
         sample: VehicleSample,
         jpegBytes: ByteArray,
         wantAck: Boolean,
+        length: Int,
     ): Boolean {
-        if (
-            session != activeSession ||
-                !telemetry.accepts(sample, elapsedMs()) ||
-                jpegBytes.size !in 16..Xg10Protocol.MAX_JPEG_BYTES
-        )
+        val seq: Int
+        val flags: Int
+        synchronized(this) {
+            if (
+                session != activeSession ||
+                    !telemetry.accepts(sample, elapsedMs()) ||
+                    length !in 16..minOf(jpegBytes.size, Xg10Protocol.MAX_JPEG_BYTES)
+            )
+                return false
+            seq = seq10010.getAndIncrement()
+            if (firstFrame == null) firstFrame = seq
+            flags = if (wantAck || !firstFrameConfirmed) Xg10Protocol.FLAG_WANT_ACK else 0
+        }
+        // Never hold the vehicle-state monitor across a potentially blocking JPEG write.
+        // The single writer rechecks the session under the wire lock before emitting bytes.
+        if (!send10010(Xg10Protocol.MSG_VIDEO_MJPEG, jpegBytes, flags, seq, length, session))
             return false
-        val flags = if (wantAck) Xg10Protocol.FLAG_WANT_ACK else 0
-        val ok = send10010(Xg10Protocol.MSG_VIDEO_MJPEG, jpegBytes, flags)
-        if (ok) {
+        synchronized(this) {
+            if (session != activeSession) return false
+            lastFrameKb = length / 1024f
             totalSentFrames++
             fpsWindowFrames++
-            val now = System.currentTimeMillis()
-            val dt = now - fpsWindowStart
-            if (dt >= 1000L) {
-                val fps = fpsWindowFrames * 1000f / max(1L, dt)
-                fpsWindowFrames = 0
-                fpsWindowStart = now
-                updateLink {
-                    it.copy(
-                        sentFrames = totalSentFrames,
-                        lastFrameKb = jpegBytes.size / 1024f,
-                        outputFps = fps,
-                    )
-                }
-            }
         }
-        return ok
+        return true
     }
 
     override fun currentLink(): ClusterLinkSnapshot = linkRef.get()
@@ -265,6 +291,21 @@ class F510sAdapter(
     @Synchronized
     private fun checkTimeouts() {
         val now = elapsedMs()
+        val dt = now - fpsWindowStart
+        if (activeSession != null && dt >= 1000L) {
+            val fps = fpsWindowFrames * 1000f / dt
+            fpsWindowFrames = 0
+            fpsWindowStart = now
+            if (fps != 0f || linkRef.get().outputFps != 0f) {
+                updateLink {
+                    it.copy(
+                        sentFrames = totalSentFrames,
+                        lastFrameKb = lastFrameKb,
+                        outputFps = fps,
+                    )
+                }
+            }
+        }
         if (linkRef.get().vehicleFresh && telemetry.current(now) == null) {
             invalidateVehicle("车况更新超时")
         }
@@ -304,17 +345,30 @@ class F510sAdapter(
         payload: ByteArray = ByteArray(0),
         flags: Int = 0,
         seq: Int = seq10010.getAndIncrement(),
+        length: Int = payload.size,
+        expectedSession: Int? = null,
     ): Boolean {
-        val pkt = Xg10Protocol.packFrame(msgType, seq, payload, flags)
         synchronized(writeLock10010) {
+            val socket = sock10010 ?: return false
             val out = out10010 ?: return false
+            if (expectedSession != null && expectedSession != activeSession) return false
+            val timeout =
+                writeTimer.schedule(
+                    { runCatching { socket.close() } },
+                    1000L,
+                    TimeUnit.MILLISECONDS,
+                )
             return try {
-                out.write(pkt)
+                Xg10Protocol.writeHeader(header, msgType, seq, length, flags)
+                out.write(header.array())
+                if (length > 0) out.write(payload, 0, length)
                 out.flush()
                 true
             } catch (e: Exception) {
-                runCatching { sock10010?.close() }
+                runCatching { socket.close() }
                 false
+            } finally {
+                timeout.cancel(false)
             }
         }
     }
@@ -354,9 +408,9 @@ class F510sAdapter(
                 sock.close()
                 return
             }
+            resetControl()
             sock10010 = sock
             out10010 = BufferedOutputStream(sock.getOutputStream(), 128 * 1024)
-            resetControl()
             gateRestoreSentThisConn = false
             seenFirstTelemThisConn = false
             // After reconnect require a new packet; never display a previous connection's state.
@@ -392,7 +446,13 @@ class F510sAdapter(
                                 ) {
                                     desiredGateOn = t.allowDisp
                                 }
-                                if (!t.allowDisp || !t.animDone) {
+                                // PING also succeeds on an idle cluster. Its HELLO is authoritative
+                                // if a watchdog or a reset removed our acknowledged session.
+                                if (
+                                    !t.allowDisp ||
+                                        !t.animDone ||
+                                        (activeSession != null && t.videoState == 0)
+                                ) {
                                     startRequest = null
                                     activeSession = null
                                     window = null
@@ -403,6 +463,7 @@ class F510sAdapter(
                                         animDone = t.animDone,
                                         allowDisp = t.allowDisp,
                                         sessionReady = activeSession != null,
+                                        outputFps = if (activeSession == null) 0f else it.outputFps,
                                         clusterDecodedFrames = t.decodedFrames,
                                         clusterErrFrames = t.errFrames,
                                         deviceInfo =
@@ -492,6 +553,10 @@ class F510sAdapter(
                 startRequest = null
                 if (ok) {
                     activeSession = seq
+                    firstFrame = null
+                    firstFrameConfirmed = false
+                    fpsWindowStart = elapsedMs()
+                    fpsWindowFrames = 0
                     if (currentSample() == null || !linkRef.get().allowDisp) stopSession()
                     else updateLink { it.copy(sessionReady = true) }
                 } else window = null
@@ -499,8 +564,9 @@ class F510sAdapter(
             Xg10Protocol.MSG_VIDEO_MJPEG -> {
                 val start = activeSession ?: return
                 if (seq - start <= 0) return
-                if (error == Xg10Protocol.ERR_NO_SESSION || error == Xg10Protocol.ERR_DISALLOWED)
-                    stopSession()
+                if (ok && seq == firstFrame) firstFrameConfirmed = true
+                // A rejected last frame must never leave an older image alive via PING.
+                if (!ok) stopSession()
             }
         }
         if (!ok) listener.onProtocolLog("warn", "指令 $request 返回 err=$error")
@@ -583,6 +649,24 @@ class F510sAdapter(
             return null
         if (!telemetry.advances(uptimeMs)) return null
 
+        // A heartbeat still renews freshness and reaches every subscriber. Reuse the
+        // decoded values only for the same live generation and identical body/page/gate.
+        val previous = previousPayload
+        val old = telemetry.current(elapsedMs())?.state
+        previousPayload = payload
+        if (
+            old != null &&
+                previous != null &&
+                old.curPage == curPage &&
+                old.allowDisp == allowDisp &&
+                old.dispMode == dispMode &&
+                (16 until payload.size).all { payload[it] == previous[it] }
+        ) {
+            val current = old.copy(uptimeMs = uptimeMs, animDone = linkRef.get().animDone)
+            telemetry.publish(current, elapsedMs())
+            return current
+        }
+
         val p10 = ByteBuffer.wrap(payload, 16, pkt10Len).slice().order(ByteOrder.LITTLE_ENDIAN)
         val p11 =
             ByteBuffer.wrap(payload, 16 + pkt10Len, pkt11Len).slice().order(ByteOrder.LITTLE_ENDIAN)
@@ -627,13 +711,20 @@ class F510sAdapter(
 
         val hour = p11.get(0x08).toInt() and 0xFF
         val minute = p11.get(0x09).toInt() and 0xFF
-        val clockText = String.format("%02d:%02d", hour.coerceIn(0, 23), minute.coerceIn(0, 59))
-        val swBytes = ByteArray(19)
-        for (i in swBytes.indices) {
-            swBytes[i] = p11.get(0x18 + i)
-        }
-        val swVersion =
-            swBytes.takeWhile { it != 0.toByte() }.toByteArray().toString(Charsets.US_ASCII)
+        val clockOffset = 16 + pkt10Len + 0x08
+        val clockText =
+            if (
+                old != null &&
+                    previous != null &&
+                    previous[clockOffset] == hour.toByte() &&
+                    previous[clockOffset + 1] == minute.toByte()
+            )
+                old.clockText
+            else String.format("%02d:%02d", hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+        val swOffset = 16 + pkt10Len + 0x18
+        var swLength = 0
+        while (swLength < 19 && payload[swOffset + swLength] != 0.toByte()) swLength++
+        val swVersion = String(payload, swOffset, swLength, Charsets.US_ASCII)
         val hevOdoKm = p11.getInt(0x2C).toLong() and 0xFFFFFFFFL
 
         // 自动机型识别（若未收到 0x03 扩展包，根据软件号特征 + 1280x480 识别 F510S）
@@ -704,7 +795,10 @@ class F510sAdapter(
                 tireAlert = tireAlert,
                 lampWord1 = word1,
                 lampWord2 = word2,
-                activeLamps = Xg10Protocol.decodeActiveLamps(word1, word2),
+                activeLamps =
+                    if (old != null && old.lampWord1 == word1 && old.lampWord2 == word2)
+                        old.activeLamps
+                    else Xg10Protocol.decodeActiveLamps(word1, word2),
                 swVersion = swVersion,
                 clockText = clockText,
             )

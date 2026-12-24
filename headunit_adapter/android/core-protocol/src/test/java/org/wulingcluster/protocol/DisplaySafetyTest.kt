@@ -6,6 +6,7 @@ import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.thread
 import org.junit.Assert.*
 import org.junit.Test
 import org.wulingcluster.sdk.StandardVehicleState
@@ -135,9 +136,22 @@ class DisplaySafetyTest {
                     video.ack(two)
                     waitFor { adapter.currentLink().sessionReady }
                     assertFalse(adapter.sendVideoFrame(one.seq, sample, ByteArray(256)))
-                    assertTrue(adapter.sendVideoFrame(two.seq, sample, ByteArray(256)))
-                    receive(Xg10Protocol.MSG_VIDEO_MJPEG)
+                    assertFalse(adapter.keepAlive(one.seq, sample))
+                    assertFalse(adapter.keepAlive(two.seq, sample))
+                    val jpeg = ByteArray(256) { it.toByte() }
+                    assertFalse(adapter.sendVideoFrame(two.seq, sample, jpeg, length = 300))
+                    assertTrue(adapter.sendVideoFrame(two.seq, sample, jpeg, length = 217))
+                    val first = receive(Xg10Protocol.MSG_VIDEO_MJPEG)
+                    assertArrayEquals(jpeg.copyOf(217), first.payload)
+                    assertEquals(Xg10Protocol.FLAG_WANT_ACK, first.flags)
+                    assertFalse(adapter.keepAlive(two.seq, sample))
+                    video.ack(first)
+                    waitFor { adapter.keepAlive(two.seq, sample) }
+                    val ping = receive(Xg10Protocol.MSG_PING)
+                    assertEquals(0, ping.payload.size)
+                    video.ack(ping)
                     time.addAndGet(1800)
+                    assertFalse(adapter.keepAlive(two.seq, sample))
                     assertFalse(adapter.sendVideoFrame(two.seq, sample, ByteArray(256)))
                     video.ack(receive(Xg10Protocol.MSG_STOP_SESSION))
                     telemetry.vehicle(100)
@@ -155,6 +169,69 @@ class DisplaySafetyTest {
                 }
                 receive(Xg10Protocol.MSG_STOP_SESSION)
                 assertNull(adapter.currentSample())
+            }
+        } finally {
+            adapter.stop()
+        }
+    }
+
+    @Test
+    fun blockedReceiverCannotHoldTelemetryMonitorOrKeepOldConnection() {
+        val ports =
+            ServerSocket(0).use { a -> ServerSocket(0).use { b -> a.localPort to b.localPort } }
+        val adapter =
+            F510sAdapter(
+                ports.first,
+                ports.second,
+                object : VehicleAdapterListener {
+                    override fun onLinkChanged(snapshot: ClusterLinkSnapshot) {}
+
+                    override fun onVehicleState(state: StandardVehicleState) {}
+
+                    override fun onPageKeyEvent(prevPage: Int, newPage: Int, direction: Int) {}
+
+                    override fun onProtocolLog(level: String, message: String) {}
+                },
+            )
+        adapter.start()
+        try {
+            connect(ports.first).use { video ->
+                video.receiveBufferSize = 4096
+                val input = DataInputStream(video.getInputStream())
+                val hello = ByteBuffer.allocate(56).order(ByteOrder.LITTLE_ENDIAN)
+                hello.putShort(0, 1280).putShort(2, 480).put(52, 1).put(53, 0x80.toByte())
+                video.write(Xg10Protocol.MSG_HELLO_TELEMETRY, 1, hello.array())
+                waitFor { adapter.currentLink().animDone }
+                connect(ports.second).use { telemetry ->
+                    telemetry.vehicle(100)
+                    waitFor { adapter.currentSample() != null }
+                    val sample = adapter.currentSample()!!
+                    adapter.prepareSession(
+                        VideoWindow(ClusterOutputMode.FULL_THEME, 0, 0, 1280, 480),
+                        sample,
+                    )
+                    val request = Xg10Protocol.readFrame(input)
+                    video.ack(request)
+                    waitFor { adapter.currentLink().sessionReady }
+                    val bytes = ByteArray(Xg10Protocol.MAX_JPEG_BYTES)
+                    val sender =
+                        thread(isDaemon = true) {
+                            while (adapter.sendVideoFrame(request.seq, sample, bytes)) {
+                                /* fill TCP buffers */
+                            }
+                        }
+                    Thread.sleep(150)
+                    telemetry.vehicle(200)
+                    waitFor { adapter.currentSample()?.state?.uptimeMs == 200L }
+                    assertTrue(
+                        "10011 must advance before a blocked 10010 writer times out",
+                        sender.isAlive,
+                    )
+                    sender.join(2200)
+                    assertFalse("write timeout must release the sender", sender.isAlive)
+                    waitFor { !adapter.currentLink().port10010Connected }
+                    assertFalse(adapter.keepAlive(request.seq, sample))
+                }
             }
         } finally {
             adapter.stop()

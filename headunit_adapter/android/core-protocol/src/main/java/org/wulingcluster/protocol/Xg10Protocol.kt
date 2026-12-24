@@ -120,18 +120,21 @@ object Xg10Protocol {
 
     fun packFrame(msgType: Int, seq: Int, payload: ByteArray = ByteArray(0), flags: Int = 0): ByteArray {
         val out = ByteArray(HDR_SIZE + payload.size)
-        val bb = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+        writeHeader(ByteBuffer.wrap(out), msgType, seq, payload.size, flags)
+        payload.copyInto(out, HDR_SIZE)
+        return out
+    }
+
+    internal fun writeHeader(bb: ByteBuffer, msgType: Int, seq: Int, length: Int, flags: Int) {
+        bb.clear()
+        bb.order(ByteOrder.LITTLE_ENDIAN)
         bb.putInt(MAGIC)
         bb.put(VERSION.toByte())
         bb.put(msgType.toByte())
         bb.putShort(flags.toShort())
         bb.putInt(seq)
-        bb.putInt(payload.size)
+        bb.putInt(length)
         bb.putInt(0)
-        if (payload.isNotEmpty()) {
-            System.arraycopy(payload, 0, out, HDR_SIZE, payload.size)
-        }
-        return out
     }
 
     fun packSetGate(enable: Boolean, playSplash: Boolean): ByteArray {

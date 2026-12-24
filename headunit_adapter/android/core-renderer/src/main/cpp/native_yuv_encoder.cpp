@@ -1,7 +1,48 @@
 #include <jni.h>
 #include <android/bitmap.h>
 #include <cstdint>
-#include <algorithm>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+
+// Exactly the scalar BT.601 arithmetic below, including rounding before chroma conversion.
+static inline uint8x8_t luma8(uint8x8_t r, uint8x8_t g, uint8x8_t b) {
+    uint16x8_t y = vmull_u8(r, vdup_n_u8(66));
+    y = vmlal_u8(y, g, vdup_n_u8(129));
+    y = vmlal_u8(y, b, vdup_n_u8(25));
+    return vadd_u8(vrshrn_n_u16(y, 8), vdup_n_u8(16));
+}
+
+static inline uint8x16_t luma16(const uint8x16x4_t& src) {
+    return vcombine_u8(
+        luma8(vget_low_u8(src.val[0]), vget_low_u8(src.val[1]), vget_low_u8(src.val[2])),
+        luma8(vget_high_u8(src.val[0]), vget_high_u8(src.val[1]), vget_high_u8(src.val[2])));
+}
+
+static inline uint8x8_t average2x2(uint8x16_t a, uint8x16_t b) {
+    return vrshrn_n_u16(vpadalq_u8(vpaddlq_u8(a), b), 2);
+}
+
+static inline void convert16(const uint8_t* top, const uint8_t* bottom,
+                             uint8_t* y0, uint8_t* y1, uint8_t* vu) {
+    const uint8x16x4_t a = vld4q_u8(top);
+    const uint8x16x4_t b = vld4q_u8(bottom);
+    vst1q_u8(y0, luma16(a));
+    vst1q_u8(y1, luma16(b));
+    const uint8x8_t red = average2x2(a.val[0], b.val[0]);
+    const uint8x8_t green = average2x2(a.val[1], b.val[1]);
+    const uint8x8_t blue = average2x2(a.val[2], b.val[2]);
+    // Add 128 before shifting so all intermediate values fit unsigned 16 bits.
+    const uint16x8_t bias = vdupq_n_u16(128u << 8);
+    uint16x8_t v = vmlal_u8(bias, red, vdup_n_u8(112));
+    v = vmlsl_u8(v, green, vdup_n_u8(94));
+    v = vmlsl_u8(v, blue, vdup_n_u8(18));
+    uint16x8_t u = vmlal_u8(bias, blue, vdup_n_u8(112));
+    u = vmlsl_u8(u, green, vdup_n_u8(74));
+    u = vmlsl_u8(u, red, vdup_n_u8(38));
+    const uint8x8x2_t chroma = {{vrshrn_n_u16(v, 8), vrshrn_n_u16(u, 8)}};
+    vst2_u8(vu, chroma);
+}
+#endif
 
 static inline uint8_t clamp_u8(int v) {
     return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
@@ -66,7 +107,13 @@ Java_org_wulingcluster_renderer_NativeYuvConverter_bitmapRgbaToNv21(
         uint8_t* yOut1 = yOut0 + cropW;
         uint8_t* vuOut = vuPlane + static_cast<size_t>(j >> 1) * cropW;
 
-        for (int i = 0; i < cropW; i += 2) {
+        int i = 0;
+#if defined(__aarch64__)
+        for (; i + 16 <= cropW; i += 16) {
+            convert16(row0 + i * 4, row1 + i * 4, yOut0 + i, yOut1 + i, vuOut + i);
+        }
+#endif
+        for (; i < cropW; i += 2) {
             const uint8_t* p00 = row0 + i * 4;
             const uint8_t* p01 = p00 + 4;
             const uint8_t* p10 = row1 + i * 4;

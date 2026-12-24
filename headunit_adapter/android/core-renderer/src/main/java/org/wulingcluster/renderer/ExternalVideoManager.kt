@@ -14,6 +14,7 @@ import android.os.IBinder
 import android.os.SystemClock
 import android.view.Surface
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
 import org.wulingcluster.protocol.ClusterOutputMode
 import org.wulingcluster.protocol.VideoWindow
@@ -32,6 +33,15 @@ class ExternalVideoManager(
     private val onLayersChanged: (List<LayerSpec>) -> Unit,
     private val onLog: (String, String) -> Unit,
 ) {
+    @Volatile internal var onFrameAvailable: () -> Unit = {}
+    private val version = AtomicLong()
+    internal val revision: Long get() = version.get()
+
+    private fun frameAvailable() {
+        version.incrementAndGet()
+        onFrameAvailable()
+    }
+
     private val readerThread = HandlerThread("ClusterVideoIngress").apply { start() }
     private val readerHandler = Handler(readerThread.looper)
 
@@ -99,6 +109,7 @@ class ExternalVideoManager(
                         layer.frameCount++
                         layer.lastFrameMs = SystemClock.elapsedRealtime()
                     }
+                    frameAvailable()
                 } catch (_: Exception) {} finally {
                     img.close()
                 }
@@ -174,15 +185,18 @@ class ExternalVideoManager(
                 existing.frameCount++
                 existing.lastFrameMs = SystemClock.elapsedRealtime()
             }
-            if (changed) notifyChanged()
+            if (changed) notifyChanged() else frameAvailable()
         }
     }
 
-    fun expireStalledLayers() {
-        val now = SystemClock.elapsedRealtime()
+    /** Return an absolute wake-up time even when preview and projection are both idle. */
+    fun expireStalledLayers(now: Long): Long {
+        var next = Long.MAX_VALUE
         for (layer in layers.values) {
-            if (now - layer.lastFrameMs > 3000L) removeIfCurrent(layer)
+            val expiresAt = layer.lastFrameMs + 3000L
+            if (now >= expiresAt) removeIfCurrent(layer) else next = minOf(next, expiresAt)
         }
+        return next
     }
 
     fun closeLayer(layerId: String) {
@@ -317,6 +331,7 @@ class ExternalVideoManager(
     }
 
     private fun notifyChanged() {
+        frameAvailable()
         onLayersChanged(listSpecs())
     }
 }

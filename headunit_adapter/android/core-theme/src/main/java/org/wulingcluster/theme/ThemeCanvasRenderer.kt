@@ -28,6 +28,10 @@ class ThemeCanvasRenderer {
     private val bitmapCache = ConcurrentHashMap<String, Bitmap>()
     private val fontCache = ConcurrentHashMap<String, Typeface>()
 
+    private var live: LiveScene? = null
+    private var backdrop: Bitmap? = null
+    private var livePaths: Map<String, File> = emptyMap()
+
     private var smoothSpeed = 0f
     private var smoothPower = 0f
 
@@ -63,6 +67,44 @@ class ThemeCanvasRenderer {
     fun clearCache() {
         bitmapCache.clear()
         fontCache.clear()
+        livePaths = emptyMap()
+        live = null
+        backdrop = null
+    }
+
+    /** Called only by the compositor. A published theme is immutable until replaced. */
+    fun renderLive(canvas: Canvas, frame: LiveScene, state: StandardVehicleState, safety: Boolean) {
+        val theme = frame.theme
+        if (live !== frame) {
+            clearCache()
+            live = frame
+            if (theme.rootDirPath.isNotBlank()) {
+                val root = File(theme.rootDirPath)
+                // Resolve paths with the same containment check as the archive loader.
+                // Decode only the assets actually used on this page and in this day/night mode.
+                livePaths = theme.assets().associateWith { root.child(it) }
+            }
+            frame.baseDirty = true
+        }
+        smoothSpeed = frame.speed
+        smoothPower = frame.power
+        if (!safety) {
+            if (frame.base.isEmpty()) {
+                canvas.drawColor(Color.BLACK)
+            } else {
+                val cached = backdrop ?: Bitmap.createBitmap(
+                    canvas.width, canvas.height, Bitmap.Config.ARGB_8888
+                ).also { backdrop = it }
+                if (frame.baseDirty) {
+                    val base = Canvas(cached)
+                    base.drawColor(Color.BLACK)
+                    for (w in frame.base) drawItem(base, theme, w, state, false)
+                    frame.baseDirty = false
+                }
+                canvas.drawBitmap(cached, 0f, 0f, null)
+            }
+        }
+        for (w in if (safety) frame.safety else frame.normal) drawItem(canvas, theme, w, state, false)
     }
 
     /**
@@ -247,7 +289,7 @@ class ThemeCanvasRenderer {
                     return
                 }
                 val active = state.hasLamp(w.lampKey)
-                val blinkOn = if (w.blinkMs > 0) ((System.currentTimeMillis() / w.blinkMs) % 2L == 0L) else true
+                val blinkOn = if (w.blinkMs > 0) (((live?.frameTime ?: System.currentTimeMillis()) / w.blinkMs) % 2L == 0L) else true
                 if (!active || !blinkOn) {
                     // 转向灯熄灭态留淡色轮廓
                     if (w.lampKey == "turn_left" || w.lampKey == "turn_right") {
@@ -511,9 +553,9 @@ class ThemeCanvasRenderer {
 
     private fun loadThemeBitmap(theme: ThemePackage, relPath: String): Bitmap? {
         if (relPath.isBlank() || theme.rootDirPath.isBlank()) return null
-        val full = File(theme.rootDirPath).child(relPath)
-        if (!full.isFile) return null
-        val key = "${full.absolutePath}@${full.lastModified()}"
+        val indexed = livePaths[relPath]
+        val full = indexed ?: File(theme.rootDirPath).child(relPath)
+        val key = if (indexed != null) relPath else "${full.absolutePath}@${full.lastModified()}"
         return bitmapCache.computeIfAbsent(key) {
             BitmapFactory.decodeFile(full.absolutePath)
         }
@@ -521,8 +563,9 @@ class ThemeCanvasRenderer {
 
     private fun resolveTypeface(theme: ThemePackage, fontPath: String, bold: Boolean): Typeface {
         if (fontPath.isNotBlank() && theme.rootDirPath.isNotBlank()) {
-            val full = File(theme.rootDirPath).child(fontPath)
-            if (full.isFile) {
+            val indexed = livePaths[fontPath]
+            val full = indexed ?: File(theme.rootDirPath).child(fontPath)
+            if (indexed != null || full.isFile) {
                 return fontCache.computeIfAbsent(full.absolutePath + ":" + bold) {
                     val face = runCatching { Typeface.createFromFile(full) }.getOrDefault(Typeface.DEFAULT)
                     if (bold && !face.isBold && face.weight < 600) Typeface.create(face, Typeface.BOLD) else face

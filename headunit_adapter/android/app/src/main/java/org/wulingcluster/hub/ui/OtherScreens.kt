@@ -253,6 +253,8 @@ fun SettingsScreen() {
 
         BizCard(modifier = Modifier.weight(1f).fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp).fillMaxSize()) {
+                RenderDiagnostics()
+                Spacer(Modifier.height(12.dp))
                 Text("协议与基座运行日志", color = BizColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(8.dp))
                 LazyColumn(
@@ -281,4 +283,25 @@ fun SettingsScreen() {
             }
         }
     }
+}
+
+@Composable
+private fun RenderDiagnostics() {
+    val history by ClusterHubRuntime.renderStats.collectAsState()
+    val stats = history.lastOrNull() ?: return
+    fun Float.oneDecimal() = "%.1f".format(java.util.Locale.ROOT, this)
+    val peak = history.maxOf { it.cpuPercent }
+    val maxWrite = history.maxOf { it.longestWriteMs }
+    Text(
+        "进程 CPU ${stats.cpuPercent.oneDecimal()}%（单核计，近 60 秒峰值 ${peak.oneDecimal()}%）    " +
+            "车况 ${stats.vehicleHz.oneDecimal()} Hz    绘制 ${stats.drawFps.oneDecimal()} fps    " +
+            "发送 ${stats.sendFps.oneDecimal()} fps    预览 ${stats.previewFps.oneDecimal()} fps    " +
+            "保活 ${stats.pingCount} 次    GC ${stats.gcCount} 次",
+        color = BizColors.TextPrimary, fontSize = 15.sp,
+    )
+    Text(
+        "帧均耗时（ms）    绘制 ${stats.drawMs.oneDecimal()}    转换 ${stats.convertMs.oneDecimal()}    " +
+            "编码 ${stats.encodeMs.oneDecimal()}    发送 ${stats.writeMs.oneDecimal()}（近 60 秒最长 ${maxWrite.oneDecimal()}）",
+        color = BizColors.TextSecondary, fontSize = 14.sp,
+    )
 }

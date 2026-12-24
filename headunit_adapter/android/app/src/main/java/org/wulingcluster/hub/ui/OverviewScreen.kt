@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
+import androidx.compose.foundation.Canvas as PreviewCanvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -20,8 +21,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
@@ -211,7 +218,18 @@ private fun OverviewScreen(
     val link by Hub.link.collectAsState()
     val mode by Hub.outputMode.collectAsState()
     val layers by Hub.videoLayers.collectAsState()
-    val preview by Hub.previewBitmap.collectAsState()
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        val observer = LifecycleEventObserver { source, _ ->
+            Hub.compositor.setPreviewVisible(source.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            Hub.compositor.setPreviewVisible(false)
+        }
+    }
+    val preview = Hub.previewBitmap.collectAsState()
     val scope = rememberCoroutineScope()
     val notice = rememberNotice()
     val profile = Hub.platform.profile
@@ -260,16 +278,21 @@ private fun OverviewScreen(
                         layers.none { it.visible && it.alpha > 0 }
                 )
                     Title("等待外部视频，收到新画面后自动恢复")
-                else
-                    preview?.let {
-                        Image(
-                            it.asImageBitmap(),
-                            "车机合成预览",
-                            Modifier.aspectRatio(profile.width.toFloat() / profile.height)
-                                .clip(RoundedCornerShape(18.dp)),
-                            contentScale = ContentScale.Fit,
-                        )
+                else {
+                    // Read the frame in the draw phase. New pixels need not recompose the home UI.
+                    PreviewCanvas(
+                        Modifier.aspectRatio(profile.width.toFloat() / profile.height)
+                            .clip(RoundedCornerShape(18.dp))
+                            .semantics { contentDescription = "车机合成预览" }
+                    ) {
+                        preview.value?.let {
+                            drawImage(
+                                it.asImageBitmap(),
+                                dstSize = IntSize(size.width.toInt(), size.height.toInt()),
+                            )
+                        }
                     }
+                }
             }
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
