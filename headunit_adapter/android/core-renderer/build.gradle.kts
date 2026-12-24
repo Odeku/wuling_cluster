@@ -3,7 +3,17 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val jpegMode = providers.gradleProperty("clusterJpeg").orElse("android").get()
+require(jpegMode in listOf("android", "yuv", "rgba"))
+val jpegRoot = providers.gradleProperty("clusterTurboDir").orNull
+if (jpegMode != "android") {
+    require(jpegRoot != null && file("$jpegRoot/notices/README.ijg").isFile()) {
+        "Run tools/prepare-jpeg.sh and set -PclusterTurboDir to its output directory"
+    }
+}
+
 android {
+    if (jpegMode != "android") sourceSets["main"].assets.srcDir("$jpegRoot/notices")
     namespace = "org.wulingcluster.renderer"
     compileSdk = 34
     ndkVersion = "26.1.10909125"
@@ -15,6 +25,8 @@ android {
         }
         externalNativeBuild {
             cmake {
+                arguments += "-DCLUSTER_JPEG=$jpegMode"
+                if (jpegMode != "android") arguments += "-DCLUSTER_TURBO_DIR=$jpegRoot"
                 cppFlags += listOf("-O3", "-std=c++17")
             }
         }

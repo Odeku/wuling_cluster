@@ -2,9 +2,11 @@ package org.wulingcluster.hub.ui
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.SurfaceTexture
+import android.view.Surface as OutputSurface
+import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
-import androidx.compose.foundation.Canvas as PreviewCanvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -19,18 +21,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.*
 import org.wulingcluster.hub.ClusterHubRuntime as Hub
 import org.wulingcluster.protocol.ClusterOutputMode
@@ -221,7 +222,9 @@ private fun OverviewScreen(
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
         val observer = LifecycleEventObserver { source, _ ->
-            Hub.compositor.setPreviewVisible(source.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+            Hub.compositor.setPreviewVisible(
+                source.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            )
         }
         owner.lifecycle.addObserver(observer)
         onDispose {
@@ -229,7 +232,6 @@ private fun OverviewScreen(
             Hub.compositor.setPreviewVisible(false)
         }
     }
-    val preview = Hub.previewBitmap.collectAsState()
     val scope = rememberCoroutineScope()
     val notice = rememberNotice()
     val profile = Hub.platform.profile
@@ -279,19 +281,7 @@ private fun OverviewScreen(
                 )
                     Title("等待外部视频，收到新画面后自动恢复")
                 else {
-                    // Read the frame in the draw phase. New pixels need not recompose the home UI.
-                    PreviewCanvas(
-                        Modifier.aspectRatio(profile.width.toFloat() / profile.height)
-                            .clip(RoundedCornerShape(18.dp))
-                            .semantics { contentDescription = "车机合成预览" }
-                    ) {
-                        preview.value?.let {
-                            drawImage(
-                                it.asImageBitmap(),
-                                dstSize = IntSize(size.width.toInt(), size.height.toInt()),
-                            )
-                        }
-                    }
+                    LivePreview(profile.width, profile.height)
                 }
             }
             Row(
@@ -322,6 +312,52 @@ private fun OverviewScreen(
             }
         }
     }
+}
+
+@Composable
+private fun LivePreview(width: Int, height: Int) {
+    val bufferWidth = width / 2
+    val bufferHeight = height / 2
+    AndroidView(
+        modifier =
+            Modifier.aspectRatio(width.toFloat() / height)
+                .clip(RoundedCornerShape(18.dp))
+                .semantics { contentDescription = "车机合成预览" },
+        factory = { context ->
+            TextureView(context).apply {
+                surfaceTextureListener =
+                    object : TextureView.SurfaceTextureListener {
+                        private var output: OutputSurface? = null
+
+                        override fun onSurfaceTextureAvailable(
+                            texture: SurfaceTexture,
+                            w: Int,
+                            h: Int,
+                        ) {
+                            texture.setDefaultBufferSize(bufferWidth, bufferHeight)
+                            output =
+                                OutputSurface(texture).also { Hub.compositor.attachPreview(it) }
+                        }
+
+                        override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+                            output?.let { Hub.compositor.detachPreview(it) }
+                            output = null
+                            return true
+                        }
+
+                        override fun onSurfaceTextureSizeChanged(
+                            texture: SurfaceTexture,
+                            w: Int,
+                            h: Int,
+                        ) {
+                            texture.setDefaultBufferSize(bufferWidth, bufferHeight)
+                        }
+
+                        override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
+                    }
+            }
+        },
+    )
 }
 
 @Composable

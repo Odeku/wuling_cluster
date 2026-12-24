@@ -3,11 +3,9 @@ package org.wulingcluster.renderer
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.ImageFormat
 import android.graphics.Rect
-import android.graphics.YuvImage
 import android.os.SystemClock
-import java.io.ByteArrayOutputStream
+import android.view.Surface
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.LockSupport
 import org.wulingcluster.protocol.ClusterOutputMode
@@ -15,6 +13,7 @@ import org.wulingcluster.protocol.VehicleAdapter
 import org.wulingcluster.protocol.VehicleSample
 import org.wulingcluster.protocol.VideoWindow
 import org.wulingcluster.sdk.StandardVehicleState
+import org.wulingcluster.theme.DirtyRects
 import org.wulingcluster.theme.LiveScene
 import org.wulingcluster.theme.ThemeCanvasRenderer
 import org.wulingcluster.theme.ThemePackage
@@ -25,13 +24,29 @@ class ClusterCompositorEngine(
     private val height: Int,
     private val adapter: VehicleAdapter,
     private val videoManager: ExternalVideoManager,
-    private val onPreviewFrame: (Bitmap) -> Unit,
     private val onStats: (RenderStats) -> Unit,
 ) {
     @Volatile private var theme: ThemePackage? = null
     @Volatile private var mode = ClusterOutputMode.FULL_THEME
     @Volatile private var worker: Thread? = null
     @Volatile private var previewVisible = false
+    @Volatile private var previewSurface: Surface? = null
+    private val previewLock = Any()
+
+    // Android's BufferQueue owns the preview buffers. Never mutate a Bitmap in a display list.
+    fun attachPreview(surface: Surface) {
+        synchronized(previewLock) { previewSurface = surface }
+        wake()
+    }
+
+    fun detachPreview(surface: Surface) {
+        synchronized(previewLock) {
+            if (previewSurface === surface) previewSurface = null
+            surface.release()
+        }
+        wake()
+    }
+
     private val inputs = AtomicInteger()
 
     @Volatile
@@ -106,20 +121,14 @@ class ClusterCompositorEngine(
         LockSupport.unpark(thread)
     }
 
-    private class JpegBuffer : ByteArrayOutputStream(96 * 1024) {
-        val bytes
-            get() = buf
-    }
-
     private inner class Worker {
         private val thread = Thread.currentThread()
         private val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         private val canvas = Canvas(bitmap)
-        private val preview = Bitmap.createBitmap(width / 2, height / 2, Bitmap.Config.ARGB_8888)
-        private val previewCanvas = Canvas(preview)
-        private val previewDst = Rect(0, 0, width / 2, height / 2)
-        private val nv21 = ByteArray(width * height * 3 / 2)
-        private val jpeg = JpegBuffer()
+        private var previousSurface: Surface? = null
+        private val previewDst = Rect()
+        private val damage = DirtyRects(width, height)
+        private val encoder = FrameEncoder(bitmap)
         private val renderer = ThemeCanvasRenderer()
         private val stats = Performance(inputs, SystemClock.elapsedRealtime())
         private val delivery = FrameSchedule()
@@ -135,6 +144,8 @@ class ClusterCompositorEngine(
         private var pendingPreview = false
         private var previewing = false
         private var sentFrames = 0L
+        private var directSession: Int? = null
+        private var directOwner: Any? = null
 
         fun run() {
             try {
@@ -149,13 +160,17 @@ class ClusterCompositorEngine(
             } finally {
                 renderer.clearCache()
                 bitmap.recycle()
-                preview.recycle()
             }
         }
 
         private fun tick(now: Long): Long {
             val sample = adapter.currentSample()
             val link = adapter.currentLink()
+            if (directSession != null && directSession == link.rejectedSession) {
+                directOwner?.let(videoManager::disableDirect)
+                directSession = null
+                directOwner = null
+            }
             val sending =
                 sample != null &&
                     link.vehicleFresh &&
@@ -164,12 +179,15 @@ class ClusterCompositorEngine(
                     link.allowDisp &&
                     link.deviceInfo.screenWidth == width &&
                     link.deviceInfo.screenHeight == height
-            val previewWanted = previewVisible && (!link.port10010Connected || sample != null)
+            val surface = previewSurface
+            val previewWanted =
+                previewVisible && surface != null && (!link.port10010Connected || sample != null)
             if (!sending) {
                 delivery.invalidate()
                 if (link.sessionReady) adapter.stopSession()
             }
-            if (previewWanted != previewing) {
+            if (previewWanted != previewing || previousSurface !== surface) {
+                previousSurface = surface
                 previewing = previewWanted
                 pendingPreview = previewWanted
                 nextPreview = 0L
@@ -198,13 +216,31 @@ class ClusterCompositorEngine(
             val interval = if (sending) 1000L / targetFps else 100L
             if (changed || reset || lastSafety != safety || videoRevision != revision) {
                 val begin = System.nanoTime()
-                if (scene != null) {
-                    renderer.renderLive(canvas, scene, state, safety = false)
-                    if (!safety) renderer.renderLive(canvas, scene, state, safety = true)
-                } else canvas.drawColor(Color.BLACK)
-                drawn = videoManager.compositeOnto(canvas)
-                if (scene != null && safety)
-                    renderer.renderLive(canvas, scene, state, safety = true)
+                val forceFull =
+                    reset ||
+                        lastSafety != safety ||
+                        videoRevision != revision ||
+                        drawn.count != 0 ||
+                        videoManager.hasLayers()
+                if (scene != null) renderer.prepareLive(scene, state, damage, forceFull)
+                else damage.reset(true)
+                encoder.invalidate(damage)
+                val direct =
+                    if (currentMode == ClusterOutputMode.OEM_PIP) videoManager.directLayer()
+                    else null
+                if (direct != null) {
+                    drawn = direct
+                } else if (scene != null && !damage.full) {
+                    renderer.repaint(canvas, scene, state, damage)
+                } else {
+                    if (scene != null) {
+                        renderer.renderLive(canvas, scene, state, safety = false)
+                        if (!safety) renderer.renderLive(canvas, scene, state, safety = true)
+                    } else canvas.drawColor(Color.BLACK)
+                    drawn = videoManager.compositeOnto(canvas)
+                    if (scene != null && safety)
+                        renderer.renderLive(canvas, scene, state, safety = true)
+                }
                 stats.draw(System.nanoTime() - begin)
                 videoRevision = revision
                 lastMode = currentMode
@@ -236,16 +272,41 @@ class ClusterCompositorEngine(
                 }
             }
 
-            if (pendingPreview && previewVisible && worker === thread) {
+            if (pendingPreview && previewVisible && worker === thread && surface != null) {
                 if (now >= nextPreview) {
-                    previewCanvas.drawBitmap(bitmap, null, previewDst, null)
-                    onPreviewFrame(preview.copy(Bitmap.Config.ARGB_8888, false))
-                    stats.previews++
-                    pendingPreview = false
+                    pendingPreview = !postPreview(surface)
                     nextPreview = now + 100L
-                } else next = minOf(next, nextPreview)
+                }
+                if (pendingPreview) next = minOf(next, nextPreview)
             }
             return next
+        }
+
+        private fun postPreview(surface: Surface): Boolean {
+            val direct = drawn.jpeg != null
+            if (direct) {
+                canvas.drawColor(Color.BLACK)
+                if (!videoManager.drawDirectPreview(canvas, drawn)) return false
+            }
+            synchronized(previewLock) {
+                if (previewSurface !== surface || !surface.isValid) return false
+                try {
+                    val target = surface.lockCanvas(null)
+                    try {
+                        previewDst.set(0, 0, target.width, target.height)
+                        target.drawBitmap(bitmap, null, previewDst, null)
+                    } finally {
+                        surface.unlockCanvasAndPost(target)
+                    }
+                } catch (_: Surface.OutOfResourcesException) {
+                    return false
+                } catch (_: RuntimeException) {
+                    // A detached preview must not terminate cluster delivery.
+                    return false
+                }
+            }
+            stats.previews++
+            return true
         }
 
         private fun sourceValid(window: VideoWindow, active: ThemePackage?) =
@@ -291,32 +352,24 @@ class ClusterCompositorEngine(
             quality: Int,
         ): Boolean {
             val start = System.nanoTime()
-            if (
-                !NativeYuvConverter.bitmapRgbaToNv21(
-                    bitmap,
-                    window.x,
-                    window.y,
-                    window.width,
-                    window.height,
-                    nv21,
-                )
-            )
-                return false
-            val converted = System.nanoTime()
-            jpeg.reset()
-            val image = YuvImage(nv21, ImageFormat.NV21, window.width, window.height, null)
-            if (!image.compressToJpeg(Rect(0, 0, window.width, window.height), quality, jpeg))
-                return false
+            drawn.jpeg?.let { packet ->
+                if (!sourceValid(window, active)) return false
+                directSession = session
+                directOwner = drawn.token
+                val ok = adapter.sendVideoFrame(session, sample, packet, wantAck = true)
+                if (ok) stats.sent(System.nanoTime() - start)
+                return ok
+            }
+            if (!encoder.encode(window, quality, damage, stats)) return false
             val encoded = System.nanoTime()
-            stats.encode(converted - start, encoded - converted)
             if (!sourceValid(window, active)) return false
             val ok =
                 adapter.sendVideoFrame(
                     session,
                     sample,
-                    jpeg.bytes,
+                    encoder.bytes,
                     wantAck = sentFrames++ % 90L == 0L,
-                    length = jpeg.size(),
+                    length = encoder.length,
                 )
             if (ok) stats.sent(System.nanoTime() - encoded)
             return ok

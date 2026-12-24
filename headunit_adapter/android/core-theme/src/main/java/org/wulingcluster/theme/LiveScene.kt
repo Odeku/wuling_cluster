@@ -1,5 +1,6 @@
 package org.wulingcluster.theme
 
+import java.util.BitSet
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.pow
@@ -12,6 +13,12 @@ import org.wulingcluster.sdk.StandardVehicleState
  */
 class LiveScene(val theme: ThemePackage) {
     private val nodes = theme.scene.ordered
+    private val index = SignalIndex(theme.scene)
+    private val candidates = BitSet()
+    internal val dirty = BitSet()
+    internal var repaintAll = true
+        private set
+
     private val visible = BooleanArray(nodes.size)
     internal val base = ArrayList<ThemeWidget>()
     internal val normal = ArrayList<ThemeWidget>()
@@ -25,7 +32,7 @@ class LiveScene(val theme: ThemePackage) {
     private var powerVisible = false
     private var speedContinuous = false
     private var powerContinuous = false
-    private val blinking = ArrayList<ThemeWidget>()
+    private val blinking = ArrayList<Int>()
     var moving = false
         private set
 
@@ -53,7 +60,7 @@ class LiveScene(val theme: ThemePackage) {
                         (w.type == WidgetType.TEXT && w.binding.isEmpty())) -> base.add(w)
                 else -> normal.add(w)
             }
-            if (w.type == WidgetType.LAMP && w.blinkMs > 0 && s.hasLamp(w.lampKey)) blinking.add(w)
+            if (w.type == WidgetType.LAMP && w.blinkMs > 0 && s.hasLamp(w.lampKey)) blinking.add(i)
             if (w.binding == "speed_kmh") {
                 speedVisible = true
                 speedContinuous = speedContinuous || w.type != WidgetType.TEXT || w.precision > 0
@@ -72,19 +79,27 @@ class LiveScene(val theme: ThemePackage) {
         val old = last
         var changed =
             reset || old == null || s.themeDark != old.themeDark || s.curPage != old.curPage
+        repaintAll = changed
+        dirty.clear()
         if (old !== s || reset) {
             var rebuild = changed
             var prefixChanged = changed
-            for ((i, w) in nodes.withIndex()) {
-                if (w.type == WidgetType.GROUP || w.type == WidgetType.VIDEO_SLOT) continue
+            index.select(candidates, old, s, changed)
+            var cursor = candidates.nextSetBit(0)
+            while (cursor >= 0) {
+                val i = cursor
+                cursor = candidates.nextSetBit(i + 1)
+                val w = nodes[i]
                 val shown = theme.scene.shown(w, s)
                 if (visible[i] != shown) {
                     visible[i] = shown
+                    repaintAll = true
                     changed = true
                     rebuild = true
                     if (!w.topSafety) prefixChanged = true
                 }
                 if (shown && old != null && contentChanged(w, old, s)) {
+                    dirty.set(i)
                     if (w.type == WidgetType.IMAGE && !w.topSafety) prefixChanged = true
                     changed = true
                     if (w.type == WidgetType.LAMP && w.blinkMs > 0) rebuild = true
@@ -103,18 +118,27 @@ class LiveScene(val theme: ThemePackage) {
         speed = approach(speed, s.speedKmh.toFloat(), if (speedVisible) factor else 1f)
         power = approach(power, s.powerPct.toFloat(), if (powerVisible) factor else 1f)
         moving = speed != s.speedKmh.toFloat() || power != s.powerPct.toFloat()
-        if (speedVisible && differs(beforeSpeed, speed, speedContinuous)) changed = true
-        if (powerVisible && differs(beforePower, power, powerContinuous)) changed = true
+        if (speedVisible && differs(beforeSpeed, speed, speedContinuous)) dirty.or(index.speed)
+        if (powerVisible && differs(beforePower, power, powerContinuous)) dirty.or(index.power)
 
         nextBlink = Long.MAX_VALUE
-        for (w in blinking) {
+        for (i in blinking) {
+            val w = nodes[i]
             val phase = now / w.blinkMs
-            if ((phase xor (frameTime / w.blinkMs)) and 1L != 0L) changed = true
+            if ((phase xor (frameTime / w.blinkMs)) and 1L != 0L) dirty.set(i)
             nextBlink = min(nextBlink, (phase + 1) * w.blinkMs)
         }
         frameTime = now
         last = s
-        return changed
+        return changed || !dirty.isEmpty
+    }
+
+    internal fun dirtyWidgets(visit: (ThemeWidget) -> Unit) {
+        var i = dirty.nextSetBit(0)
+        while (i >= 0) {
+            if (visible[i]) visit(nodes[i])
+            i = dirty.nextSetBit(i + 1)
+        }
     }
 
     private fun differs(a: Float, b: Float, continuous: Boolean) =

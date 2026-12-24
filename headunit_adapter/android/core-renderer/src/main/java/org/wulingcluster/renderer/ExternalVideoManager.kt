@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
+import android.media.Image
 import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
@@ -35,7 +36,8 @@ class ExternalVideoManager(
 ) {
     @Volatile internal var onFrameAvailable: () -> Unit = {}
     private val version = AtomicLong()
-    internal val revision: Long get() = version.get()
+    internal val revision: Long
+        get() = version.get()
 
     private fun frameAvailable() {
         version.incrementAndGet()
@@ -47,7 +49,8 @@ class ExternalVideoManager(
 
     private class ManagedLayer(
         @Volatile var spec: LayerSpec,
-        val sourceType: String, // "AIDL_SURFACE" | "TCP_WCV1"
+        val sourceType: String,
+        val source: Any? = null, // "AIDL_SURFACE" | "TCP_WCV1"
         var imageReader: ImageReader? = null,
         @Volatile var latestBitmap: Bitmap? = null,
         @Volatile var frameCount: Long = 0L,
@@ -56,10 +59,18 @@ class ExternalVideoManager(
         val token: Any = Any(),
     ) {
         val lock = Any()
+        // Each TCP packet owns its byte array. Overwrite pending input, never queue bitmaps.
+        var pendingImage: Image? = null
+        var forceDecode = false
+        var packet: ByteArray? = null
+        var decoded: ByteArray? = null
+        var direct = false
+        val decodeOptions = BitmapFactory.Options().apply { inMutable = true }
         var death: IBinder.DeathRecipient? = null
     }
 
     private val layers = ConcurrentHashMap<String, ManagedLayer>()
+    @Volatile private var ordered = emptyList<ManagedLayer>()
     private val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val clipPath = Path()
 
@@ -90,29 +101,18 @@ class ExternalVideoManager(
                     } catch (_: IllegalStateException) {
                         null
                     } ?: return@setOnImageAvailableListener
-                try {
-                    val plane = img.planes[0]
-                    val rowStride = plane.rowStride
-                    val pixelStride = plane.pixelStride
-                    val rowPadding = rowStride - pixelStride * img.width
-                    val bufW = img.width + rowPadding / pixelStride
-                    synchronized(layer.lock) {
-                        if (layers[spec.layerId] !== layer) return@synchronized
-                        var bmp = layer.latestBitmap
-                        if (bmp == null || bmp.width != bufW || bmp.height != img.height) {
-                            bmp?.recycle()
-                            bmp = Bitmap.createBitmap(bufW, img.height, Bitmap.Config.ARGB_8888)
-                            layer.latestBitmap = bmp
-                        }
-                        plane.buffer.rewind()
-                        bmp.copyPixelsFromBuffer(plane.buffer)
-                        layer.frameCount++
-                        layer.lastFrameMs = SystemClock.elapsedRealtime()
+                synchronized(layer.lock) {
+                    if (layers[spec.layerId] !== layer) {
+                        img.close()
+                        return@setOnImageAvailableListener
                     }
-                    frameAvailable()
-                } catch (_: Exception) {} finally {
-                    img.close()
+                    // maxImages=3 leaves room for acquireLatestImage while one frame is pending.
+                    layer.pendingImage?.close()
+                    layer.pendingImage = img
+                    layer.frameCount++
+                    layer.lastFrameMs = SystemClock.elapsedRealtime()
                 }
+                if (layer.spec.visible && layer.spec.alpha > 0f) frameAvailable()
             },
             readerHandler,
         )
@@ -140,52 +140,149 @@ class ExternalVideoManager(
     fun updateLayer(rawSpec: LayerSpec, activeTheme: ThemePackage?): Boolean {
         val layer = layers[rawSpec.layerId] ?: return false
         val resolved = resolveSlotSpec(rawSpec, activeTheme)
-        layer.spec =
-            resolved.copy(
-                x = resolved.x.coerceIn(0, screenWidth - 32),
-                y = resolved.y.coerceIn(0, screenHeight - 32),
-                width = resolved.width.coerceIn(32, screenWidth),
-                height = resolved.height.coerceIn(32, screenHeight),
-                alpha = resolved.alpha.coerceIn(0f, 1f),
-            )
+        synchronized(layer.lock) {
+            layer.direct = false
+            layer.spec =
+                resolved.copy(
+                    x = resolved.x.coerceIn(0, screenWidth - 32),
+                    y = resolved.y.coerceIn(0, screenHeight - 32),
+                    width = resolved.width.coerceIn(32, screenWidth),
+                    height = resolved.height.coerceIn(32, screenHeight),
+                    alpha = resolved.alpha.coerceIn(0f, 1f),
+                )
+        }
         notifyChanged()
         return true
     }
 
-    fun ingestTcpJpegFrame(rawSpec: LayerSpec, jpegBytes: ByteArray, activeTheme: ThemePackage?) {
-        val bmp = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size) ?: return
-        val resolved = resolveSlotSpec(rawSpec, activeTheme)
-        val existing = layers[resolved.layerId]
-        if (existing == null) {
-            val layer =
-                ManagedLayer(
-                    resolved,
-                    "TCP_WCV1",
-                    latestBitmap = bmp,
-                    frameCount = 1,
-                    lastFrameMs = SystemClock.elapsedRealtime(),
-                )
-            layers.put(resolved.layerId, layer)?.let(::releaseLayer)
-            onLog(
-                "ok",
-                "外部视频层已连入 (TCP WCV1): ${resolved.layerId} (${resolved.x},${resolved.y}) ${resolved.width}x${resolved.height}",
-            )
-            notifyChanged()
-        } else {
-            val changed = existing.spec != resolved
-            synchronized(existing.lock) {
-                if (layers[resolved.layerId] !== existing) {
-                    bmp.recycle()
+    fun ingestTcpJpegFrame(
+        source: Any,
+        rawSpec: LayerSpec,
+        jpegBytes: ByteArray,
+        activeTheme: ThemePackage?,
+    ) {
+        val spec = resolveSlotSpec(rawSpec, activeTheme)
+        val previous = layers[spec.layerId]
+        if (previous != null && previous.source == null) return
+        val current = previous?.takeIf { it.source === source }
+        if (current != null) {
+            synchronized(current.lock) {
+                if (current.spec == spec && current.packet.contentEquals(jpegBytes)) {
+                    current.lastFrameMs = SystemClock.elapsedRealtime()
+                    current.frameCount++
                     return
                 }
-                existing.spec = resolved
-                val old = existing.latestBitmap
-                existing.latestBitmap = bmp
-                old?.recycle()
-                existing.frameCount++
-                existing.lastFrameMs = SystemClock.elapsedRealtime()
             }
-            if (changed) notifyChanged() else frameAvailable()
+        }
+        val direct =
+            JpegPassthrough.matchesLayer(spec, screenWidth, screenHeight) &&
+                JpegPassthrough.compatible(jpegBytes, spec.width, spec.height)
+        if (!direct) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, bounds)
+            if (
+                bounds.outWidth <= 0 ||
+                    bounds.outHeight <= 0 ||
+                    bounds.outWidth.toLong() * bounds.outHeight > 8_388_608
+            )
+                return
+        }
+        val layer = current ?: ManagedLayer(spec, "TCP_WCV1", source = source)
+        val changed: Boolean
+        synchronized(layer.lock) {
+            if (current != null && layers[spec.layerId] !== current) return
+            changed = current == null || layer.spec != spec
+            layer.spec = spec
+            layer.packet = jpegBytes
+            layer.direct = direct
+            layer.frameCount++
+            layer.lastFrameMs = SystemClock.elapsedRealtime()
+        }
+        if (current == null) {
+            if (previous == null) {
+                if (layers.putIfAbsent(spec.layerId, layer) != null) return
+            } else {
+                if (!layers.replace(spec.layerId, previous, layer)) return
+                releaseLayer(previous)
+            }
+            onLog("ok", "外部视频层已连入 (TCP WCV1): ${spec.layerId} (${spec.width}x${spec.height})")
+        }
+        if (changed) notifyChanged() else if (spec.visible && spec.alpha > 0f) frameAvailable()
+    }
+
+    /** Called under the layer lock on the compositor thread at most once per accepted packet. */
+    private fun bitmap(layer: ManagedLayer): Bitmap? {
+        layer.pendingImage?.let { image ->
+            layer.pendingImage = null
+            try {
+                val plane = image.planes[0]
+                val stride = plane.rowStride / plane.pixelStride
+                var cached = layer.latestBitmap
+                if (cached == null || cached.width != stride || cached.height != image.height) {
+                    cached?.recycle()
+                    cached = Bitmap.createBitmap(stride, image.height, Bitmap.Config.ARGB_8888)
+                    layer.latestBitmap = cached
+                }
+                val buffer = plane.buffer
+                buffer.rewind()
+                cached.copyPixelsFromBuffer(buffer)
+            } catch (_: RuntimeException) {
+                layer.latestBitmap?.recycle()
+                layer.latestBitmap = null
+            } finally {
+                image.close()
+            }
+        }
+        val packet = layer.packet ?: return layer.latestBitmap
+        if (layer.decoded === packet) return layer.latestBitmap
+        val opts = layer.decodeOptions
+        val old = layer.latestBitmap
+        opts.inBitmap = old
+        val decoded =
+            try {
+                BitmapFactory.decodeByteArray(packet, 0, packet.size, opts)
+            } catch (_: IllegalArgumentException) {
+                opts.inBitmap = null
+                BitmapFactory.decodeByteArray(packet, 0, packet.size, opts)
+            }
+        opts.inBitmap = null
+        if (decoded !== old) old?.recycle()
+        layer.latestBitmap = decoded
+        layer.decoded = packet
+        return decoded
+    }
+
+    /** A direct packet is eligible only in uncomposited OEM PiP. */
+    internal fun directLayer(): DrawnLayers? {
+        val layer = ordered.singleOrNull() ?: return null
+        synchronized(layer.lock) {
+            val bytes = layer.packet ?: return null
+            val spec = layer.spec
+            if (
+                layer.forceDecode ||
+                    !layer.direct ||
+                    !JpegPassthrough.matchesLayer(spec, screenWidth, screenHeight)
+            )
+                return null
+            return DrawnLayers(1, spec, layer.token, bytes)
+        }
+    }
+
+    /** A hardware decode rejection disables the fast path for the lifetime of this producer. */
+    internal fun disableDirect(token: Any) {
+        val layer = layers.values.firstOrNull { it.token === token } ?: return
+        synchronized(layer.lock) { layer.forceDecode = true }
+        frameAvailable()
+    }
+
+    internal fun drawDirectPreview(canvas: Canvas, drawn: DrawnLayers): Boolean {
+        val spec = drawn.top ?: return false
+        val layer = layers[spec.layerId] ?: return false
+        synchronized(layer.lock) {
+            if (layer.token !== drawn.token || layer.spec != spec || !layer.direct) return false
+            val image = bitmap(layer) ?: return false
+            canvas.drawBitmap(image, spec.x.toFloat(), spec.y.toFloat(), null)
+            return true
         }
     }
 
@@ -197,6 +294,12 @@ class ExternalVideoManager(
             if (now >= expiresAt) removeIfCurrent(layer) else next = minOf(next, expiresAt)
         }
         return next
+    }
+
+    fun closeTcpLayer(source: Any, layerId: String?) {
+        if (layerId == null) {
+            for (layer in layers.values) if (layer.source === source) removeIfCurrent(layer)
+        } else layers[layerId]?.takeIf { it.source === source }?.let(::removeIfCurrent)
     }
 
     fun closeLayer(layerId: String) {
@@ -212,12 +315,18 @@ class ExternalVideoManager(
 
     private fun releaseLayer(removed: ManagedLayer) {
         removed.death?.let { runCatching { removed.owner?.unlinkToDeath(it, 0) } }
-        runCatching { removed.imageReader?.close() }
         synchronized(removed.lock) {
+            removed.pendingImage?.close()
+            removed.pendingImage = null
+            runCatching { removed.imageReader?.close() }
             runCatching { removed.latestBitmap?.recycle() }
             removed.latestBitmap = null
+            removed.decoded = null
+            removed.packet = null
         }
     }
+
+    internal fun hasLayers() = ordered.any { it.spec.visible && it.spec.alpha > 0f }
 
     fun listSpecs(): List<LayerSpec> = layers.values.map { it.spec }.sortedBy { it.zIndex }
 
@@ -234,7 +343,12 @@ class ExternalVideoManager(
         return arr.toString()
     }
 
-    data class DrawnLayers(val count: Int, val top: LayerSpec?, val token: Any?)
+    data class DrawnLayers(
+        val count: Int,
+        val top: LayerSpec?,
+        val token: Any?,
+        val jpeg: ByteArray? = null,
+    )
 
     fun stillActive(drawn: DrawnLayers): Boolean {
         val spec = drawn.top ?: return false
@@ -251,14 +365,11 @@ class ExternalVideoManager(
     }
 
     fun compositeOnto(canvas: Canvas): DrawnLayers {
-        val ordered = layers.values.sortedBy { it.spec.zIndex }
         var drawn = 0
         var top: LayerSpec? = null
         var token: Any? = null
         for (layer in ordered) {
             synchronized(layer.lock) {
-                val bmp = layer.latestBitmap ?: return@synchronized
-                if (bmp.isRecycled) return@synchronized
                 val sp = layer.spec
                 if (
                     !sp.visible ||
@@ -269,6 +380,8 @@ class ExternalVideoManager(
                         sp.height <= 0
                 )
                     return@synchronized
+                val bmp = bitmap(layer) ?: return@synchronized
+                if (bmp.isRecycled) return@synchronized
                 val dst =
                     RectF(
                         sp.x.toFloat(),
@@ -305,9 +418,12 @@ class ExternalVideoManager(
             val spec = layer.spec
             if (spec.slotName.isNotBlank()) {
                 val slot = theme.findVideoSlot(spec.slotName)
-                layer.spec =
-                    if (slot == null) spec.copy(visible = false)
-                    else resolveSlotSpec(spec.copy(cornerRadius = 0f), theme)
+                synchronized(layer.lock) {
+                    layer.direct = false
+                    layer.spec =
+                        if (slot == null) spec.copy(visible = false)
+                        else resolveSlotSpec(spec.copy(cornerRadius = 0f), theme)
+                }
             }
         }
         notifyChanged()
@@ -330,8 +446,10 @@ class ExternalVideoManager(
         )
     }
 
+    @Synchronized
     private fun notifyChanged() {
+        ordered = layers.values.sortedBy { it.spec.zIndex }
         frameAvailable()
-        onLayersChanged(listSpecs())
+        onLayersChanged(ordered.map { it.spec })
     }
 }

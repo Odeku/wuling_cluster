@@ -32,7 +32,19 @@ class TelemetryWsServer(
     private val clients = CopyOnWriteArrayList<WsPeer>()
     @Volatile private var server: ServerSocket? = null
 
-    private class WsPeer(val socket: Socket, val out: OutputStream, val remote: String)
+    private inner class WsPeer(val socket: Socket, private val out: OutputStream, val remote: String) {
+        val writer = ClientWriter(exec) {
+            clients.remove(this)
+            runCatching { socket.close() }
+        }
+
+        fun offer(snapshot: Boolean, frame: Lazy<ByteArray>) {
+            writer.post(snapshot) {
+                out.write(frame.value)
+                out.flush()
+            }
+        }
+    }
 
     fun clientCount(): Int = clients.size
     fun clientAddresses(): List<String> = clients.map { it.remote }
@@ -64,39 +76,28 @@ class TelemetryWsServer(
         clients.clear()
     }
 
-    fun broadcastState(state: StandardVehicleState) {
+    private fun stateFrame(snapshot: VehicleSnapshot) = lazy {
+        encodeWsText("""{"type":"vehicle_state","data":${snapshot.json}}""".toByteArray(Charsets.UTF_8))
+    }
+
+    fun broadcastState(snapshot: VehicleSnapshot) {
         if (clients.isEmpty()) return
-        val msg = JSONObject().apply {
-            put("type", "vehicle_state")
-            put("data", state.toJson())
-        }.toString()
-        broadcastText(msg)
+        val frame = stateFrame(snapshot)
+        for (peer in clients) peer.offer(true, frame)
     }
 
     fun broadcastPageKey(prevPage: Int, newPage: Int, direction: Int) {
         if (clients.isEmpty()) return
-        val msg = JSONObject().apply {
-            put("type", "page_key")
-            put("prevPage", prevPage)
-            put("newPage", newPage)
-            put("direction", direction)
-        }.toString()
-        broadcastText(msg)
-    }
-
-    private fun broadcastText(text: String) {
-        val frame = encodeWsText(text.toByteArray(Charsets.UTF_8))
-        for (peer in clients) {
-            try {
-                synchronized(peer) {
-                    peer.out.write(frame)
-                    peer.out.flush()
-                }
-            } catch (_: Exception) {
-                clients.remove(peer)
-                runCatching { peer.socket.close() }
-            }
+        val frame = lazy {
+            val msg = JSONObject().apply {
+                put("type", "page_key")
+                put("prevPage", prevPage)
+                put("newPage", newPage)
+                put("direction", direction)
+            }.toString()
+            encodeWsText(msg.toByteArray(Charsets.UTF_8))
         }
+        for (peer in clients) peer.offer(false, frame)
     }
 
     private fun handlePeer(sock: Socket) {
@@ -130,22 +131,15 @@ class TelemetryWsServer(
                 out.flush()
 
                 val peer = WsPeer(sock, out, remote)
+                peer.offer(false, stateFrame(VehicleSnapshot(snapshotProvider())))
                 clients.add(peer)
-                // 建连首包推送最新快照
-                val initJson = JSONObject().apply {
-                    put("type", "vehicle_state")
-                    put("data", snapshotProvider().toJson())
-                }.toString()
-                synchronized(peer) {
-                    out.write(encodeWsText(initJson.toByteArray(Charsets.UTF_8)))
-                    out.flush()
+                try {
+                    val buf = ByteArray(256)
+                    while (running.get() && inp.read(buf) >= 0) { /* read-only */ }
+                } finally {
+                    clients.remove(peer)
+                    peer.writer.close()
                 }
-                // 保持连接直到客户端关闭
-                val buf = ByteArray(256)
-                while (running.get() && inp.read(buf) >= 0) {
-                    // 只读通道忽略写入
-                }
-                clients.remove(peer)
             } else if (reqLine.startsWith("GET ")) {
                 val body = snapshotProvider().toJson().toString().toByteArray(Charsets.UTF_8)
                 val resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n" +
@@ -210,8 +204,8 @@ class TelemetryWsServer(
 class ExternalVideoTcpServer(
     private val port: Int = 10020,
     private val bindHost: String = "127.0.0.1",
-    private val onFrame: (spec: LayerSpec, jpegBytes: ByteArray) -> Unit,
-    private val onLayerClosed: (layerId: String) -> Unit,
+    private val onFrame: (source: Any, spec: LayerSpec, jpegBytes: ByteArray) -> Unit,
+    private val onLayerClosed: (source: Any, layerId: String?) -> Unit,
     private val onLog: (String, String) -> Unit,
 ) {
     companion object {
@@ -248,7 +242,7 @@ class ExternalVideoTcpServer(
     }
 
     private fun handleClient(sock: Socket) {
-        var lastLayerId: String? = null
+        val source = Any()
         try {
             val dis = DataInputStream(BufferedInputStream(sock.getInputStream(), 128 * 1024))
             while (running.get() && !sock.isClosed) {
@@ -264,9 +258,8 @@ class ExternalVideoTcpServer(
 
                 val o = JSONObject(String(metaBytes, Charsets.UTF_8))
                 val lid = o.optString("layerId", "tcp_${sock.port}")
-                lastLayerId = lid
                 if (jpegLen == 0) {
-                    onLayerClosed(lid)
+                    onLayerClosed(source, lid)
                 } else {
                     val spec = LayerSpec(
                         layerId = lid,
@@ -282,12 +275,12 @@ class ExternalVideoTcpServer(
                         slotName = o.optString("slotName", ""),
                         visible = o.optBoolean("visible", true),
                     )
-                    onFrame(spec, jpegBytes)
+                    onFrame(source, spec, jpegBytes)
                 }
             }
         } catch (_: Exception) {
         } finally {
-            lastLayerId?.let { onLayerClosed(it) }
+            onLayerClosed(source, null)
             runCatching { sock.close() }
         }
     }

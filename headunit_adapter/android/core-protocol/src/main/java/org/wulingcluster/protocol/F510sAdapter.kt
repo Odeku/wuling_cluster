@@ -565,6 +565,8 @@ class F510sAdapter(
                 val start = activeSession ?: return
                 if (seq - start <= 0) return
                 if (ok && seq == firstFrame) firstFrameConfirmed = true
+                if (error == Xg10Protocol.ERR_DECODE_FAIL || error == Xg10Protocol.ERR_BAD_FRAME)
+                    updateLink { it.copy(rejectedSession = start) }
                 // A rejected last frame must never leave an older image alive via PING.
                 if (!ok) stopSession()
             }

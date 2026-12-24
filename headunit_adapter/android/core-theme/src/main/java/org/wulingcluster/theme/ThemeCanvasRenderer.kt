@@ -12,7 +12,7 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import org.wulingcluster.sdk.StandardVehicleState
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
+import android.util.LruCache
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -25,8 +25,22 @@ import kotlin.math.roundToInt
  */
 class ThemeCanvasRenderer {
 
-    private val bitmapCache = ConcurrentHashMap<String, Bitmap>()
-    private val fontCache = ConcurrentHashMap<String, Typeface>()
+    // A renderer belongs to a single worker or editor. Never recycle bitmaps still in display lists.
+    private val bitmapCache = object : LruCache<String,Bitmap>(
+        (Runtime.getRuntime().maxMemory()/8).coerceIn(8L shl 20, 32L shl 20).toInt()
+    ) {
+        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    }
+    private val fontCache = mutableMapOf<String, Typeface>()
+    private val colors = mutableMapOf<String, Int>()
+    private val textRuns = mutableMapOf<String, TextRun>()
+    private class TextRun {
+        val ink = Rect()
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        var text = ""
+        var x = 0f
+        var y = 0f
+    }
 
     private var live: LiveScene? = null
     private var backdrop: Bitmap? = null
@@ -65,7 +79,9 @@ class ThemeCanvasRenderer {
     }
 
     fun clearCache() {
-        bitmapCache.clear()
+        bitmapCache.evictAll()
+        textRuns.clear()
+        colors.clear()
         fontCache.clear()
         livePaths = emptyMap()
         live = null
@@ -73,7 +89,7 @@ class ThemeCanvasRenderer {
     }
 
     /** Called only by the compositor. A published theme is immutable until replaced. */
-    fun renderLive(canvas: Canvas, frame: LiveScene, state: StandardVehicleState, safety: Boolean) {
+    fun prepareLive(frame: LiveScene, state: StandardVehicleState, damage: DirtyRects, forceFull: Boolean) {
         val theme = frame.theme
         if (live !== frame) {
             clearCache()
@@ -88,8 +104,59 @@ class ThemeCanvasRenderer {
         }
         smoothSpeed = frame.speed
         smoothPower = frame.power
+        damage.reset(forceFull || frame.repaintAll || frame.baseDirty)
+        if (frame.repaintAll) textRuns.clear()
+        frame.dirtyWidgets { w ->
+            if (w.type == WidgetType.TEXT && w.binding != "gear_strip") {
+                // Legacy text is not clipped to the declared box. Cover both glyph runs,
+                // including overhang, when e.g. 100 becomes 9.
+                val run = textRuns.getOrPut(w.id) { TextRun() }
+                damage.cover(run.ink)
+                layoutText(run, theme, w, state)
+                damage.cover(run.ink)
+            } else if (w.type == WidgetType.ARC_GAUGE || w.type == WidgetType.PROGRESS_BAR) {
+                damage.add(w.x-2,w.y-2,w.x+w.width+2,w.y+w.height+2)
+            } else {
+                // Compound widgets and conditional visibility may paint outside their bounds.
+                damage.reset(true)
+            }
+        }
+        if (damage.count == 0) damage.reset(true)
+    }
+
+    private fun DirtyRects.cover(bounds: Rect) {
+        if (!bounds.isEmpty) add(bounds.left-3,bounds.top-3,bounds.right+3,bounds.bottom+3)
+    }
+
+    /** Only called on the full-theme path without external layers. */
+    fun repaint(canvas: Canvas, frame: LiveScene, state: StandardVehicleState, damage: DirtyRects) {
+        val a=damage.coordinates
+        for(i in 0 until damage.count*4 step 4) {
+            canvas.save()
+            canvas.clipRect(a[i],a[i+1],a[i+2],a[i+3])
+            val cached=backdrop
+            if (frame.base.isEmpty() || cached == null) canvas.drawColor(Color.BLACK)
+            else canvas.drawBitmap(cached,0f,0f,null)
+            for (widgets in arrayOf(frame.normal, frame.safety)) {
+                for (w in widgets) {
+                    val bounds = textRuns[w.id]?.ink
+                    if (bounds != null && !bounds.intersects(a[i]-3,a[i+1]-3,a[i+2]+3,a[i+3]+3)) continue
+                    if (bounds==null && w.type in clippedTypes &&
+                        (w.x+w.width+2<=a[i] || w.x-2>=a[i+2] || w.y+w.height+2<=a[i+1] || w.y-2>=a[i+3])) continue
+                    drawItem(canvas,frame.theme,w,state,false)
+                }
+            }
+            canvas.restore()
+        }
+    }
+
+    private val clippedTypes = setOf(WidgetType.IMAGE,WidgetType.BACKGROUND,WidgetType.ARC_GAUGE,WidgetType.PROGRESS_BAR)
+
+    fun renderLive(canvas: Canvas, frame: LiveScene, state: StandardVehicleState, safety: Boolean) {
+        val theme = frame.theme
         if (!safety) {
             if (frame.base.isEmpty()) {
+                frame.baseDirty = false
                 canvas.drawColor(Color.BLACK)
             } else {
                 val cached = backdrop ?: Bitmap.createBitmap(
@@ -216,41 +283,17 @@ class ThemeCanvasRenderer {
             }
 
             WidgetType.TEXT -> {
-                val text = resolveBindingText(w, state)
-                if (text.isEmpty()) return
-                val color = if (w.binding == "powertrain_mode" || w.binding == "gear") {
-                    parseColorSafe(w.accentColor, 0xFF2F7CF6.toInt())
-                } else {
-                    parseColorSafe(if (dark) w.colorDark else w.colorLight, if (dark) Color.WHITE else 0xFF080D11.toInt())
-                }
-
                 if (w.binding == "gear_strip") {
                     drawGearStrip(canvas, dst, state.gear, dark, parseColorSafe(w.accentColor, 0xFF2F7CF6.toInt()), w.fontSize)
                     return
                 }
-
-                textPaint.color = color
-                textPaint.textSize = w.fontSize
-                textPaint.typeface = resolveTypeface(theme, w.fontPath, w.bold)
-                textPaint.textAlign = when (w.align.lowercase()) {
-                    "left" -> Paint.Align.LEFT
-                    "right" -> Paint.Align.RIGHT
-                    else -> Paint.Align.CENTER
-                }
-                val tx = when (textPaint.textAlign) {
-                    Paint.Align.LEFT -> dst.left
-                    Paint.Align.RIGHT -> dst.right
-                    else -> dst.centerX()
-                }
-                if (w.overflow == "fit") {
-                    val factor = min(dst.width() / textPaint.measureText(text).coerceAtLeast(1f), dst.height() / textPaint.fontSpacing)
-                    textPaint.textSize *= factor.coerceAtMost(1f)
-                }
-                val fm = textPaint.fontMetrics
-                val ty = dst.centerY() - (fm.ascent + fm.descent) / 2f
+                val run = if (live == null) TextRun().also { layoutText(it,theme,w,state) }
+                    else textRuns.getOrPut(w.id) { TextRun().also { layoutText(it,theme,w,state) } }
+                if (run.text.isEmpty()) return
+                textPaint.set(run.paint)
                 canvas.save()
                 if (w.overflow != "legacy") canvas.clipRect(dst)
-                canvas.drawText(text, tx, ty, textPaint)
+                canvas.drawText(run.text,run.x,run.y,textPaint)
                 canvas.restore()
             }
 
@@ -338,6 +381,48 @@ class ThemeCanvasRenderer {
                     )
                 }
             }
+        }
+    }
+
+    private fun layoutText(run: TextRun, theme: ThemePackage, w: ThemeWidget, state: StandardVehicleState) {
+        val text = resolveBindingText(w, state)
+        run.text = text
+        run.ink.setEmpty()
+        if (text.isEmpty()) return
+        val p = run.paint
+        p.color = if (w.binding == "powertrain_mode" || w.binding == "gear") {
+            parseColorSafe(w.accentColor, 0xFF2F7CF6.toInt())
+        } else {
+            parseColorSafe(if (state.themeDark) w.colorDark else w.colorLight, if (state.themeDark) Color.WHITE else 0xFF080D11.toInt())
+        }
+        p.textSize = w.fontSize
+        p.typeface = resolveTypeface(theme, w.fontPath, w.bold)
+        p.textAlign = when (w.align.lowercase()) {
+            "left" -> Paint.Align.LEFT
+            "right" -> Paint.Align.RIGHT
+            else -> Paint.Align.CENTER
+        }
+        if (w.overflow == "fit") {
+            val factor = min(w.width / p.measureText(text).coerceAtLeast(1f), w.height / p.fontSpacing)
+            p.textSize *= factor.coerceAtMost(1f)
+        }
+        val fm = p.fontMetrics
+        run.x = when(p.textAlign) {
+            Paint.Align.LEFT -> w.x.toFloat()
+            Paint.Align.RIGHT -> (w.x+w.width).toFloat()
+            else -> w.x+w.width/2f
+        }
+        run.y = w.y + w.height/2f - (fm.ascent+fm.descent)/2f
+        if (w.overflow != "legacy") {
+            run.ink.set(w.x,w.y,w.x+w.width,w.y+w.height)
+        } else {
+            val left = when (p.textAlign) {
+                Paint.Align.LEFT -> run.x
+                Paint.Align.RIGHT -> run.x-p.measureText(text)
+                else -> run.x-p.measureText(text)/2f
+            }
+            p.getTextBounds(text,0,text.length,run.ink)
+            run.ink.offset(left.roundToInt(),run.y.roundToInt())
         }
     }
 
@@ -556,8 +641,8 @@ class ThemeCanvasRenderer {
         val indexed = livePaths[relPath]
         val full = indexed ?: File(theme.rootDirPath).child(relPath)
         val key = if (indexed != null) relPath else "${full.absolutePath}@${full.lastModified()}"
-        return bitmapCache.computeIfAbsent(key) {
-            BitmapFactory.decodeFile(full.absolutePath)
+        return bitmapCache.get(key) ?: BitmapFactory.decodeFile(full.absolutePath)?.also {
+            bitmapCache.put(key,it)
         }
     }
 
@@ -576,7 +661,7 @@ class ThemeCanvasRenderer {
     }
 
     private fun parseColorSafe(hex: String, fallback: Int): Int =
-        runCatching { Color.parseColor(hex) }.getOrDefault(fallback)
+        colors[hex] ?: runCatching { Color.parseColor(hex).also { colors[hex] = it } }.getOrDefault(fallback)
 
     private fun adjustBrightness(color: Int, factor: Float): Int {
         val r = min(255, max(0, (Color.red(color) * factor).roundToInt()))

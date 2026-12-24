@@ -43,6 +43,7 @@ data class ClusterLinkSnapshot(
     val sentFrames: Long = 0L,
     val clusterDecodedFrames: Long = 0L,
     val clusterErrFrames: Int = 0,
+    val rejectedSession: Int? = null,
     val lastFrameKb: Float = 0f,
     val outputFps: Float = 0f,
     val deviceInfo: AdapterDeviceInfo = AdapterDeviceInfo(),

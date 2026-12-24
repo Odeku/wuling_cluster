@@ -2,8 +2,12 @@ package org.wulingcluster.hub
 
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
 import android.os.IBinder
+import android.os.SystemClock
+import java.util.concurrent.Executors
+import org.wulingcluster.protocol.TopicFilter
+import org.wulingcluster.protocol.ClientWriter
+import org.wulingcluster.protocol.VehicleSnapshot
 import android.view.Surface
 import org.wulingcluster.protocol.ClusterLinkSnapshot
 import org.wulingcluster.protocol.ClusterOutputMode
@@ -36,13 +40,18 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 data class LogEntry(val time: String, val level: String, val message: String)
 
-data class DataSubscriberInfo(
+private class DataSubscriberInfo(
     val clientPackage: String,
     val topicMask: Int,
     val maxHz: Int,
     val callback: IClusterDataCallback,
-    @Volatile var lastPushMs: Long = 0L,
-)
+    executor: java.util.concurrent.Executor,
+    remove: (DataSubscriberInfo) -> Unit,
+) {
+    val filter = TopicFilter(topicMask, maxHz)
+    val writer = ClientWriter(executor) { remove(this) }
+    val death = IBinder.DeathRecipient { remove(this) }
+}
 
 /**
  * 车机聚合基座全局运行时单实例：
@@ -69,6 +78,7 @@ object ClusterHubRuntime {
     @Volatile private var lastThemeDark: Boolean? = null
     @Volatile private var lastLampWords: Pair<Long, Long> = 0L to 0L
 
+    private val clientPool = Executors.newCachedThreadPool()
     private val subscribers = CopyOnWriteArrayList<DataSubscriberInfo>()
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
 
@@ -89,9 +99,6 @@ object ClusterHubRuntime {
 
     private val _outputMode = MutableStateFlow(ClusterOutputMode.FULL_THEME)
     val outputMode: StateFlow<ClusterOutputMode> = _outputMode.asStateFlow()
-
-    private val _previewBitmap = MutableStateFlow<Bitmap?>(null)
-    val previewBitmap: StateFlow<Bitmap?> = _previewBitmap.asStateFlow()
 
     // Short, in-memory history. No vehicle payloads, locations or bitmaps.
     private val _renderStats = MutableStateFlow<List<RenderStats>>(emptyList())
@@ -142,7 +149,6 @@ object ClusterHubRuntime {
                 override fun onLinkChanged(snapshot: ClusterLinkSnapshot) {
                     val old = _link.value
                     _link.value = snapshot
-                    if (!snapshot.vehicleFresh && snapshot.port10010Connected) _previewBitmap.value = null
                     compositor.wake()
                     if (old.port10010Connected != snapshot.port10010Connected ||
                         old.vehicleFresh != snapshot.vehicleFresh || old.deviceInfo.modelId != snapshot.deviceInfo.modelId)
@@ -169,9 +175,6 @@ object ClusterHubRuntime {
         compositor = ClusterCompositorEngine(profile.width, profile.height,
             adapter = adapter,
             videoManager = videoManager,
-            onPreviewFrame = { bmp ->
-                _previewBitmap.value = if (_link.value.vehicleFresh || !_link.value.port10010Connected) bmp else null
-            },
             onStats = { stats ->
                 _renderStats.value = _renderStats.value.takeLast(59) + stats
                 _wsClientCount.value = telemetryWs.clientCount()
@@ -188,8 +191,8 @@ object ClusterHubRuntime {
         videoTcp = ExternalVideoTcpServer(
             port = 10020,
             bindHost = "0.0.0.0",
-            onFrame = { spec, jpeg -> videoManager.ingestTcpJpegFrame(spec, jpeg, _activeTheme.value) },
-            onLayerClosed = { lid -> videoManager.closeLayer(lid) },
+            onFrame = { source, spec, jpeg -> videoManager.ingestTcpJpegFrame(source, spec, jpeg, _activeTheme.value) },
+            onLayerClosed = videoManager::closeTcpLayer,
             onLog = { lvl, msg -> addLog(lvl, msg) },
         )
 
@@ -329,30 +332,36 @@ object ClusterHubRuntime {
             return false
         }
         unregisterDataSubscriber(cb)
-        val info = DataSubscriberInfo(pkg, topicMask, maxHz.coerceIn(1, 20), cb)
+        val info = DataSubscriberInfo(pkg, topicMask, maxHz.coerceIn(1, 20), cb, clientPool, ::removeSubscriber)
         subscribers.add(info)
-        runCatching {
-            cb.asBinder().linkToDeath(object : IBinder.DeathRecipient {
-                override fun binderDied() {
-                    unregisterDataSubscriber(cb)
-                }
-            }, 0)
+        try {
+            cb.asBinder().linkToDeath(info.death, 0)
+        } catch (_: android.os.RemoteException) {
+            removeSubscriber(info)
+            return false
         }
         syncSubscriberNames()
         addLog("ok", "开放数据订阅成功: $pkg (mask=0x${topicMask.toString(16)}, ${info.maxHz}Hz)")
-        // 立即回推一次快照
-        runCatching {
-            cb.onVehicleStateJson(_vehicle.value.toJson().toString())
+        info.writer.post {
+            val snapshot = _vehicle.value
+            info.filter.accepts(snapshot,SystemClock.elapsedRealtime())
+            cb.onVehicleStateJson(snapshot.toJson().toString())
             val l = _link.value
             cb.onConnectionChanged(l.port10010Connected, l.vehicleFresh, l.deviceInfo.modelId)
         }
         return true
     }
 
+    private fun removeSubscriber(info: DataSubscriberInfo) {
+        if (!subscribers.remove(info)) return
+        info.writer.close()
+        runCatching { info.callback.asBinder().unlinkToDeath(info.death, 0) }
+        syncSubscriberNames()
+    }
+
     fun unregisterDataSubscriber(cb: IClusterDataCallback) {
         val binder = cb.asBinder()
-        subscribers.removeAll { it.callback.asBinder() == binder }
-        syncSubscriberNames()
+        for (sub in subscribers) if (sub.callback.asBinder() == binder) removeSubscriber(sub)
     }
 
     fun openExternalSurface(spec: LayerSpec, owner: IBinder? = null): Surface? {
@@ -375,19 +384,12 @@ object ClusterHubRuntime {
     }
 
     private fun dispatchVehicleStateToOpenBus(state: StandardVehicleState) {
-        telemetryWs.broadcastState(state)
-        val now = System.currentTimeMillis()
-        val json by lazy { state.toJson().toString() }
-
-        for (sub in subscribers) {
-            val minIntervalMs = 1000L / sub.maxHz.coerceIn(1, 20)
-            if (now - sub.lastPushMs < minIntervalMs) continue
-            sub.lastPushMs = now
-            try {
-                sub.callback.onVehicleStateJson(json)
-            } catch (_: Exception) {
-                subscribers.remove(sub)
-                syncSubscriberNames()
+        if (telemetryWs.clientCount() != 0 || subscribers.isNotEmpty()) {
+            val snapshot = VehicleSnapshot(state)
+            telemetryWs.broadcastState(snapshot)
+            for (sub in subscribers) sub.writer.post(snapshot = true) {
+                if (sub.filter.accepts(state, SystemClock.elapsedRealtime()))
+                    sub.callback.onVehicleStateJson(snapshot.json)
             }
         }
 
@@ -413,12 +415,7 @@ object ClusterHubRuntime {
         telemetryWs.broadcastPageKey(prevPage, newPage, direction)
         for (sub in subscribers) {
             if ((sub.topicMask and ClusterTopics.CLUSTER_EVENTS) == 0) continue
-            try {
-                sub.callback.onPageKeyEvent(prevPage, newPage, direction)
-            } catch (_: Exception) {
-                subscribers.remove(sub)
-                syncSubscriberNames()
-            }
+            sub.writer.post { sub.callback.onPageKeyEvent(prevPage, newPage, direction) }
         }
         appContext.sendBroadcast(Intent(ClusterHubConstants.BROADCAST_PAGE_KEY).apply {
             putExtra(ClusterHubConstants.EXTRA_PREV_PAGE, prevPage)
@@ -429,11 +426,9 @@ object ClusterHubRuntime {
 
     private fun notifySubscribersConn(snap: ClusterLinkSnapshot) {
         for (sub in subscribers) {
-            try {
+            sub.writer.post {
+                sub.filter.reset()
                 sub.callback.onConnectionChanged(snap.port10010Connected, snap.vehicleFresh, snap.deviceInfo.modelId)
-            } catch (_: Exception) {
-                subscribers.remove(sub)
-                syncSubscriberNames()
             }
         }
     }

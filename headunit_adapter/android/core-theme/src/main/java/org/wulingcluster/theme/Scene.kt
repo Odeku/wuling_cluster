@@ -168,36 +168,22 @@ data class TargetProfile(
     }
 }
 
-fun ThemeWidget.matches(state: StandardVehicleState): Boolean {
-    if (!visible || pageFilter >= 0 && pageFilter != state.curPage) return false
-    val arg = condition.substringAfter(':')
-    return when (condition.substringBefore(':')) {
-        "" -> true
-        "on" -> state.hasLamp(arg)
-        "off" -> !state.hasLamp(arg)
-        "gear" -> state.gear == arg
-        "powertrain" -> state.powertrain == arg
-        "day" -> !state.themeDark
-        "night" -> state.themeDark
-        "lt",
-        "gt" -> {
-            val value =
-                Signals.number(Signals.legacy(arg.substringBefore(':')), state) ?: return false
-            val threshold = arg.substringAfter(':').toFloatOrNull() ?: return false
-            if (condition.startsWith("lt:")) value < threshold else value > threshold
-        }
-        else -> false
-    }
-}
+fun ThemeWidget.matches(state: StandardVehicleState) = VisibilityRule(this).matches(state)
 
 internal fun ThemeWidget.pickableAt(px: Float, py: Float): Boolean =
-    !locked && type != WidgetType.GROUP && type != WidgetType.VIDEO_SLOT &&
-        px >= x && py >= y && px < x + width && py < y + height
+    !locked &&
+        type != WidgetType.GROUP &&
+        type != WidgetType.VIDEO_SLOT &&
+        px >= x &&
+        py >= y &&
+        px < x + width &&
+        py < y + height
 
 /** Scene nodes use local coordinates. Only this projection produces screen coordinates. */
 class Scene(val theme: ThemePackage) {
     val nodes = theme.widgets.associateBy { it.id }
     val children = theme.widgets.groupBy { it.parentId }
+    private val rules = theme.widgets.associate { it.id to VisibilityRule(it) }
     private val lineage = mutableMapOf<String, List<ThemeWidget>>()
     val world = linkedMapOf<String, ThemeWidget>()
     val ordered: List<ThemeWidget>
@@ -262,12 +248,17 @@ class Scene(val theme: ThemePackage) {
 
     fun isChild(id: String, parent: String) = ancestors(id).any { it.id == parent }
 
+    internal fun visibilityInputs(id: String): Int =
+        lineage.getValue(id).fold(0) { inputs, node -> inputs or rules.getValue(node.id).inputs }
+
     fun shown(w: ThemeWidget, s: StandardVehicleState): Boolean =
         w.opacity > 0 &&
-            lineage.getValue(w.id).all { it.matches(s) } &&
+            lineage.getValue(w.id).all { rules.getValue(it.id).matches(s) } &&
             !((w.type == WidgetType.LAMP || w.type == WidgetType.IMAGE) &&
                 w.lampKey.isNotBlank() &&
-                w.lampKey != "ALL_STRIP" && w.lampKey != "turn_left" && w.lampKey != "turn_right" &&
+                w.lampKey != "ALL_STRIP" &&
+                w.lampKey != "turn_left" &&
+                w.lampKey != "turn_right" &&
                 !s.hasLamp(w.lampKey))
 
     fun hits(x: Float, y: Float, state: StandardVehicleState) =
