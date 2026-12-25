@@ -61,7 +61,8 @@ headunit_adapter/android/
 ├── core-theme/        # 资产主题引擎：.wctheme 声明式组件树、主题仓库、克隆编辑与 ZIP 导入导出
 ├── core-renderer/     # 合成与编码引擎：NDK C++ 零拷贝 RGBA→NV21、多外部视频层合成、按需输出最高 30fps 的 Baseline YUV420 JPEG
 ├── app/               # 聚合基座主应用（前台常驻服务 + 简约商务 Compose 管理界面 + 可视化主题编辑器）
-└── demo-client/       # 独立第三方示例 APK（演示 AIDL 订阅车况 + Surface 注入外部视频层）
+├── demo-client/       # 独立第三方示例 APK（演示 AIDL 订阅车况 + Surface 注入外部视频层）
+└── demo-static-card/  # 第三方静态音乐/导航卡最小示例（宽屏/标准/迷你的响应式布局、低频 Canvas、心跳、清空与重连；见 docs/static-card-integration.md）
 ```
 
 ## 开放接口速览
@@ -77,6 +78,8 @@ headunit_adapter/android/
 - **Android 同机 Surface（推荐）**：绑定 `org.wulingcluster.action.VIDEO_SERVICE`（`IClusterVideoService`），传入 `LayerSpec(layerId, x, y, width, height, zIndex, alpha, cornerRadius, slotName)` 获取标准 Android `Surface`；通过 `Presentation` / `VirtualDisplay` / `MediaCodec` / `Canvas` 绘制即可与仪表主题基底实时合成，并支持运行中调用 `updateVideoLayer()` 动态改坐标、尺寸与透明度。
 - **跨语言 TCP 注入（`:10020`）**：发送帧 `[u32 BE magic=0x57435631][u32 BE metaLen][u32 BE jpegLen][UTF-8 JSON meta][JPEG]` 即可作为外部图层实时合成。
 
+只做音乐/导航静态卡片？请先读 [第三方静态音乐 / 导航卡接入指南](docs/static-card-integration.md)：基座不提供音乐或导航信号，第三方需要自行取得数据并绘制；静态内容也必须小于 3 秒续帧。配套的最小实现见 [`demo-static-card`](demo-static-card)，它会根据 Surface 实际尺寸在宽屏双栏、标准上下与迷你紧凑三种布局间重排，可直接作为接入其他窗口尺寸的起点。
+
 ### 3. `.wctheme` 资产主题包格式
 - 标准 ZIP 包或目录，包含 `manifest.json`、`layout.json`（声明 `BACKGROUND / IMAGE / TEXT / ARC_GAUGE / PROGRESS_BAR / LAMP / PAGE_CARD / VIDEO_SLOT` 坐标、黑/白双资产路径、字体、绑定字段与安全置顶开关）及 `assets/`、`fonts/`。
 - App 支持直接导入 `.wctheme.zip`、克隆任意预设主题、在画布上拖拽调位置、替换背景/图标图片并导出分享。
@@ -85,7 +88,7 @@ headunit_adapter/android/
 
 ```bash
 # 编译基座 APK 与独立 Demo APK
-gradle :app:assembleDebug :demo-client:assembleDebug :core-theme:testDebugUnitTest :core-protocol:testDebugUnitTest :core-renderer:testDebugUnitTest :app:lintDebug
+gradle :app:assembleDebug :demo-client:assembleDebug :demo-static-card:assembleDebug :core-theme:testDebugUnitTest :core-protocol:testDebugUnitTest :core-renderer:testDebugUnitTest :app:lintDebug
 
 # 配合离线模拟器 cluster_simulator 联调真机/台架车机
 adb -s "$SERIAL" forward --no-rebind tcp:10010 tcp:10010
