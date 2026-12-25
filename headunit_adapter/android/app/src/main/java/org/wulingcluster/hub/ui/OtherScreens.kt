@@ -289,6 +289,15 @@ fun SettingsScreen() {
 private fun RenderDiagnostics() {
     val history by ClusterHubRuntime.renderStats.collectAsState()
     val stats = history.lastOrNull() ?: return
+    val link by ClusterHubRuntime.link.collectAsState()
+    val encoder = if (org.wulingcluster.renderer.NativeYuvConverter.jpegMode() == 3)
+        link.restartSupport.label else "常规编码"
+    Text(
+        "分段 JPEG · $encoder    最近一秒局部绘制 ${stats.partialFrames} 帧    " +
+            "分段编码 ${stats.restartFrames} 帧    复用缓存 ${stats.patchFrames} 帧    " +
+            "重编 ${stats.encodedStrips}/${stats.candidateStrips} 段    跳过重复 ${stats.skippedFrames} 帧",
+        color = BizColors.TextSecondary, fontSize = 14.sp,
+    )
     fun Float.oneDecimal() = "%.1f".format(java.util.Locale.ROOT, this)
     val peak = history.maxOf { it.cpuPercent }
     val maxWrite = history.maxOf { it.longestWriteMs }

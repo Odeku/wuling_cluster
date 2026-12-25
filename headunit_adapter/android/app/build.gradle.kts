@@ -19,6 +19,18 @@ android {
         }
     }
 
+    buildTypes {
+        create("benchmark") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
+            isDebuggable = false
+            isMinifyEnabled = true
+            // Installable on the same bench as debug. Never use this key for distribution.
+            signingConfig = signingConfigs.getByName("debug")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "benchmark-rules.pro")
+        }
+    }
+
     buildFeatures {
         compose = true
     }

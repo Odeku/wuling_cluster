@@ -44,6 +44,7 @@ data class ClusterLinkSnapshot(
     val clusterDecodedFrames: Long = 0L,
     val clusterErrFrames: Int = 0,
     val rejectedSession: Int? = null,
+    val restartSupport: RestartSupport = RestartSupport.DISABLED,
     val lastFrameKb: Float = 0f,
     val outputFps: Float = 0f,
     val deviceInfo: AdapterDeviceInfo = AdapterDeviceInfo(),
@@ -77,6 +78,8 @@ data class VehicleSample(
 
 interface VehicleAdapter : ClusterDriver {
     fun currentSample(): VehicleSample?
+
+    fun mayEncodeRestart(sample: VehicleSample): Boolean = false
 }
 
 interface ClusterDriver {
@@ -102,6 +105,7 @@ interface ClusterDriver {
         jpegBytes: ByteArray,
         wantAck: Boolean = false,
         length: Int = jpegBytes.size,
+        restart: Boolean = false,
     ): Boolean
 
     fun currentLink(): ClusterLinkSnapshot

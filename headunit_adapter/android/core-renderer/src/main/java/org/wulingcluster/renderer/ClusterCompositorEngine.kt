@@ -9,6 +9,7 @@ import android.view.Surface
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.LockSupport
 import org.wulingcluster.protocol.ClusterOutputMode
+import org.wulingcluster.protocol.RestartSupport
 import org.wulingcluster.protocol.VehicleAdapter
 import org.wulingcluster.protocol.VehicleSample
 import org.wulingcluster.protocol.VideoWindow
@@ -48,6 +49,13 @@ class ClusterCompositorEngine(
     }
 
     private val inputs = AtomicInteger()
+    private val trimRequested = AtomicInteger()
+
+    /** UI/lifecycle callbacks never touch worker-owned bitmaps or thread-local JNI state. */
+    fun trimMemory() {
+        trimRequested.set(1)
+        wake()
+    }
 
     @Volatile
     var targetFps = 30
@@ -123,12 +131,50 @@ class ClusterCompositorEngine(
 
     private inner class Worker {
         private val thread = Thread.currentThread()
-        private val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        private val canvas = Canvas(bitmap)
+
+        private inner class Pixels {
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            var encoder: FrameEncoder? = null
+            var complete = true
+
+            fun releaseEncoder() {
+                encoder?.releaseCompression()
+                encoder = null
+            }
+
+            fun release() {
+                releaseEncoder()
+                canvas.setBitmap(null)
+                bitmap.recycle()
+            }
+        }
+
+        private var pixels: Pixels? = null
+        private var idleAt = Long.MAX_VALUE
+
+        private fun ensurePixels(): Pixels = pixels ?: Pixels().also { pixels = it }
+
+        private fun releasePixels() {
+            pixels?.release()
+            pixels = null
+        }
+
+        private fun releaseIdle() {
+            releasePixels()
+            renderer.clearCache()
+            live = null
+            drawn = ExternalVideoManager.DrawnLayers(0, null, null)
+            layers = emptyList()
+            videoRevision = -1L
+            directOwner = null
+            directSession = null
+            idleAt = Long.MAX_VALUE
+        }
+
         private var previousSurface: Surface? = null
         private val previewDst = Rect()
         private val damage = DirtyRects(width, height)
-        private val encoder = FrameEncoder(bitmap)
         private val renderer = ThemeCanvasRenderer()
         private val stats = Performance(inputs, SystemClock.elapsedRealtime())
         private val delivery = FrameSchedule()
@@ -138,6 +184,7 @@ class ClusterCompositorEngine(
         private var lastMode: ClusterOutputMode? = null
         private var lastSafety = false
         private var videoRevision = -1L
+        private var layers = emptyList<LayerStamp>()
         private var drawn = ExternalVideoManager.DrawnLayers(0, null, null)
         private var nextFrame = 0L
         private var nextPreview = 0L
@@ -158,8 +205,7 @@ class ClusterCompositorEngine(
                     if (delay > 0 && worker === thread) LockSupport.parkNanos(delay * 1_000_000L)
                 }
             } finally {
-                renderer.clearCache()
-                bitmap.recycle()
+                releaseIdle()
             }
         }
 
@@ -182,21 +228,39 @@ class ClusterCompositorEngine(
             val surface = previewSurface
             val previewWanted =
                 previewVisible && surface != null && (!link.port10010Connected || sample != null)
+            val trim = trimRequested.getAndSet(0) != 0
+            if (trim) {
+                renderer.trimMemory()
+                pixels?.encoder?.releaseCompression()
+            }
             if (!sending) {
                 delivery.invalidate()
+                if (previewWanted) pixels?.releaseEncoder()
                 if (link.sessionReady) adapter.stopSession()
             }
             if (previewWanted != previewing || previousSurface !== surface) {
+                if (!previewWanted) {
+                    renderer.releaseStaging()
+                    if (drawn.jpeg != null) releasePixels()
+                }
                 previousSurface = surface
                 previewing = previewWanted
                 pendingPreview = previewWanted
                 nextPreview = 0L
             }
             if (!sending && !previewWanted) {
+                // Keep buffers across a short reconnect, never indefinitely in an idle service.
+                if (
+                    idleAt == Long.MAX_VALUE &&
+                        (pixels != null || live != null || drawn.top != null)
+                )
+                    idleAt = now + 5000L
                 lastMode = null
                 nextFrame = 0L
-                return Long.MAX_VALUE
+                if (trim || now >= idleAt) releaseIdle()
+                return idleAt
             }
+            idleAt = Long.MAX_VALUE
             if (now < nextFrame) return nextFrame
 
             val currentMode = mode
@@ -212,43 +276,86 @@ class ClusterCompositorEngine(
             }
             val scene = live
             val changed = scene?.update(state, now, reset) == true
+            // A background canvas can contain overdraw outside its last dirty region.
+            // Never expose it to a newly attached preview before rebuilding the full image.
+            val restorePreview = previewWanted && drawn.jpeg == null && pixels?.complete != true
             val revision = videoManager.revision
             val interval = if (sending) 1000L / targetFps else 100L
-            if (changed || reset || lastSafety != safety || videoRevision != revision) {
-                val begin = System.nanoTime()
-                val forceFull =
+            if (
+                changed ||
                     reset ||
-                        lastSafety != safety ||
-                        videoRevision != revision ||
-                        drawn.count != 0 ||
-                        videoManager.hasLayers()
-                if (scene != null) renderer.prepareLive(scene, state, damage, forceFull)
-                else damage.reset(true)
-                encoder.invalidate(damage)
+                    restorePreview ||
+                    lastSafety != safety ||
+                    videoRevision != revision
+            ) {
+                val begin = System.nanoTime()
                 val direct =
                     if (currentMode == ClusterOutputMode.OEM_PIP) videoManager.directLayer()
                     else null
-                if (direct != null) {
-                    drawn = direct
-                } else if (scene != null && !damage.full) {
-                    renderer.repaint(canvas, scene, state, damage)
-                } else {
-                    if (scene != null) {
-                        renderer.renderLive(canvas, scene, state, safety = false)
-                        if (!safety) renderer.renderLive(canvas, scene, state, safety = true)
-                    } else canvas.drawColor(Color.BLACK)
-                    drawn = videoManager.compositeOnto(canvas)
-                    if (scene != null && safety)
-                        renderer.renderLive(canvas, scene, state, safety = true)
+                val forceFull =
+                    reset ||
+                        restorePreview ||
+                        lastSafety != safety ||
+                        direct != null ||
+                        drawn.jpeg != null ||
+                        pixels == null
+                if (scene != null) renderer.prepareLive(scene, state, damage, forceFull)
+                else damage.reset(forceFull)
+                val snapshot = if (videoRevision == revision) layers else videoManager.snapshot()
+                damage.includeLayers(layers, snapshot)
+                // A rounded text value or an off-screen node may have produced no pixels.
+                // Still consume video revisions, e.g. removal of the last producer.
+                if (damage.full || damage.count > 0 || layers != snapshot) {
+                    if (damage.count == 0) damage.reset(true)
+                    if (direct != null) {
+                        if (!previewWanted) releasePixels() else pixels?.releaseEncoder()
+                        drawn = direct
+                    } else if (scene == null && !previewWanted && snapshot.isEmpty()) {
+                        // No source in OEM PiP/HUD. Let the cluster display its own UI.
+                        releasePixels()
+                        drawn = ExternalVideoManager.DrawnLayers(0, null, null)
+                    } else {
+                        val buffer = ensurePixels()
+                        if (lastMode != currentMode) buffer.releaseEncoder()
+                        val scratch =
+                            scene != null &&
+                                sending &&
+                                !previewWanted &&
+                                !damage.full &&
+                                buffer.encoder?.canUseScratch == true
+                        // If an intermediate frame was never converted (e.g. waiting for
+                        // START), neither cache is a valid source for another partial update.
+                        if (!buffer.complete && !scratch) damage.reset(true)
+                        buffer.encoder?.invalidate(damage)
+                        if (!damage.full) stats.partial++
+                        drawn =
+                            if (scene == null) {
+                                clearVideoBackground(buffer.canvas)
+                                videoManager.compositeOnto(buffer.canvas, snapshot, damage)
+                            } else {
+                                renderer.composeLive(
+                                    buffer.canvas,
+                                    scene,
+                                    state,
+                                    damage,
+                                    safety,
+                                    scratchOnly = scratch,
+                                ) { target ->
+                                    videoManager.compositeOnto(target, snapshot, damage)
+                                }
+                            }
+                        buffer.complete = !scratch
+                    }
+                    layers = snapshot
+                    stats.draw(System.nanoTime() - begin)
+                    delivery.changed()
+                    pendingPreview = previewWanted
+                    nextFrame = now + interval
                 }
-                stats.draw(System.nanoTime() - begin)
                 videoRevision = revision
                 lastMode = currentMode
                 lastSafety = safety
                 generation = sample?.generation
-                delivery.invalidate()
-                pendingPreview = previewWanted
-                nextFrame = now + interval
             }
 
             var next = scene?.nextBlink ?: Long.MAX_VALUE
@@ -282,19 +389,32 @@ class ClusterCompositorEngine(
             return next
         }
 
-        private fun postPreview(surface: Surface): Boolean {
-            val direct = drawn.jpeg != null
-            if (direct) {
+        private fun clearVideoBackground(canvas: Canvas) {
+            if (damage.full) return canvas.drawColor(Color.BLACK)
+            val rects = damage.coordinates
+            for (i in 0 until damage.count * 4 step 4) {
+                canvas.save()
+                canvas.clipRect(rects[i], rects[i + 1], rects[i + 2], rects[i + 3])
                 canvas.drawColor(Color.BLACK)
-                if (!videoManager.drawDirectPreview(canvas, drawn)) return false
+                canvas.restore()
             }
+        }
+
+        private fun postPreview(surface: Surface): Boolean {
+            val buffer = ensurePixels()
+            if (drawn.jpeg != null) {
+                buffer.canvas.drawColor(Color.BLACK)
+                if (!videoManager.drawDirectPreview(buffer.canvas, drawn)) return false
+                buffer.complete = true
+            }
+            if (!buffer.complete) return false
             synchronized(previewLock) {
                 if (previewSurface !== surface || !surface.isValid) return false
                 try {
                     val target = surface.lockCanvas(null)
                     try {
                         previewDst.set(0, 0, target.width, target.height)
-                        target.drawBitmap(bitmap, null, previewDst, null)
+                        target.drawBitmap(buffer.bitmap, null, previewDst, null)
                     } finally {
                         surface.unlockCanvasAndPost(target)
                     }
@@ -328,13 +448,34 @@ class ClusterCompositorEngine(
                 return now + 100 // ACK normally wakes us earlier
             }
             val quality = jpegQuality
+            var action = delivery.action(session, quality, now)
+            if (action == FrameSchedule.Action.FRAME && drawn.jpeg == null) {
+                val buffer = checkNotNull(pixels)
+                val encoder =
+                    buffer.encoder ?: FrameEncoder(buffer.bitmap).also { buffer.encoder = it }
+                val allowed = encoder.restartAvailable && adapter.mayEncodeRestart(sample)
+                val probe = adapter.currentLink().restartSupport == RestartSupport.UNKNOWN
+                if (!encoder.encode(window, quality, stats, allowed, probe)) {
+                    // A conversion failure may leave only part of the RGBA surface valid.
+                    lastMode = null
+                    delivery.invalidate()
+                    return now + 100
+                }
+                if (!sourceValid(window, active)) {
+                    delivery.invalidate()
+                    return now + 100
+                }
+                if (encoder.duplicate && delivery.reuse(session, quality)) {
+                    stats.skipped++
+                    action = delivery.action(session, quality, SystemClock.elapsedRealtime())
+                }
+            }
             val ok =
-                when (delivery.action(session, quality, now)) {
+                when (action) {
                     FrameSchedule.Action.WAIT -> return delivery.pingAt
                     FrameSchedule.Action.PING ->
                         adapter.keepAlive(session, sample).also { if (it) stats.pings++ }
-                    FrameSchedule.Action.FRAME ->
-                        encodeAndSend(window, sample, active, session, quality)
+                    FrameSchedule.Action.FRAME -> sendFrame(window, sample, active, session)
                 }
             if (!ok) {
                 delivery.invalidate()
@@ -344,12 +485,11 @@ class ClusterCompositorEngine(
             return delivery.pingAt
         }
 
-        private fun encodeAndSend(
+        private fun sendFrame(
             window: VideoWindow,
             sample: VehicleSample,
             active: ThemePackage?,
             session: Int,
-            quality: Int,
         ): Boolean {
             val start = System.nanoTime()
             drawn.jpeg?.let { packet ->
@@ -360,9 +500,8 @@ class ClusterCompositorEngine(
                 if (ok) stats.sent(System.nanoTime() - start)
                 return ok
             }
-            if (!encoder.encode(window, quality, damage, stats)) return false
-            val encoded = System.nanoTime()
             if (!sourceValid(window, active)) return false
+            val encoder = checkNotNull(pixels?.encoder)
             val ok =
                 adapter.sendVideoFrame(
                     session,
@@ -370,8 +509,9 @@ class ClusterCompositorEngine(
                     encoder.bytes,
                     wantAck = sentFrames++ % 90L == 0L,
                     length = encoder.length,
+                    restart = encoder.restart,
                 )
-            if (ok) stats.sent(System.nanoTime() - encoded)
+            if (ok) stats.sent(System.nanoTime() - start)
             return ok
         }
     }

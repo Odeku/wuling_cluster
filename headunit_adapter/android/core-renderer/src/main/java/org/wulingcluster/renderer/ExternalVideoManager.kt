@@ -20,6 +20,7 @@ import org.json.JSONArray
 import org.wulingcluster.protocol.ClusterOutputMode
 import org.wulingcluster.protocol.VideoWindow
 import org.wulingcluster.sdk.LayerSpec
+import org.wulingcluster.theme.DirtyRects
 import org.wulingcluster.theme.ThemePackage
 
 /**
@@ -60,6 +61,7 @@ class ExternalVideoManager(
     ) {
         val lock = Any()
         // Each TCP packet owns its byte array. Overwrite pending input, never queue bitmaps.
+        var visualFrame = 0L
         var pendingImage: Image? = null
         var forceDecode = false
         var packet: ByteArray? = null
@@ -109,6 +111,7 @@ class ExternalVideoManager(
                     // maxImages=3 leaves room for acquireLatestImage while one frame is pending.
                     layer.pendingImage?.close()
                     layer.pendingImage = img
+                    layer.visualFrame++
                     layer.frameCount++
                     layer.lastFrameMs = SystemClock.elapsedRealtime()
                 }
@@ -194,6 +197,7 @@ class ExternalVideoManager(
             changed = current == null || layer.spec != spec
             layer.spec = spec
             layer.packet = jpegBytes
+            layer.visualFrame++
             layer.direct = direct
             layer.frameCount++
             layer.lastFrameMs = SystemClock.elapsedRealtime()
@@ -326,7 +330,26 @@ class ExternalVideoManager(
         }
     }
 
-    internal fun hasLayers() = ordered.any { it.spec.visible && it.spec.alpha > 0f }
+    internal fun snapshot(): List<LayerStamp> {
+        val list = ordered
+        if (list.isEmpty()) return emptyList()
+        return list.mapNotNull { layer ->
+            synchronized(layer.lock) {
+                val sp = layer.spec
+                if (
+                    sp.visible &&
+                        sp.alpha > 0f &&
+                        sp.x in 0 until screenWidth &&
+                        sp.y in 0 until screenHeight &&
+                        sp.width > 0 &&
+                        sp.height > 0 &&
+                        layer.visualFrame > 0
+                )
+                    LayerStamp(layer.token, sp, layer.visualFrame)
+                else null
+            }
+        }
+    }
 
     fun listSpecs(): List<LayerSpec> = layers.values.map { it.spec }.sortedBy { it.zIndex }
 
@@ -364,30 +387,51 @@ class ExternalVideoManager(
         return VideoWindow(ClusterOutputMode.OEM_PIP, x, y, w, h)
     }
 
-    fun compositeOnto(canvas: Canvas): DrawnLayers {
+    internal fun compositeOnto(
+        canvas: Canvas,
+        snapshot: List<LayerStamp>,
+        damage: DirtyRects,
+    ): DrawnLayers {
         var drawn = 0
         var top: LayerSpec? = null
         var token: Any? = null
-        for (layer in ordered) {
+        for (item in snapshot) {
+            val sp = item.spec
+            val layer = layers[sp.layerId] ?: continue
             synchronized(layer.lock) {
-                val sp = layer.spec
+                if (layer.token !== item.token || layer.spec != sp) return@synchronized
+                // The previous composite already contains this layer outside the damage.
+                // Preserve its identity for window selection and lease checks without decoding.
                 if (
-                    !sp.visible ||
-                        sp.alpha <= 0f ||
-                        sp.x !in 0 until screenWidth ||
-                        sp.y !in 0 until screenHeight ||
-                        sp.width <= 0 ||
-                        sp.height <= 0
-                )
+                    !damage.intersects(
+                        sp.x,
+                        sp.y,
+                        sp.x + minOf(sp.width, screenWidth - sp.x),
+                        sp.y + minOf(sp.height, screenHeight - sp.y),
+                    ) && layer.latestBitmap != null
+                ) {
+                    drawn++
+                    top = sp
+                    token = layer.token
                     return@synchronized
-                val bmp = bitmap(layer) ?: return@synchronized
+                }
+                // Consume each source once for all rectangles. A newer pending frame
+                // stays queued until its whole footprint is part of the damage.
+                val bmp =
+                    (if (
+                        !damage.full &&
+                            item.frame != layer.visualFrame &&
+                            layer.latestBitmap != null
+                    )
+                        layer.latestBitmap
+                    else bitmap(layer)) ?: return@synchronized
                 if (bmp.isRecycled) return@synchronized
                 val dst =
                     RectF(
                         sp.x.toFloat(),
                         sp.y.toFloat(),
-                        (sp.x + sp.width).coerceAtMost(screenWidth).toFloat(),
-                        (sp.y + sp.height).coerceAtMost(screenHeight).toFloat(),
+                        (sp.x + sp.width.coerceAtMost(screenWidth - sp.x)).toFloat(),
+                        (sp.y + sp.height.coerceAtMost(screenHeight - sp.y)).toFloat(),
                     )
                 val srcRect =
                     android.graphics.Rect(
@@ -403,7 +447,26 @@ class ExternalVideoManager(
                     canvas.clipPath(clipPath)
                 }
                 drawPaint.alpha = (sp.alpha * 255f).toInt().coerceIn(0, 255)
-                canvas.drawBitmap(bmp, srcRect, dst, drawPaint)
+                if (damage.full) {
+                    canvas.drawBitmap(bmp, srcRect, dst, drawPaint)
+                } else {
+                    val a = damage.coordinates
+                    for (i in 0 until damage.count * 4 step 4) {
+                        if (
+                            !dst.intersects(
+                                a[i].toFloat(),
+                                a[i + 1].toFloat(),
+                                a[i + 2].toFloat(),
+                                a[i + 3].toFloat(),
+                            )
+                        )
+                            continue
+                        canvas.save()
+                        canvas.clipRect(a[i], a[i + 1], a[i + 2], a[i + 3])
+                        canvas.drawBitmap(bmp, srcRect, dst, drawPaint)
+                        canvas.restore()
+                    }
+                }
                 canvas.restore()
                 drawn++
                 top = sp

@@ -393,6 +393,7 @@ private fun ThemeLibrary(back: () -> Unit, open: (ThemePackage, Boolean) -> Unit
     val previous by Hub.previousThemeId.collectAsState()
     val active by Hub.activeTheme.collectAsState()
     var chosen by remember { mutableStateOf<ThemePackage?>(null) }
+    var inspecting by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf("") }
     var import by remember { mutableStateOf(false) }
     var dark by rememberSaveable { mutableStateOf(true) }
@@ -498,7 +499,9 @@ private fun ThemeLibrary(back: () -> Unit, open: (ThemePackage, Boolean) -> Unit
     }
     chosen?.let { pkg ->
         val id = pkg.manifest.id
-        if (confirm.isNotBlank()) {
+        if (inspecting) {
+            BakeDialog(pkg, sample) { inspecting = false }
+        } else if (confirm.isNotBlank()) {
             val action = confirm
             Confirm(
                 "$action · ${pkg.manifest.name}",
@@ -531,6 +534,7 @@ private fun ThemeLibrary(back: () -> Unit, open: (ThemePackage, Boolean) -> Unit
                         chosen = null
                         open(pkg, true)
                     }
+                    Action("性能检查") { inspecting = true }
                     Action("导出") { job { "已导出 · ${Hub.exportThemeToExternal(id).absolutePath}" } }
                     Action("删除", enabled = !repo.protected(id)) { confirm = "删除" }
                 }

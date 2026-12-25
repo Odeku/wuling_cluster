@@ -7,8 +7,21 @@ object NativeYuvConverter {
         System.loadLibrary("cluster_yuv")
     }
 
-    /** 0 = Android, 1 = experimental YUV, 2 = experimental direct RGBA. */
+    /**
+     * 0 = Android, 1 = experimental YUV, 2 = experimental direct RGBA, 3 = cached restart segments.
+     */
     external fun jpegMode(): Int
+
+    /** metrics receives the candidate count, recompressed count and identical JPEG flag. */
+    external fun encodeRestart(
+        nv21: ByteArray,
+        quality: Int,
+        stripFlags: ByteArray?,
+        output: ByteArray,
+        metrics: IntArray,
+    ): Int
+
+    external fun releaseRestart()
 
     external fun encodeTurbo(
         bitmap: Bitmap,
@@ -30,5 +43,6 @@ object NativeYuvConverter {
         outNv21: ByteArray,
         damage: IntArray? = null,
         rectCount: Int = 0,
+        stripFlags: ByteArray? = null,
     ): Boolean
 }

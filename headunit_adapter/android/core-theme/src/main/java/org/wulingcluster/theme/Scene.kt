@@ -170,6 +170,14 @@ data class TargetProfile(
 
 fun ThemeWidget.matches(state: StandardVehicleState) = VisibilityRule(this).matches(state)
 
+internal fun ThemeWidget.lampVisible(s: StandardVehicleState): Boolean =
+    (type != WidgetType.LAMP && type != WidgetType.IMAGE) ||
+        lampKey.isBlank() ||
+        lampKey == "ALL_STRIP" ||
+        lampKey == "turn_left" ||
+        lampKey == "turn_right" ||
+        s.hasLamp(lampKey)
+
 internal fun ThemeWidget.pickableAt(px: Float, py: Float): Boolean =
     !locked &&
         type != WidgetType.GROUP &&
@@ -248,89 +256,94 @@ class Scene(val theme: ThemePackage) {
 
     fun isChild(id: String, parent: String) = ancestors(id).any { it.id == parent }
 
-    internal fun visibilityInputs(id: String): Int =
-        lineage.getValue(id).fold(0) { inputs, node -> inputs or rules.getValue(node.id).inputs }
+    internal fun rulesFor(id: String): List<VisibilityRule> =
+        lineage.getValue(id).map { rules.getValue(it.id) }
 
     fun shown(w: ThemeWidget, s: StandardVehicleState): Boolean =
         w.opacity > 0 &&
             lineage.getValue(w.id).all { rules.getValue(it.id).matches(s) } &&
-            !((w.type == WidgetType.LAMP || w.type == WidgetType.IMAGE) &&
-                w.lampKey.isNotBlank() &&
-                w.lampKey != "ALL_STRIP" &&
-                w.lampKey != "turn_left" &&
-                w.lampKey != "turn_right" &&
-                !s.hasLamp(w.lampKey))
+            w.lampVisible(s)
 
     fun hits(x: Float, y: Float, state: StandardVehicleState) =
         ordered.asReversed().filter { it.pickableAt(x, y) && shown(it, state) }
 
-    fun problems(target: TargetProfile): List<String> = buildList {
-        val m = theme.manifest
-        if (m.width * target.height != target.width * m.height)
-            add("画布比例与 ${target.width}×${target.height} 不符")
-        val available = target.signals + target.lamps.keys.map { "lamp.$it" }
-        m.requiredSignals.filterNot(available::contains).forEach { add("缺少必需信号 $it") }
-        val slots = mutableSetOf<String>()
-        for (w in ordered) {
-            if (!w.visible) continue
-            val title = w.label
-            if (
-                w.type != WidgetType.GROUP &&
-                    (w.x < 0 || w.y < 0 || w.x + w.width > m.width || w.y + w.height > m.height)
-            )
-                add("$title 超出画布")
-            val arg = w.condition.substringAfter(':')
-            val valid =
-                when (w.condition.substringBefore(':')) {
-                    "on",
-                    "off" -> arg in target.lamps
-                    "lt",
-                    "gt" ->
-                        arg.substringBefore(':') in available &&
-                            arg.substringAfter(':').toFloatOrNull()?.isFinite() == true
-                    "gear" -> arg in listOf("P", "R", "N", "D")
-                    "powertrain" -> arg in listOf("EV", "PHEV")
-                    else -> w.condition in listOf("", "night", "day")
-                }
-            if (!valid) add("$title 显示条件无效")
-            if (w.type == WidgetType.GROUP) continue
-            if (w.pageFilter >= 0 && w.pageFilter !in target.pages) add("$title 分页不可用")
-            if (w.binding.isNotEmpty() && Signals.wire(w.binding) !in available)
-                add("$title 缺少信号 ${w.binding}")
-            if (w.lampKey !in listOf("", "ALL_STRIP") && w.lampKey !in target.lamps)
-                add("$title 缺少指示灯 ${w.lampKey}")
-            if (w.type == WidgetType.VIDEO_SLOT && (w.slotName.isBlank() || !slots.add(w.slotName)))
-                add("$title 槽名为空或重复")
-            if (
-                w.type in listOf(WidgetType.PROGRESS_BAR, WidgetType.ARC_GAUGE) &&
-                    (w.min >= w.max || w.binding !in Signals.numeric)
-            )
-                add("$title 数值范围或绑定无效")
-            if (w.type == WidgetType.IMAGE && w.assetDark.isBlank() && w.assetLight.isBlank())
-                add("$title 尚未选图")
-        }
-        if (
-            ordered.none { w ->
-                w.type == WidgetType.TEXT &&
-                    w.binding == "speed_kmh" &&
-                    w.topSafety &&
-                    w.opacity > 0 &&
-                    w.format.contains("%s") &&
-                    listOf(w.colorDark, w.colorLight).none {
-                        it.startsWith("#00") && it.length == 9
-                    } &&
-                    lineage.getValue(w.id).all {
-                        it.visible && it.condition.isEmpty() && it.pageFilter < 0
+    fun problems(target: TargetProfile, clipDecorations: Boolean = false): List<String> =
+        buildList {
+            val m = theme.manifest
+            if (m.width * target.height != target.width * m.height)
+                add("画布比例与 ${target.width}×${target.height} 不符")
+            val available = target.signals + target.lamps.keys.map { "lamp.$it" }
+            m.requiredSignals.filterNot(available::contains).forEach { add("缺少必需信号 $it") }
+            val slots = mutableSetOf<String>()
+            for (w in ordered) {
+                if (!w.visible) continue
+                val title = w.label
+                if (
+                    w.type != WidgetType.GROUP &&
+                        !(clipDecorations &&
+                            !w.topSafety &&
+                            w.lampKey.isEmpty() &&
+                            w.binding.isEmpty() &&
+                            w.type in
+                                listOf(WidgetType.IMAGE, WidgetType.BACKGROUND, WidgetType.TEXT)) &&
+                        (w.x < 0 || w.y < 0 || w.x + w.width > m.width || w.y + w.height > m.height)
+                )
+                    add("$title 超出画布")
+                val arg = w.condition.substringAfter(':')
+                val valid =
+                    when (w.condition.substringBefore(':')) {
+                        "on",
+                        "off" -> arg in target.lamps
+                        "lt",
+                        "gt" ->
+                            arg.substringBefore(':') in available &&
+                                arg.substringAfter(':').toFloatOrNull()?.isFinite() == true
+                        "gear" -> arg in listOf("P", "R", "N", "D")
+                        "powertrain" -> arg in listOf("EV", "PHEV")
+                        else -> w.condition in listOf("", "night", "day")
                     }
+                if (!valid) add("$title 显示条件无效")
+                if (w.type == WidgetType.GROUP) continue
+                if (w.pageFilter >= 0 && w.pageFilter !in target.pages) add("$title 分页不可用")
+                if (w.binding.isNotEmpty() && Signals.wire(w.binding) !in available)
+                    add("$title 缺少信号 ${w.binding}")
+                if (w.lampKey !in listOf("", "ALL_STRIP") && w.lampKey !in target.lamps)
+                    add("$title 缺少指示灯 ${w.lampKey}")
+                if (
+                    w.type == WidgetType.VIDEO_SLOT &&
+                        (w.slotName.isBlank() || !slots.add(w.slotName))
+                )
+                    add("$title 槽名为空或重复")
+                if (
+                    w.type in listOf(WidgetType.PROGRESS_BAR, WidgetType.ARC_GAUGE) &&
+                        (w.min >= w.max || w.binding !in Signals.numeric)
+                )
+                    add("$title 数值范围或绑定无效")
+                if (w.type == WidgetType.IMAGE && w.assetDark.isBlank() && w.assetLight.isBlank())
+                    add("$title 尚未选图")
             }
-        )
-            add("请保留常显、视频置顶的车速数字")
-    }
+            if (
+                ordered.none { w ->
+                    w.type == WidgetType.TEXT &&
+                        w.binding == "speed_kmh" &&
+                        w.topSafety &&
+                        w.opacity > 0 &&
+                        w.format.contains("%s") &&
+                        listOf(w.colorDark, w.colorLight).none {
+                            it.startsWith("#00") && it.length == 9
+                        } &&
+                        lineage.getValue(w.id).all {
+                            it.visible && it.condition.isEmpty() && it.pageFilter < 0
+                        }
+                }
+            )
+                add("请保留常显、视频置顶的车速数字")
+        }
 }
 
 fun ThemePackage.forDisplay(target: TargetProfile): ThemePackage {
     val source = variant(target.id)
-    val errors = source.scene.problems(target)
+    val errors = source.scene.problems(target, clipDecorations = true)
     require(errors.isEmpty()) { errors.take(4).joinToString(" · ") }
     if (source.manifest.width == target.width && source.manifest.height == target.height)
         return source

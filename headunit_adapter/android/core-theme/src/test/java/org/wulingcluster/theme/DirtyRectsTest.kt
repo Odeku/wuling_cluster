@@ -28,7 +28,7 @@ class DirtyRectsTest {
     private fun node(id: String, binding: String) =
         ThemeWidget(id, id, WidgetType.TEXT, 0, 0, 160, 42, binding = binding)
 
-    private fun changed(view: LiveScene) = buildList { view.dirtyWidgets { add(it.id) } }
+    private fun changed(view: LiveScene) = buildList { view.dirtyWidgets { w, _, _ -> add(w.id) } }
 
     @Test
     fun signalIndexTracksNestedThresholdsAndCompositeValues() {
@@ -53,7 +53,9 @@ class DirtyRectsTest {
         assertFalse(scene.normal.any { it.id == "child" })
         s = s.copy(speedKmh = 11)
         assertTrue(scene.update(s, 100))
-        assertTrue(scene.repaintAll)
+        assertFalse(scene.repaintAll)
+        assertEquals(listOf("child"), changed(scene))
+        scene.dirtyWidgets { _, visible, toggled -> assertTrue(visible && toggled) }
         assertTrue(scene.normal.any { it.id == "child" })
         s = s.copy(powerKw = 12, evRangeKm = 50, tripKm = 20.5)
         assertTrue(scene.update(s, 200))
@@ -61,6 +63,12 @@ class DirtyRectsTest {
         assertEquals(setOf("kw", "soc", "odo"), changed(scene).toSet())
         assertFalse(scene.update(s.copy(uptimeMs = 400), 400))
         assertTrue(changed(scene).isEmpty())
+        s = s.copy(speedKmh = 5)
+        assertTrue(scene.update(s, 500))
+        assertFalse(scene.repaintAll)
+        assertEquals(listOf("child"), changed(scene))
+        scene.dirtyWidgets { _, visible, toggled -> assertTrue(!visible && toggled) }
+        assertFalse(scene.normal.any { it.id == "child" })
     }
 
     @Test

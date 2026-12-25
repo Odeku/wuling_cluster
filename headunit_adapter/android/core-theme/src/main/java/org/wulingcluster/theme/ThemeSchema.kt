@@ -229,6 +229,10 @@ data class ThemePackage(
 ) {
     val scene by lazy { Scene(this) }
 
+    // Derived state belongs only to this immutable package. Editing/copying or exporting
+    // never carries a previous device's projection into the new document.
+    @Volatile internal var baked: BakedScene? = null
+
     fun findVideoSlot(slotName: String = "center"): ThemeWidget? =
         scene.ordered.firstOrNull {
             it.type == WidgetType.VIDEO_SLOT &&

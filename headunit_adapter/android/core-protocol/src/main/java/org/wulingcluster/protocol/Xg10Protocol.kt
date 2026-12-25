@@ -30,6 +30,7 @@ object Xg10Protocol {
     const val CAPTURE_FLAG_REFRESHED = 0x0001
 
     const val ERR_OK = 0
+    const val ERR_UNSUPPORTED = 2
     const val ERR_BUSY = 3
     const val ERR_NO_SESSION = 4
     const val ERR_BAD_FRAME = 7

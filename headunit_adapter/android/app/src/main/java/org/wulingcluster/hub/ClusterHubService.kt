@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -78,6 +79,19 @@ class ClusterHubService : Service() {
             ClusterHubConstants.ACTION_VIDEO_SERVICE -> videoBinder
             else -> dataBinder
         }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW &&
+            level != ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            ClusterHubRuntime.compositor.trimMemory()
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        ClusterHubRuntime.compositor.trimMemory()
     }
 
     override fun onDestroy() {

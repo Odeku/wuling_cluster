@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Optional benchmark dependency only. Keep archives and ABI-specific libraries out of git.
+# ARM restart encoder and comparison backends. Keep build artifacts out of git.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -29,4 +29,4 @@ done
 cp "libjpeg-turbo-$ver/src/turbojpeg.h" .
 cp "libjpeg-turbo-$ver/LICENSE.md" "libjpeg-turbo-$ver/README.ijg" notices/
 echo 'This software is based in part on the work of the Independent JPEG Group.' > notices/NOTICE.txt
-printf 'Use -PclusterTurboDir="%s" -PclusterJpeg=yuv or -PclusterJpeg=rgba\n' "$out"
+printf 'Prepared %s. Build with -PclusterJpeg=restart to require incremental encoding.\n' "$out"

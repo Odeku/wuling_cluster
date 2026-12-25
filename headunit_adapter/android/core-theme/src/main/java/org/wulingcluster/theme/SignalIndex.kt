@@ -80,10 +80,11 @@ internal enum class Input {
 }
 
 internal class VisibilityRule(private val w: ThemeWidget) {
-    private val op = w.condition.substringBefore(':')
-    private val arg = w.condition.substringAfter(':')
-    private val key = if (op == "lt" || op == "gt") Signals.legacy(arg.substringBefore(':')) else ""
-    private val threshold = if (key.isNotEmpty()) arg.substringAfter(':').toFloatOrNull() else null
+    val op = w.condition.substringBefore(':')
+    val arg = w.condition.substringAfter(':')
+    val key = if (op == "lt" || op == "gt") Signals.legacy(arg.substringBefore(':')) else ""
+    val page = w.pageFilter
+    val threshold = if (key.isNotEmpty()) arg.substringAfter(':').toFloatOrNull() else null
     val inputs =
         when (op) {
             "on",
@@ -115,17 +116,17 @@ internal class VisibilityRule(private val w: ThemeWidget) {
 }
 
 /** Precomputed reverse index. Parent visibility is part of each child's dependencies. */
-internal class SignalIndex(scene: Scene) {
+internal class SignalIndex(nodes: List<BakedNode>) {
     private val all = BitSet()
     private val subscribers = Array(Input.entries.size) { BitSet() }
     val speed = BitSet()
     val power = BitSet()
 
     init {
-        for ((i, w) in scene.ordered.withIndex()) {
-            if (w.type == WidgetType.GROUP || w.type == WidgetType.VIDEO_SLOT) continue
+        for ((i, node) in nodes.withIndex()) {
+            val w = node.widget
             all.set(i)
-            var bits = scene.visibilityInputs(w.id)
+            var bits = node.inputs
             if (w.lampKey.isNotEmpty()) bits = bits or Input.LAMPS.bit
             if (w.type == WidgetType.PAGE_CARD) bits = -1
             when (w.binding) {

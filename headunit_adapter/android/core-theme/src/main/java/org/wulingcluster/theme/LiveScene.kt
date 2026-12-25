@@ -12,15 +12,22 @@ import org.wulingcluster.sdk.StandardVehicleState
  * intentionally not render keys. Visibility includes all ancestor conditions.
  */
 class LiveScene(val theme: ThemePackage) {
-    private val nodes = theme.scene.ordered
-    private val index = SignalIndex(theme.scene)
+    internal val compiled = theme.baked ?: ThemeCompiler.compile(theme)
+    private val nodes = compiled.nodes
+    private val index = compiled.index
+    private val eligible = BitSet()
+    private val drawable = BitSet()
+    private val hits = BitSet()
     private val candidates = BitSet()
     internal val dirty = BitSet()
     internal var repaintAll = true
         private set
 
-    private val visible = BooleanArray(nodes.size)
+    private val visible = BitSet()
+    private val visibilityChanges = BitSet()
     internal val base = ArrayList<ThemeWidget>()
+    internal val tracks = ArrayList<ThemeWidget>()
+    private val baked = BitSet()
     internal val normal = ArrayList<ThemeWidget>()
     internal val safety = ArrayList<ThemeWidget>()
     internal var baseDirty = true
@@ -28,6 +35,15 @@ class LiveScene(val theme: ThemePackage) {
     internal var power = 0f
     internal var frameTime = 0L
     private var last: StandardVehicleState? = null
+    internal var previous: StandardVehicleState? = null
+        private set
+
+    internal var previousSpeed = 0f
+        private set
+
+    internal var previousPower = 0f
+        private set
+
     private var speedVisible = false
     private var powerVisible = false
     private var speedContinuous = false
@@ -39,8 +55,36 @@ class LiveScene(val theme: ThemePackage) {
     var nextBlink = Long.MAX_VALUE
         private set
 
-    private fun project(s: StandardVehicleState) {
+    private fun selectLayout(s: StandardVehicleState) {
+        val layout = compiled.layout(s.curPage, s.themeDark)
+        eligible.clear()
+        visible.clear()
         base.clear()
+        tracks.clear()
+        baked.clear()
+        for (i in nodes.indices) {
+            when (layout[i]) {
+                Layer.ABSENT,
+                Layer.COVERED -> continue
+                Layer.BASE -> {
+                    base.add(nodes[i].widget)
+                    baked.set(i)
+                }
+                Layer.TRACK -> tracks.add(nodes[i].widget)
+                Layer.DRAW -> Unit
+            }
+            eligible.set(i)
+        }
+        baseDirty = true
+    }
+
+    internal fun intersecting(damage: DirtyRects): BitSet {
+        compiled.grid.query(damage, hits)
+        hits.and(drawable)
+        return hits
+    }
+
+    private fun project(s: StandardVehicleState) {
         normal.clear()
         safety.clear()
         blinking.clear()
@@ -48,18 +92,15 @@ class LiveScene(val theme: ThemePackage) {
         powerVisible = false
         speedContinuous = false
         powerContinuous = false
-        for ((i, w) in nodes.withIndex()) {
-            if (!visible[i]) continue
-            // Cache only the contiguous, opaque-backed prefix. Never reorder a static
-            // decoration above or below a dynamic node or the external video layer.
-            when {
-                w.topSafety -> safety.add(w)
-                normal.isEmpty() &&
-                    (w.type == WidgetType.BACKGROUND ||
-                        w.type == WidgetType.IMAGE ||
-                        (w.type == WidgetType.TEXT && w.binding.isEmpty())) -> base.add(w)
-                else -> normal.add(w)
-            }
+        drawable.clear()
+        drawable.or(visible)
+        drawable.andNot(baked)
+        var cursor = drawable.nextSetBit(0)
+        while (cursor >= 0) {
+            val i = cursor
+            cursor = drawable.nextSetBit(i + 1)
+            val w = nodes[i].widget
+            if (w.topSafety) safety.add(w) else normal.add(w)
             if (w.type == WidgetType.LAMP && w.blinkMs > 0 && s.hasLamp(w.lampKey)) blinking.add(i)
             if (w.binding == "speed_kmh") {
                 speedVisible = true
@@ -80,33 +121,36 @@ class LiveScene(val theme: ThemePackage) {
         var changed =
             reset || old == null || s.themeDark != old.themeDark || s.curPage != old.curPage
         repaintAll = changed
+        previous = old
+        previousSpeed = speed
+        previousPower = power
         dirty.clear()
+        visibilityChanges.clear()
+        if (changed) selectLayout(s)
         if (old !== s || reset) {
             var rebuild = changed
-            var prefixChanged = changed
             index.select(candidates, old, s, changed)
+            candidates.and(eligible)
             var cursor = candidates.nextSetBit(0)
             while (cursor >= 0) {
                 val i = cursor
                 cursor = candidates.nextSetBit(i + 1)
-                val w = nodes[i]
-                val shown = theme.scene.shown(w, s)
+                val w = nodes[i].widget
+                val shown = nodes[i].enabled(s)
                 if (visible[i] != shown) {
                     visible[i] = shown
-                    repaintAll = true
+                    visibilityChanges.set(i)
+                    dirty.set(i)
                     changed = true
                     rebuild = true
-                    if (!w.topSafety) prefixChanged = true
                 }
                 if (shown && old != null && contentChanged(w, old, s)) {
                     dirty.set(i)
-                    if (w.type == WidgetType.IMAGE && !w.topSafety) prefixChanged = true
                     changed = true
                     if (w.type == WidgetType.LAMP && w.blinkMs > 0) rebuild = true
                 }
             }
             if (rebuild) project(s)
-            if (prefixChanged) baseDirty = true
         }
 
         val beforeSpeed = speed
@@ -123,7 +167,7 @@ class LiveScene(val theme: ThemePackage) {
 
         nextBlink = Long.MAX_VALUE
         for (i in blinking) {
-            val w = nodes[i]
+            val w = nodes[i].widget
             val phase = now / w.blinkMs
             if ((phase xor (frameTime / w.blinkMs)) and 1L != 0L) dirty.set(i)
             nextBlink = min(nextBlink, (phase + 1) * w.blinkMs)
@@ -133,10 +177,14 @@ class LiveScene(val theme: ThemePackage) {
         return changed || !dirty.isEmpty
     }
 
-    internal fun dirtyWidgets(visit: (ThemeWidget) -> Unit) {
+    /** A disappearing node still owns pixels on the previous canvas. */
+    internal fun dirtyWidgets(
+        visit: (widget: ThemeWidget, shown: Boolean, toggled: Boolean) -> Unit
+    ) {
         var i = dirty.nextSetBit(0)
         while (i >= 0) {
-            if (visible[i]) visit(nodes[i])
+            if (visible[i] || visibilityChanges[i])
+                visit(nodes[i].widget, visible[i], visibilityChanges[i])
             i = dirty.nextSetBit(i + 1)
         }
     }

@@ -53,6 +53,7 @@ class F510sAdapter(
                 allowCoreThreadTimeOut(true)
             }
     private val header = ByteBuffer.allocate(Xg10Protocol.HDR_SIZE)
+    private val probe = RestartProbe()
     private var firstFrame: Int? = null
     private var firstFrameConfirmed = false
 
@@ -251,12 +252,23 @@ class F510sAdapter(
         return send10010(Xg10Protocol.MSG_PING)
     }
 
+    @Synchronized
+    override fun mayEncodeRestart(sample: VehicleSample): Boolean {
+        val current = telemetry.current(elapsedMs()) ?: return false
+        // Unknown gear bytes have a display fallback of P. Never use that to authorize a probe.
+        return probe.status.permits(current.state) &&
+            probe.status.permits(sample.state) &&
+            (probe.status == RestartSupport.ACCEPTED ||
+                previousPayload?.get(16 + 0x3c) == 'P'.code.toByte())
+    }
+
     override fun sendVideoFrame(
         session: Int,
         sample: VehicleSample,
         jpegBytes: ByteArray,
         wantAck: Boolean,
         length: Int,
+        restart: Boolean,
     ): Boolean {
         val seq: Int
         val flags: Int
@@ -267,9 +279,21 @@ class F510sAdapter(
                     length !in 16..minOf(jpegBytes.size, Xg10Protocol.MAX_JPEG_BYTES)
             )
                 return false
+            if (
+                restart &&
+                    (window?.mode != ClusterOutputMode.FULL_THEME || !mayEncodeRestart(sample))
+            )
+                return false
             seq = seq10010.getAndIncrement()
+            if (restart) {
+                probe.sent(session, seq, elapsedMs())
+                publishRestartSupport()
+            }
             if (firstFrame == null) firstFrame = seq
-            flags = if (wantAck || !firstFrameConfirmed) Xg10Protocol.FLAG_WANT_ACK else 0
+            flags =
+                if (wantAck || !firstFrameConfirmed || probe.status == RestartSupport.PROBING)
+                    Xg10Protocol.FLAG_WANT_ACK
+                else 0
         }
         // Never hold the vehicle-state monitor across a potentially blocking JPEG write.
         // The single writer rechecks the session under the wire lock before emitting bytes.
@@ -288,9 +312,22 @@ class F510sAdapter(
 
     @Synchronized override fun currentSample(): VehicleSample? = telemetry.current(elapsedMs())
 
+    private fun publishRestartSupport() {
+        if (probe.status == linkRef.get().restartSupport) return
+        updateLink { it.copy(restartSupport = probe.status) }
+        if (probe.status == RestartSupport.DISABLED)
+            listener.onProtocolLog("warn", "分段 JPEG 未获确认，已切回常规编码")
+        else if (probe.status == RestartSupport.ACCEPTED)
+            listener.onProtocolLog("ok", "仪表已确认分段 JPEG 解码")
+    }
+
     @Synchronized
     private fun checkTimeouts() {
         val now = elapsedMs()
+        if (probe.status == RestartSupport.PROBING) {
+            if (probe.expire(now, activeSession)) stopSession()
+            publishRestartSupport()
+        }
         val dt = now - fpsWindowStart
         if (activeSession != null && dt >= 1000L) {
             val fps = fpsWindowFrames * 1000f / dt
@@ -409,6 +446,7 @@ class F510sAdapter(
                 return
             }
             resetControl()
+            probe.connected()
             sock10010 = sock
             out10010 = BufferedOutputStream(sock.getOutputStream(), 128 * 1024)
             gateRestoreSentThisConn = false
@@ -418,6 +456,7 @@ class F510sAdapter(
             updateLink {
                 it.copy(
                     port10010Connected = true,
+                    restartSupport = probe.status,
                     remote10010 = remote,
                     vehicleFresh = false,
                     animDone = false,
@@ -564,6 +603,8 @@ class F510sAdapter(
             Xg10Protocol.MSG_VIDEO_MJPEG -> {
                 val start = activeSession ?: return
                 if (seq - start <= 0) return
+                probe.acknowledge(start, seq, error)
+                publishRestartSupport()
                 if (ok && seq == firstFrame) firstFrameConfirmed = true
                 if (error == Xg10Protocol.ERR_DECODE_FAIL || error == Xg10Protocol.ERR_BAD_FRAME)
                     updateLink { it.copy(rejectedSession = start) }

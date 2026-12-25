@@ -17,6 +17,26 @@ class DirtyRects(private val width: Int, private val height: Int) {
         full = all
     }
 
+    fun intersects(left: Int, top: Int, right: Int, bottom: Int): Boolean {
+        if (full) return true
+        val a = coordinates
+        for (i in 0 until count * 4 step 4) {
+            if (left < a[i + 2] && right > a[i] && top < a[i + 3] && bottom > a[i + 1])
+                return true
+        }
+        return false
+    }
+
+    internal fun contains(left: Int, top: Int, right: Int, bottom: Int): Boolean {
+        if (full) return true
+        val a = coordinates
+        for (i in 0 until count * 4 step 4) {
+            if (left >= a[i] && right <= a[i + 2] && top >= a[i + 1] && bottom <= a[i + 3])
+                return true
+        }
+        return false
+    }
+
     fun add(x0: Int, y0: Int, x1: Int, y1: Int) {
         if (full) return
         var left = x0.coerceIn(0, width) and -16

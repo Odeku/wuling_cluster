@@ -32,7 +32,7 @@ class LiveSceneTest {
     }
 
     @Test
-    fun staticPrefixPreservesLayerOrderAndNestedVisibility() {
+    fun conditionalParentChangesOnlyTheOverlay() {
         val view =
             scene(
                 node("parent", WidgetType.GROUP).copy(condition = "gear:D"),
@@ -50,8 +50,12 @@ class LiveSceneTest {
         assertTrue(view.update(s.copy(powerKw = 1), 150))
         assertFalse(view.baseDirty)
         assertTrue(view.update(s.copy(gear = "D"), 200))
-        assertTrue(view.baseDirty)
-        assertEquals(listOf("wall", "car"), view.base.map { it.id })
+        assertFalse(view.baseDirty)
+        assertEquals(listOf("wall"), view.base.map { it.id })
+        assertEquals(listOf("car", "gauge", "mask"), view.normal.map { it.id })
+        val touched = mutableListOf<String>()
+        view.dirtyWidgets { w, _, _ -> touched.add(w.id) }
+        assertTrue("car" in touched)
         view.baseDirty = false
         assertTrue(view.update(s.copy(gear = "D", themeDark = !s.themeDark), 230))
         assertTrue(view.baseDirty)
@@ -90,12 +94,17 @@ class LiveSceneTest {
     }
 
     @Test
-    fun lampImagesAlsoInvalidateTheCachedBackground() {
+    fun lampImagesUpdateWithoutInvalidatingTheCachedBackground() {
         val view = scene(node("turn", WidgetType.IMAGE).copy(lampKey = "turn_left"))
         view.update(s, 0)
         view.baseDirty = false
         assertTrue(view.update(s.copy(activeLamps = listOf("turn_left")), 100))
-        assertTrue(view.baseDirty)
+        assertFalse(view.baseDirty)
+        assertTrue(view.base.isEmpty())
+        assertEquals("turn", view.normal.single().id)
+        assertEquals(1, view.dirty.cardinality())
+        assertTrue(view.update(s, 200))
+        assertFalse(view.baseDirty)
     }
 
     @Test

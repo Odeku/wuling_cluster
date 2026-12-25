@@ -8,7 +8,8 @@ import java.nio.file.StandardCopyOption
 import java.util.UUID
 import org.wulingcluster.sdk.StandardVehicleState
 
-class ThemeRepository(context: Context) {
+class ThemeRepository(context: Context, private val target: TargetProfile? = null) {
+    private val bakeDir = File(context.cacheDir, "theme-bakes")
     private val root = File(context.filesDir, "themes")
     private val archive = ThemeArchive(root, ::inspect)
     private val prefs = context.getSharedPreferences("cluster_theme_prefs", Context.MODE_PRIVATE)
@@ -57,8 +58,13 @@ class ThemeRepository(context: Context) {
     }
 
     private fun inspect(file: File) {
+        inspectAsset(file)
+    }
+
+    private fun inspectAsset(file: File): ImageInfo? {
         if (file.extension.lowercase() in listOf("ttf","otf")) {
             FontAsset.load(file)
+            return null
         } else {
             val opt = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.path, opt)
@@ -66,9 +72,14 @@ class ThemeRepository(context: Context) {
                 opt.outWidth.toLong() * opt.outHeight <= 8_388_608 && opt.outMimeType in listOf("image/png","image/jpeg","image/webp")) {
                 "图片无效或超过 800 万像素"
             }
+            val width = opt.outWidth
+            val height = opt.outHeight
             opt.inJustDecodeBounds = false
             opt.inSampleSize = 4
-            requireNotNull(BitmapFactory.decodeFile(file.path, opt)) { "图片解码失败" }.recycle()
+            val probe = requireNotNull(BitmapFactory.decodeFile(file.path, opt)) { "图片解码失败" }
+            return try {
+                ImageInfo(width,height,!probe.hasAlpha())
+            } finally { probe.recycle() }
         }
     }
 
@@ -100,8 +111,51 @@ class ThemeRepository(context: Context) {
         } finally { temp.delete() }
     }
 
-    @Synchronized fun importThemeZip(input: InputStream) = archive.importZip(input)
-    fun check(pkg: ThemePackage) = archive.checkResources(pkg)
+    @Synchronized fun importThemeZip(input: InputStream) = archive.importZip(input).also(::prewarm)
+
+    /** Incomplete drafts and variants for a different vehicle remain editable. */
+    fun prewarm(pkg: ThemePackage) {
+        val profile = target ?: return
+        runCatching { check(pkg.forDisplay(profile)) }
+    }
+
+    private fun inspectAssets(pkg: ThemePackage): Map<String, ImageInfo> {
+        val images = mutableMapOf<String,ImageInfo>()
+        val rootDir = File(pkg.rootDirPath)
+        archive.checkResources(pkg) { file ->
+            inspectAsset(file)?.let { images[file.relativeTo(rootDir).invariantSeparatorsPath] = it }
+        }
+        return images
+    }
+
+    private fun compile(pkg: ThemePackage, images: Map<String,ImageInfo>): BakedScene {
+        val cache = runCatching {
+            BakeCache.create(bakeDir,pkg,target?.id ?: pkg.manifest.modelId,
+                android.os.Build.FINGERPRINT + "/" + android.os.LocaleList.getDefault().toLanguageTags())
+        }.getOrNull()
+        return ThemeCompiler.compile(pkg,images,cache)
+    }
+
+    fun check(pkg: ThemePackage) {
+        pkg.baked = compile(pkg, inspectAssets(pkg))
+    }
+
+    /** Analyze the editor snapshot, even when an incomplete draft cannot yet be applied. */
+    fun diagnose(pkg: ThemePackage, preview: StandardVehicleState): BakeReport {
+        val issues = mutableListOf<String>()
+        val profile = target
+        val projected = if (profile == null) pkg else runCatching { pkg.forDisplay(profile) }
+            .getOrElse {
+                issues.add(it.message ?: "当前草稿还不能应用")
+                pkg
+            }
+        val images = runCatching { inspectAssets(projected) }.getOrElse {
+            issues.add(it.message ?: "请检查主题素材")
+            emptyMap()
+        }
+        val plan = if (issues.isEmpty()) compile(projected, images) else ThemeCompiler.compile(projected,images)
+        return plan.report(projected,preview,images,issues)
+    }
 
     fun exportThemeZip(id: String, outputFile: File) {
         val pkg = getTheme(id)

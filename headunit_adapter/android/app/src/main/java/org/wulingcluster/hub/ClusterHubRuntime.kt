@@ -135,7 +135,7 @@ object ClusterHubRuntime {
     fun init(context: Context, device: PlatformAdapter = AndroidHeadUnit(context.applicationContext)) {
         if (initialized) return
         appContext = context.applicationContext
-        themeRepo = ThemeRepository(appContext)
+        themeRepo = ThemeRepository(appContext, device.profile)
         platform = device
         val profile = platform.profile
 

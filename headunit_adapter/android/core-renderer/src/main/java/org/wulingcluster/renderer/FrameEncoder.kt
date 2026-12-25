@@ -5,13 +5,12 @@ import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.graphics.YuvImage
 import java.io.ByteArrayOutputStream
+import org.wulingcluster.protocol.ClusterOutputMode
 import org.wulingcluster.protocol.VideoWindow
 import org.wulingcluster.protocol.Xg10Protocol
 import org.wulingcluster.theme.DirtyRects
 
-/**
- * Worker-owned encoder. JPEGs are always complete. Only the input pixel conversion is incremental.
- */
+/** Worker-owned encoder. One NV21 buffer holds the last complete converted frame. */
 internal class FrameEncoder(private val bitmap: Bitmap) {
     private class JpegBuffer : ByteArrayOutputStream(96 * 1024) {
         val bytes
@@ -19,34 +18,75 @@ internal class FrameEncoder(private val bitmap: Bitmap) {
     }
 
     private val jpegMode = NativeYuvConverter.jpegMode()
-    private val turbo = if (jpegMode != 0) ByteArray(Xg10Protocol.MAX_JPEG_BYTES) else null
-    private val jpeg = JpegBuffer()
-    private val nv21 = ByteArray(bitmap.width * bitmap.height * 3 / 2)
+    val restartAvailable = jpegMode == 3
+    var restart = false
+        private set
+
+    var duplicate = false
+        private set
+
+    private val metrics = IntArray(3)
+    private val stripFlags = ByteArray(120)
+    private var restartBase = false
+    private var previousQuality = 0
+    private var turbo: ByteArray? = null
+    private var jpeg: JpegBuffer? = null
+    private var nv21 = ByteArray(0)
     private var nvCurrent = false
-    private var partialConversion = false
     private var cachedWindow: VideoWindow? = null
-    var bytes: ByteArray = jpeg.bytes
+    private val damage = IntArray(8 * 4)
+    private var rectCount = 0
+    private var partial = false
+    var bytes: ByteArray = ByteArray(0)
         private set
 
     var length = 0
         private set
 
-    fun invalidate(damage: DirtyRects) {
-        // Damage is relative to the immediately preceding canvas. It may have been
-        // preview-only, or rendered while START was still awaiting its ACK.
-        partialConversion = nvCurrent && !damage.full
+    /** Only a complete full-theme conversion can back a scratch-only RGBA canvas. */
+    val canUseScratch: Boolean
+        get() =
+            nvCurrent &&
+                jpegMode != 2 &&
+                cachedWindow?.let {
+                    it.mode == ClusterOutputMode.FULL_THEME &&
+                        it.x == 0 &&
+                        it.y == 0 &&
+                        it.width == bitmap.width &&
+                        it.height == bitmap.height
+                } == true
+
+    fun invalidate(next: DirtyRects) {
+        // Keep a private copy until encoded. A no-op scene update may reuse DirtyRects
+        // while the previous frame is still waiting for START or an active source.
+        rectCount = if (next.full) 0 else next.count
+        if (rectCount > 0) next.coordinates.copyInto(damage, endIndex = rectCount * 4)
+        partial = nvCurrent && rectCount > 0
+        if (!partial) restartBase = false
         nvCurrent = false
     }
 
-    private fun convert(window: VideoWindow, damage: DirtyRects): Boolean {
+    /** Called only on the owning worker. Do not drop the canonical pixels while projecting. */
+    fun releaseCompression() {
+        if (restartAvailable && turbo != null) NativeYuvConverter.releaseRestart()
+        restartBase = false
+        turbo = null
+        jpeg = null
+        bytes = ByteArray(0)
+        length = 0
+    }
+
+    private fun convert(window: VideoWindow, track: Boolean): Boolean {
         if (nvCurrent && cachedWindow == window) return true
-        val partial =
-            partialConversion &&
+        val incremental =
+            partial &&
                 cachedWindow == window &&
                 window.x == 0 &&
                 window.y == 0 &&
                 window.width == bitmap.width &&
                 window.height == bitmap.height
+        val size = window.width * window.height * 3 / 2
+        if (nv21.size != size) nv21 = ByteArray(size)
         nvCurrent =
             NativeYuvConverter.bitmapRgbaToNv21(
                 bitmap,
@@ -55,41 +95,88 @@ internal class FrameEncoder(private val bitmap: Bitmap) {
                 window.width,
                 window.height,
                 nv21,
-                damage.coordinates,
-                if (partial) damage.count else 0,
+                damage,
+                if (incremental) rectCount else 0,
+                if (track) stripFlags else null,
             )
         cachedWindow = if (nvCurrent) window else null
         return nvCurrent
     }
 
-    /** The returned bytes remain owned by this encoder and must be consumed synchronously. */
-    fun encode(window: VideoWindow, quality: Int, damage: DirtyRects, stats: Performance): Boolean {
+    /** Returned bytes remain owned by this encoder and must be consumed synchronously. */
+    fun encode(
+        window: VideoWindow,
+        quality: Int,
+        stats: Performance,
+        allowRestart: Boolean,
+        probe: Boolean,
+    ): Boolean {
         val start = System.nanoTime()
-        if (jpegMode != 2 && !convert(window, damage)) return false
+        restart = false
+        duplicate = false
+        val useRestart =
+            restartAvailable &&
+                allowRestart &&
+                window.mode == ClusterOutputMode.FULL_THEME &&
+                window.width == 1280 &&
+                window.height == 480 &&
+                window.x == 0 &&
+                window.y == 0 &&
+                (probe || rectCount > 0)
+        val patch =
+            useRestart &&
+                !probe &&
+                restartBase &&
+                previousQuality == quality &&
+                cachedWindow == window &&
+                partial &&
+                !nvCurrent
+        restartBase = false
+        previousQuality = quality
+        if (jpegMode != 2 && !convert(window, patch)) return false
         val converted = System.nanoTime()
-        length =
-            if (turbo != null)
-                NativeYuvConverter.encodeTurbo(
-                    bitmap,
-                    nv21,
-                    window.x,
-                    window.y,
-                    window.width,
-                    window.height,
-                    quality,
-                    turbo,
-                )
-            else 0
-        if (length > 0 && turbo != null) {
-            bytes = turbo
-        } else {
-            if (!convert(window, damage)) return false
-            jpeg.reset()
+        length = 0
+        if (useRestart || jpegMode == 1 || jpegMode == 2) {
+            val output = turbo ?: ByteArray(Xg10Protocol.MAX_JPEG_BYTES).also { turbo = it }
+            if (useRestart) {
+                length =
+                    NativeYuvConverter.encodeRestart(
+                        nv21,
+                        quality,
+                        if (patch) stripFlags else null,
+                        output,
+                        metrics,
+                    )
+                restart = length > 0
+                restartBase = restart
+                if (restart) {
+                    duplicate = patch && metrics[2] != 0
+                    stats.restart(patch, metrics[0], metrics[1])
+                }
+            } else {
+                length =
+                    NativeYuvConverter.encodeTurbo(
+                        bitmap,
+                        nv21,
+                        window.x,
+                        window.y,
+                        window.width,
+                        window.height,
+                        quality,
+                        output,
+                    )
+            }
+            if (length > 0) bytes = output
+        }
+        if (length <= 0) {
+            if (!convert(window, false)) return false
+            val buffer = jpeg ?: JpegBuffer().also { jpeg = it }
+            buffer.reset()
             val image = YuvImage(nv21, ImageFormat.NV21, window.width, window.height, null)
-            if (!image.compressToJpeg(Rect(0, 0, window.width, window.height), quality, jpeg))
+            if (!image.compressToJpeg(Rect(0, 0, window.width, window.height), quality, buffer))
                 return false
-            bytes = jpeg.bytes
-            length = jpeg.size()
+            bytes = buffer.bytes
+            length = buffer.size()
         }
         stats.encode(converted - start, System.nanoTime() - converted)
         return true

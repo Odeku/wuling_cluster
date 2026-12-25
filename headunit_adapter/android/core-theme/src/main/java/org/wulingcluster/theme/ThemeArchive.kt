@@ -108,7 +108,7 @@ class ThemeArchive(private val root: File, private val inspect: (File) -> Unit =
         return pkg
     }
 
-    fun checkResources(pkg: ThemePackage) {
+    fun checkResources(pkg: ThemePackage, verify: (File) -> Unit = inspect) {
         val base = File(pkg.rootDirPath)
         pkg.widgets.forEach { w ->
             require(w.fontPath.isEmpty() || w.fontPath.startsWith("fonts/")) { "字体引用无效" }
@@ -118,7 +118,7 @@ class ThemeArchive(private val root: File, private val inspect: (File) -> Unit =
             require(isAsset(path)) { "不支持的素材路径 $path" }
             val file = base.child(path)
             require(file.isFile) { "缺少资源 $path" }
-            inspect(file)
+            verify(file)
         }
     }
 

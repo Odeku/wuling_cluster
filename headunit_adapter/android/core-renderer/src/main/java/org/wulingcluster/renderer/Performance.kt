@@ -18,6 +18,12 @@ data class RenderStats(
     val writeMs: Float = 0f,
     val longestWriteMs: Float = 0f,
     val pingCount: Int = 0,
+    val restartFrames: Int = 0,
+    val patchFrames: Int = 0,
+    val partialFrames: Int = 0,
+    val candidateStrips: Int = 0,
+    val encodedStrips: Int = 0,
+    val skippedFrames: Int = 0,
 )
 
 /** Mutated on the compositor thread except for the atomic telemetry counter. */
@@ -38,6 +44,20 @@ internal class Performance(private val inputs: AtomicInteger, now: Long) {
     private var maxWriteNs = 0L
     var previews = 0
     var pings = 0
+    private var restarts = 0
+    private var patches = 0
+    var partial = 0
+
+    var skipped = 0
+    private var candidates = 0
+    private var encoded = 0
+
+    fun restart(patch: Boolean, considered: Int, changed: Int) {
+        candidates += considered
+        encoded += changed
+        restarts++
+        if (patch) patches++
+    }
 
     private fun gcTotal() = Debug.getRuntimeStat("art.gc.gc-count")?.toIntOrNull() ?: 0
 
@@ -76,6 +96,12 @@ internal class Performance(private val inputs: AtomicInteger, now: Long) {
                 writeNs / 1e6f / writes.coerceAtLeast(1),
                 maxWriteNs / 1e6f,
                 pings,
+                restarts,
+                patches,
+                partial,
+                candidates,
+                encoded,
+                skipped,
             )
         cpu = nextCpu
         gc = nextGc
@@ -85,6 +111,12 @@ internal class Performance(private val inputs: AtomicInteger, now: Long) {
         writes = 0
         previews = 0
         pings = 0
+        restarts = 0
+        patches = 0
+        partial = 0
+        candidates = 0
+        encoded = 0
+        skipped = 0
         drawNs = 0
         convertNs = 0
         encodeNs = 0

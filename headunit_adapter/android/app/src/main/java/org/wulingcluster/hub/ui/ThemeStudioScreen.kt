@@ -71,7 +71,10 @@ fun ThemeStudioScreen(initial: ThemePackage, back: () -> Unit, applied: () -> Un
             try {
                 withContext(Dispatchers.IO) {
                     Hub.themeRepo.saveTheme(doc)
-                    if (apply) Hub.selectTheme(doc.manifest.id) else Hub.refreshThemes()
+                    if (apply) Hub.selectTheme(doc.manifest.id) else {
+                        Hub.themeRepo.prewarm(doc)
+                        Hub.refreshThemes()
+                    }
                 }
                 s.dirty = false
                 when {
@@ -159,6 +162,7 @@ fun ThemeStudioScreen(initial: ThemePackage, back: () -> Unit, applied: () -> Un
                         Action(if (s.dark) "夜间" else "日间", selected = true) { s.dark = !s.dark }
                         Action("第 ${s.page} 页") { s.popup = "page" }
                         Action("预览") { s.popup = "preview" }
+                        Action("性能检查") { s.popup = "performance" }
                     }
                     StudioCanvas(s, Modifier.weight(1f).fillMaxWidth())
                     Bar {
@@ -239,6 +243,7 @@ fun ThemeStudioScreen(initial: ThemePackage, back: () -> Unit, applied: () -> Un
                 Text("灯位辅助不会改变主题或实际投屏。点“预览”查看模拟效果。", color = BizColors.TextSecondary)
             }
         "simulate" -> Simulation(s, ::close)
+        "performance" -> BakeDialog(s.doc, s.preview, ::close)
         "apply" -> Confirm("应用到仪表？", "校验通过后使用真实车况，保留上一版本。", ::close) { save(apply = true) }
         "page" -> Choices("预览分页", pages.map { "第 $it 页" }, ::close) { s.page = pages[it] }
         "new",
@@ -496,6 +501,7 @@ private fun Tree(s: StudioState, modifier: Modifier) {
 private fun StudioCanvas(s: StudioState, modifier: Modifier) {
     val m = s.doc.manifest
     val renderer = remember { ThemeCanvasRenderer() }
+    DisposableEffect(renderer) { onDispose { renderer.clearCache() } }
     val state =
         remember(s.dark, s.speed, s.page, s.sample, s.lamps, s.electric, s.demoGear) { s.preview }
     // Keep gesture detectors alive across selection and drag while always hit-testing the

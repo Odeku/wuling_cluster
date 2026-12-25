@@ -3,14 +3,23 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val jpegMode = providers.gradleProperty("clusterJpeg").orElse("android").get()
-require(jpegMode in listOf("android", "yuv", "rgba"))
-val jpegRoot = providers.gradleProperty("clusterTurboDir").orNull
+// The default build remains offline-capable. Explicit "restart" builds fail fast if
+// preparation was skipped, so a performance run cannot silently test the wrong encoder.
+val jpegRoot = providers.gradleProperty("clusterTurboDir").orNull?.let(::file)
+    ?: rootProject.file("build/jpeg-comparison")
+val turboReady = listOf("notices/README.ijg", "notices/LICENSE.md", "notices/NOTICE.txt",
+    "turbojpeg.h", "arm64-v8a/libturbojpeg.a", "armeabi-v7a/libturbojpeg.a")
+    .all { jpegRoot.resolve(it).isFile }
+val nativeArm = !providers.gradleProperty("emulatorAbi").isPresent
+val jpegMode = providers.gradleProperty("clusterJpeg").orNull
+    ?: if (nativeArm && turboReady) "restart" else "android"
+require(jpegMode in listOf("android", "restart", "yuv", "rgba"))
 if (jpegMode != "android") {
-    require(jpegRoot != null && file("$jpegRoot/notices/README.ijg").isFile()) {
-        "Run tools/prepare-jpeg.sh and set -PclusterTurboDir to its output directory"
+    require(nativeArm && turboReady) {
+        "Run tools/prepare-jpeg.sh for ARM, or use -PclusterJpeg=android"
     }
 }
+logger.lifecycle("Cluster JPEG encoder: $jpegMode")
 
 android {
     if (jpegMode != "android") sourceSets["main"].assets.srcDir("$jpegRoot/notices")
@@ -20,6 +29,7 @@ android {
 
     defaultConfig {
         minSdk = 28
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += if (providers.gradleProperty("emulatorAbi").isPresent) listOf("x86_64") else listOf("arm64-v8a", "armeabi-v7a")
         }
@@ -49,6 +59,8 @@ android {
 }
 
 dependencies {
+    androidTestImplementation("androidx.test:runner:1.5.2")
+    androidTestImplementation("junit:junit:4.13.2")
     testImplementation("junit:junit:4.13.2")
     api(project(":cluster-sdk"))
     api(project(":core-protocol"))
