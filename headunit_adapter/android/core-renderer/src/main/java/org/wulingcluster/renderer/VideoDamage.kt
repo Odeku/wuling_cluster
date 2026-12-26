@@ -16,6 +16,22 @@ internal data class LayerStamp(
 internal fun List<LayerStamp>.topPassStart(safety: Boolean): Int =
     if (safety) indexOfFirst { it.channel == VideoChannel.TOP }.let { if (it < 0) size else it } else size
 
+/**
+ * The snapshot is sorted by channel, then z. Rebuild the base and widgets first,
+ * then blend each TOP layer exactly once, including when only the lamp bar changed.
+ */
+internal inline fun <T> List<LayerStamp>.composeVideoPasses(
+    separateTop: Boolean,
+    below: (end: Int) -> T,
+    overlay: (T) -> Unit,
+    top: (start: Int, previous: T) -> T,
+): T {
+    val split = topPassStart(separateTop)
+    val result = below(split)
+    overlay(result)
+    return if (split < size) top(split, result) else result
+}
+
 internal fun DirtyRects.includeLayers(old: List<LayerStamp>, current: List<LayerStamp>) {
     if (full || old === current) return
     fun cover(s: LayerSpec) {

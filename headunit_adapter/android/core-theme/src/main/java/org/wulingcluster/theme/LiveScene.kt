@@ -7,6 +7,11 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import org.wulingcluster.sdk.StandardVehicleState
 
+/** Turn indicators follow the vehicle bit. Other custom lamps retain their authored period. */
+internal val ThemeWidget.blinksLocally: Boolean
+    get() = type == WidgetType.LAMP && blinkMs > 0 &&
+        lampKey != "turn_left" && lampKey != "turn_right"
+
 /**
  * Worker-owned projection of the live scene. Uptime, link state and inactive pages are
  * intentionally not render keys. Visibility includes all ancestor conditions.
@@ -101,7 +106,7 @@ class LiveScene(val theme: ThemePackage) {
             cursor = drawable.nextSetBit(i + 1)
             val w = nodes[i].widget
             if (w.topSafety) safety.add(w) else normal.add(w)
-            if (w.type == WidgetType.LAMP && w.blinkMs > 0 && s.hasLamp(w.lampKey)) blinking.add(i)
+            if (w.blinksLocally && s.hasLamp(w.lampKey)) blinking.add(i)
             if (w.binding == "speed_kmh") {
                 speedVisible = true
                 speedContinuous = speedContinuous || w.type != WidgetType.TEXT || w.precision > 0
@@ -147,7 +152,7 @@ class LiveScene(val theme: ThemePackage) {
                 if (shown && old != null && contentChanged(w, old, s)) {
                     dirty.set(i)
                     changed = true
-                    if (w.type == WidgetType.LAMP && w.blinkMs > 0) rebuild = true
+                    if (w.blinksLocally) rebuild = true
                 }
             }
             if (rebuild) project(s)

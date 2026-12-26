@@ -13,6 +13,86 @@ import org.wulingcluster.sdk.StandardVehicleState
 
 class DisplaySafetyTest {
     @Test
+    fun lampTable45AndDecodeAllExtendedBits() {
+        val table = Xg10Protocol.F510S_LAMP_TABLE
+        assertEquals(45, table.size)
+        assertEquals(45, table.map { it.key }.toSet().size)
+
+        val seatBelt = table.first { it.key == "seat_belt" }
+        assertEquals(2, seatBelt.word)
+        assertEquals(4, seatBelt.bit)
+        val epbWork = table.first { it.key == "epb_work" }
+        assertEquals(1, epbWork.word)
+        assertEquals(20, epbWork.bit)
+        val highBeam = table.first { it.key == "high_beam" }
+        assertEquals(1, highBeam.word)
+        assertEquals(3, highBeam.bit)
+        assertNotNull(table.firstOrNull { it.key == "hdc" })
+        assertNotNull(table.firstOrNull { it.key == "adas_collision" })
+
+        // 制动红位 18/19/31 与黄位 30 均可点亮 brake_system
+        for (bit in listOf(18, 19, 30, 31)) {
+            val decoded = Xg10Protocol.decodeActiveLamps(word1 = 1L shl bit, word2 = 0L)
+            assertTrue("bit $bit should light brake_system", "brake_system" in decoded)
+        }
+
+        // 远光灯 + 电子驻车 + 主驾安全带 + HDC 绿1Hz + 前碰撞预警黄/红
+        val w1 = (1L shl 3) or (1L shl 20)
+        val w2 = (1L shl 4) or (2L shl 22)
+        val lampsOn =
+            Xg10Protocol.decodeActiveLamps(
+                word1 = w1,
+                word2 = w2,
+                adasCollisionState = 6,
+            )
+        assertEquals(setOf("high_beam", "epb_work", "seat_belt", "hdc", "adas_collision"), lampsOn.toSet())
+
+        // adasCollisionState == 0 或 7 不点亮 adas_collision；hdcState == 0 不点亮 hdc
+        val lampsOff =
+            Xg10Protocol.decodeActiveLamps(
+                word1 = 0L,
+                word2 = 0L,
+                adasCollisionState = 7,
+                hdcState = 0,
+            )
+        assertTrue(lampsOff.isEmpty())
+    }
+
+    @Test
+    fun standardVehicleStateJsonBackwardCompat() {
+        val oldJson = """{"modelId":"F510S","speedKmh":60,"gear":"D","activeLamps":["epb_work"]}"""
+        val parsedOld = StandardVehicleState.fromJson(oldJson)
+        assertEquals(0, parsedOld.autoHighBeamMode)
+        assertEquals(0, parsedOld.hdcState)
+        assertEquals(0, parsedOld.adasCollisionState)
+        assertFalse(parsedOld.brakeRedActive)
+        assertFalse(parsedOld.brakeYellowActive)
+        assertTrue(parsedOld.gearValid)
+        assertFalse(parsedOld.unknownLampState)
+
+        val rich =
+            parsedOld.copy(
+                autoHighBeamMode = 2,
+                hdcState = 3,
+                adasCollisionState = 6,
+                brakeRedActive = true,
+                brakeYellowActive = false,
+                gearValid = false,
+                gear = "?",
+                unknownLampState = true,
+            )
+        val roundTrip = StandardVehicleState.fromJson(rich.toJson().toString())
+        assertEquals(2, roundTrip.autoHighBeamMode)
+        assertEquals(3, roundTrip.hdcState)
+        assertEquals(6, roundTrip.adasCollisionState)
+        assertTrue(roundTrip.brakeRedActive)
+        assertFalse(roundTrip.brakeYellowActive)
+        assertFalse(roundTrip.gearValid)
+        assertEquals("?", roundTrip.gear)
+        assertTrue(roundTrip.unknownLampState)
+    }
+
+    @Test
     fun heartbeatExpiryAndNewGeneration() {
         val clock = VehicleFreshness()
         val state = StandardVehicleState(uptimeMs = 900, speedKmh = 79)
@@ -72,12 +152,13 @@ class DisplaySafetyTest {
         write(Xg10Protocol.MSG_ACK, request.seq, bytes)
     }
 
-    private fun Socket.vehicle(tick: Int) {
+    private fun Socket.vehicle(tick: Int, populate: (ByteBuffer) -> Unit = {}) {
         val bb = ByteBuffer.allocate(184).order(ByteOrder.LITTLE_ENDIAN)
         bb.putInt(0, tick)
         bb.put(8, 1)
         bb.putShort(12, 112)
         bb.putShort(14, 56)
+        populate(bb)
         write(Xg10Protocol.MSG_VEHICLE_STATE, tick, bb.array())
     }
 
@@ -123,6 +204,41 @@ class DisplaySafetyTest {
                     video.ack(one)
                     waitFor { adapter.currentLink().sessionReady }
                     assertEquals(one.seq, adapter.prepareSession(full, sample))
+
+                    // A change in gear, page, popup or lamp status is display data.
+                    // None of these should interrupt or replace an acknowledged session.
+                    fun update(tick: Int, populate: (ByteBuffer) -> Unit): StandardVehicleState {
+                        telemetry.vehicle(tick, populate)
+                        waitFor { adapter.currentSample()?.state?.uptimeMs == tick.toLong() }
+                        val latest = checkNotNull(adapter.currentSample())
+                        assertTrue(adapter.currentLink().sessionReady)
+                        assertEquals(one.seq, adapter.prepareSession(full, latest))
+                        assertTrue(adapter.sendVideoFrame(one.seq, latest, ByteArray(128)))
+                        video.ack(receive(Xg10Protocol.MSG_VIDEO_MJPEG))
+                        return latest.state
+                    }
+                    assertEquals("R", update(110) { it.put(16 + 0x3C, 'R'.code.toByte()) }.gear)
+                    val prompt = update(120) {
+                        it.put(16 + 0x3C, 'P'.code.toByte())
+                        it.put(9, 2)
+                        it.put(16 + 0x44, 7)
+                        it.put(16 + 0x46, 3)
+                    }
+                    assertEquals(2, prompt.curPage)
+                    assertEquals(7, prompt.faultPopupId)
+                    assertEquals(3, prompt.adasPopupId)
+                    val charging = update(130) {
+                        it.putInt(16 + 8, (1 shl 11) or (1 shl 12))
+                    }
+                    assertFalse(charging.gearValid)
+                    assertTrue(charging.hasLamp("charging_status"))
+                    assertTrue(charging.hasLamp("charging_line"))
+                    val collision = update(140) { it.put(16 + 0x60, 6) }
+                    assertTrue(collision.hasLamp("adas_collision"))
+                    val unknown = update(150) { it.put(16 + 0x60, 7) }
+                    assertFalse(unknown.hasLamp("adas_collision"))
+                    assertTrue(unknown.unknownLampState)
+
                     assertNull(adapter.prepareSession(pip, sample))
                     val stop = receive(Xg10Protocol.MSG_STOP_SESSION)
                     video.ack(one)

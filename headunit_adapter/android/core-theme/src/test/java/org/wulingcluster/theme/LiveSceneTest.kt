@@ -62,9 +62,22 @@ class LiveSceneTest {
     }
 
     @Test
-    fun stopBlinkingWhenTurnSignalClears() {
-        val view = scene(node("lamp", WidgetType.LAMP).copy(lampKey = "turn_left", blinkMs = 420))
-        val turning = s.copy(activeLamps = listOf("turn_left"))
+    fun turnIndicatorsOnlyFollowVehicleEdges() {
+        for (key in listOf("turn_left", "turn_right")) {
+            val view = scene(node("lamp", WidgetType.LAMP).copy(lampKey = key, blinkMs = 420))
+            val turning = s.copy(activeLamps = listOf(key))
+            view.update(s, 100)
+            assertTrue(view.update(turning, 110))
+            assertEquals(Long.MAX_VALUE, view.nextBlink)
+            assertFalse(view.update(turning, 420))
+            assertTrue(view.update(s, 460))
+        }
+    }
+
+    @Test
+    fun otherCustomLampsRetainTheirBlinkInterval() {
+        val view = scene(node("lamp", WidgetType.LAMP).copy(lampKey = "low_beam", blinkMs = 420))
+        val turning = s.copy(activeLamps = listOf("low_beam"))
         view.update(s, 100)
         assertEquals(Long.MAX_VALUE, view.nextBlink)
         assertTrue(view.update(turning, 110))

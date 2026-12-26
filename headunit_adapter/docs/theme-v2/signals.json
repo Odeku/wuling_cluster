@@ -129,6 +129,7 @@
   "lamps": {
     "side_marker": "示廓灯",
     "low_beam": "近光灯",
+    "high_beam": "远光灯",
     "rear_fog": "后雾灯",
     "front_fog": "前雾灯",
     "turn_left": "左转向灯",
@@ -168,7 +169,9 @@
     "eng_oil_prs": "机油压力异常",
     "water_overheat": "冷却液过热",
     "gpf_warn": "颗粒捕捉器",
-    "trans_mlf": "变速器故障"
+    "trans_mlf": "变速器故障",
+    "hdc": "陡坡缓降",
+    "adas_collision": "前碰撞预警"
   },
   "pages": [
     0,

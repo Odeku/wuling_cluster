@@ -255,7 +255,7 @@ class F510sAdapter(
     @Synchronized
     override fun mayEncodeRestart(sample: VehicleSample): Boolean {
         val current = telemetry.current(elapsedMs()) ?: return false
-        // Unknown gear bytes have a display fallback of P. Never use that to authorize a probe.
+        // Require the raw P byte before probing a new encoding.
         return probe.status.permits(current.state) &&
             probe.status.permits(sample.state) &&
             (probe.status == RestartSupport.ACCEPTED ||
@@ -729,7 +729,12 @@ class F510sAdapter(
         val driveModeByte = p10.get(0x3B).toInt() and 0xFF
         val gearByte = p10.get(0x3C).toInt() and 0xFF
         val driveMode = if (driveModeByte in 32..126) driveModeByte.toChar().toString() else "N"
-        val gear = if (gearByte in 32..126) gearByte.toChar().toString() else "P"
+        val gearValid =
+            gearByte == 'P'.code ||
+                gearByte == 'R'.code ||
+                gearByte == 'N'.code ||
+                gearByte == 'D'.code
+        val gear = if (gearValid) gearByte.toChar().toString() else "?"
         val powerPct = (p10.get(0x3E).toInt() and 0xFF) - 100
         val faultPopupId = p10.get(0x44).toInt() and 0xFF
         val adasPopupId = p10.get(0x46).toInt() and 0xFF
@@ -750,7 +755,15 @@ class F510sAdapter(
         val muxIdx = p10.get(0x4E).toInt() and 0x03
         val rawTemp = p10.get(0x4F).toInt() and 0xFF
         tireTempCache[muxIdx] = (rawTemp * 65 + 50) / 100 - 40
-        val themeDark = ((p10.get(0x68).toInt() and 0x3F) == 1)
+        val modeAndHighBeamByte = p10.get(0x68).toInt() and 0xFF
+        val themeDark = (modeAndHighBeamByte and 0x3F) == 1
+        val autoHighBeamMode = (modeAndHighBeamByte ushr 6) and 0x03
+        val hdcState = ((word2 ushr 22) and 0x03L).toInt()
+        val adasCollisionState = p10.get(0x60).toInt() and 0x07
+        val brakeRedActive = (word1 and Xg10Protocol.BRAKE_RED_MASK) != 0L
+        val brakeYellowActive =
+            !brakeRedActive && ((word1 and Xg10Protocol.BRAKE_YELLOW_MASK) != 0L)
+        val unknownLampState = adasCollisionState == 7
 
         val hour = p11.get(0x08).toInt() and 0xFF
         val minute = p11.get(0x09).toInt() and 0xFF
@@ -839,11 +852,19 @@ class F510sAdapter(
                 lampWord1 = word1,
                 lampWord2 = word2,
                 activeLamps =
-                    if (old != null && old.lampWord1 == word1 && old.lampWord2 == word2)
+                    if (old != null && old.lampWord1 == word1 && old.lampWord2 == word2 &&
+                        old.adasCollisionState == adasCollisionState)
                         old.activeLamps
-                    else Xg10Protocol.decodeActiveLamps(word1, word2),
+                    else Xg10Protocol.decodeActiveLamps(word1, word2, adasCollisionState, hdcState),
                 swVersion = swVersion,
                 clockText = clockText,
+                autoHighBeamMode = autoHighBeamMode,
+                hdcState = hdcState,
+                adasCollisionState = adasCollisionState,
+                brakeRedActive = brakeRedActive,
+                brakeYellowActive = brakeYellowActive,
+                gearValid = gearValid,
+                unknownLampState = unknownLampState,
             )
         telemetry.publish(st, elapsedMs())
         if (!linkRef.get().vehicleFresh) {

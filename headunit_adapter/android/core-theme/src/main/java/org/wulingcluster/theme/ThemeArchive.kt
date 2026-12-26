@@ -174,9 +174,11 @@ class ThemeArchive(private val root: File, private val inspect: (File) -> Unit =
                     "资源清单缺失或内容不符"
                 }
             }
+            val reservedIds = BuiltInPresets.all().map { it.manifest.id }.toSet()
             val id =
-                pkg.manifest.id.takeUnless { root.child(it).exists() || it.startsWith("preset_") }
-                    ?: newThemeId()
+                pkg.manifest.id.takeUnless {
+                    root.child(it).exists() || it.startsWith("preset_") || it in reservedIds
+                } ?: newThemeId()
             val dest = root.child(id)
             val prepared =
                 pkg.copy(manifest = pkg.manifest.copy(id = id, schemaVersion = 2, minRuntime = 2))

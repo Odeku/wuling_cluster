@@ -52,6 +52,43 @@ class VideoDamageTest {
     }
 
     @Test
+    fun topLayerIsLastAndBlendsOnceAboveEveryOverlay() {
+        val normal = a.copy(spec = a.spec.copy(zIndex = Int.MAX_VALUE))
+        val top = b.copy(channel = VideoChannel.TOP, spec = b.spec.copy(zIndex = Int.MIN_VALUE, alpha = .5f))
+        for (widgetsAbove in listOf(false, true)) {
+            for (bar in listOf(false, true)) {
+                for (snapshot in listOf(listOf(top), listOf(normal, top), listOf(normal))) {
+                    val painted = mutableListOf<String>()
+                    val count = snapshot.composeVideoPasses(
+                        separateTop = widgetsAbove || bar,
+                        below = { end ->
+                            if (!widgetsAbove) painted.add("widgets")
+                            snapshot.take(end).forEach { painted.add(it.channel.name) }
+                            if (widgetsAbove) painted.add("widgets")
+                            end
+                        },
+                        overlay = { if (bar) painted.add("bar") },
+                        top = { start, previous ->
+                            assertEquals(previous, start)
+                            snapshot.drop(start).forEach { painted.add(it.channel.name) }
+                            previous + snapshot.size - start
+                        },
+                    )
+                    val expected = buildList {
+                        if (!widgetsAbove) add("widgets")
+                        if (normal in snapshot) add("NORMAL")
+                        if (widgetsAbove) add("widgets")
+                        if (bar) add("bar")
+                        if (top in snapshot) add("TOP")
+                    }
+                    assertEquals(expected, painted)
+                    assertEquals(snapshot.size, count)
+                }
+            }
+        }
+    }
+
+    @Test
     fun movesEraseOldAndPaintNewWithoutDirtyingStaticLayers() {
         d.includeLayers(listOf(a, b), listOf(a.copy(spec = a.spec.copy(x = 404)), b))
         assertEquals(2, d.count)

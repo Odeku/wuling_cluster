@@ -91,6 +91,7 @@ class TopicFilter(private val mask: Int, maxHz: Int) {
             mask and ClusterTopics.DRIVING != 0 &&
                 (a.speedKmh != b.speedKmh ||
                     a.gear != b.gear ||
+                    a.gearValid != b.gearValid ||
                     a.driveMode != b.driveMode ||
                     a.powertrain != b.powertrain ||
                     a.powerKw != b.powerKw ||
@@ -110,6 +111,8 @@ class TopicFilter(private val mask: Int, maxHz: Int) {
                 (a.lampWord1 != b.lampWord1 ||
                     a.lampWord2 != b.lampWord2 ||
                     a.activeLamps != b.activeLamps ||
+                    a.autoHighBeamMode != b.autoHighBeamMode ||
+                    a.adasCollisionState != b.adasCollisionState ||
                     a.faultPopupId != b.faultPopupId ||
                     a.adasPopupId != b.adasPopupId)
         )

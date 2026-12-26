@@ -24,7 +24,10 @@ class ContractTest {
                 entry.getString("legacy") to entry.getString("id")
             }
         assertEquals(Signals.names.keys.associateWith(Signals::wire), keys)
-        assertEquals(42, catalog.getJSONObject("lamps").length())
+        assertEquals(
+            F510sSafetyOverlayRenderer.F510S_SAFETY_SLOTS.map { it.key }.toSet(),
+            catalog.getJSONObject("lamps").keys().asSequence().toSet(),
+        )
     }
 
     @Test

@@ -6,6 +6,7 @@ import java.io.*
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
+import org.wulingcluster.sdk.L31Constants
 import org.wulingcluster.sdk.StandardVehicleState
 
 class ThemeRepository(context: Context, private val target: TargetProfile? = null) {
@@ -14,7 +15,7 @@ class ThemeRepository(context: Context, private val target: TargetProfile? = nul
     private val archive = ThemeArchive(root, ::inspect)
     private val prefs = context.getSharedPreferences("cluster_theme_prefs", Context.MODE_PRIVATE)
     private val presets = BuiltInPresets.all()
-    fun getActiveThemeId() = prefs.getString("active_theme_id", null) ?: presets.first().manifest.id
+    fun getActiveThemeId() = prefs.getString("active_theme_id", null) ?: BuiltInPresets.DEFAULT_THEME_ID
     fun previous() = prefs.getString("previous", null)
     fun protected(id: String) = id == getActiveThemeId() || id == previous() || presets.any { it.manifest.id == id }
 
@@ -173,13 +174,82 @@ class ThemeRepository(context: Context, private val target: TargetProfile? = nul
 }
 
 object BuiltInPresets {
-    fun all(): List<ThemePackage> = listOf(f510sOemClean(), f510sNavWide(), f510sSport())
+    const val DEFAULT_THEME_ID = "preset_f510s_oem_clean"
+    const val F510S_ALL_ICONS_PREVIEW_ID = "preset_f510s_all_icons_preview"
+    const val F510S_PREVIEW_BODY_ID = "f510s_preview_body"
+
+    fun all(): List<ThemePackage> = listOf(
+        f510sL31AuroraWing(),
+        f510sAllIconsPreview(),
+        f510sOemClean(),
+        f510sNavWide(),
+        f510sSport(),
+        f510sAmapNavVector(),
+    )
+
+    fun f510sAmapNavVector(): ThemePackage = ThemePackage(
+        manifest = ThemeManifest(
+            id = L31Constants.AMAP_NAV_VECTOR_THEME_ID,
+            name = "官方导航 · 矢量仪表",
+            description = "L3.1 双翼与三态 45 灯安全顶栏，中央 520×314 自绘官方高德 9.5 巡航/导航/态势示意图",
+            modelId = "F510S",
+            builtIn = true,
+        ),
+        widgets = listOf(
+            ThemeWidget("nav_vec_bg", "官方导航矢量底图", WidgetType.BACKGROUND, 0, 0, 1280, 480, zIndex = 0, colorDark = "#090D11", colorLight = "#EDF1F3"),
+            ThemeWidget("speed_val", "左翼车速数字", WidgetType.TEXT, 45, 190, 302, 136, zIndex = 12, binding = "speed_kmh", format = "%s", fontSize = 132f, bold = true, colorDark = "#F3F5F4", colorLight = "#161F26", topSafety = true),
+            ThemeWidget("lamp_strip", "F510S 三态 45 灯安全顶栏", WidgetType.LAMP, 0, 0, 1280, 104, zIndex = 35, lampKey = "ALL_STRIP", topSafety = true),
+        ),
+    )
+
+    fun f510sL31AuroraWing(): ThemePackage = ThemePackage(
+        manifest = ThemeManifest(
+            id = L31Constants.THEME_ID,
+            name = "AURORA WING · 流光翼境 (L3.1)",
+            description = "L3.1 旗舰座舱：2×2 昼夜光学色板 + 45 灯顶栏、音乐、行程与胎压",
+            modelId = "F510S",
+            builtIn = true,
+        ),
+        widgets = listOf(
+            ThemeWidget("l31_bg", "流光翼境底图", WidgetType.BACKGROUND, 0, 0, 1280, 480, zIndex = 0, colorDark = "#090D11", colorLight = "#EDF1F3"),
+            ThemeWidget(
+                "l31_center_slot",
+                "中央视频槽",
+                WidgetType.VIDEO_SLOT,
+                L31Constants.MAP_VIEWPORT_X,
+                L31Constants.MAP_VIEWPORT_Y,
+                L31Constants.MAP_VIEWPORT_W,
+                L31Constants.MAP_VIEWPORT_H,
+                zIndex = 20,
+                slotName = "center",
+                cornerRadius = 0f,
+            ),
+            ThemeWidget("speed_val", "左翼车速数字", WidgetType.TEXT, 45, 190, 302, 136, zIndex = 12, binding = "speed_kmh", format = "%s", fontSize = 132f, bold = true, colorDark = "#F3F5F4", colorLight = "#161F26", topSafety = true),
+            ThemeWidget("lamp_strip", "F510S 56/104 双态安全顶栏", WidgetType.LAMP, 0, 0, 1280, 104, zIndex = 35, lampKey = "ALL_STRIP", topSafety = true),
+        ),
+    )
+
+    fun f510sAllIconsPreview(): ThemePackage = ThemePackage(
+        manifest = ThemeManifest(
+            id = F510S_ALL_ICONS_PREVIEW_ID,
+            name = "F510S 全图标精密预览（bmw-m）",
+            description = "全屏定制预览：45 灯顶栏 + 深黑精密三栏座舱（POWER / SPEED / BATTERY·TPMS）",
+            modelId = "F510S",
+            builtIn = true,
+        ),
+        widgets = listOf(
+            ThemeWidget(F510S_PREVIEW_BODY_ID, "bmw-m 预览主体", WidgetType.BACKGROUND, 0, 0, 1280, 480, zIndex = 0, colorDark = "#000000", colorLight = "#000000"),
+            ThemeWidget("speed_val", "车速数字", WidgetType.TEXT, 384, 152, 512, 168, zIndex = 12, binding = "speed_kmh", format = "%s", fontSize = 152f, bold = true, colorDark = "#FFFFFF", colorLight = "#FFFFFF", topSafety = true),
+            ThemeWidget("slot_center", "居中视频合成槽", WidgetType.VIDEO_SLOT, 384, 118, 512, 268, zIndex = 20, slotName = "center", cornerRadius = 2f),
+            ThemeWidget("lamp_strip", "F510S 45槽安全顶栏", WidgetType.LAMP, 0, 0, 1280, 102, zIndex = 35, lampKey = "ALL_STRIP", topSafety = true),
+        ),
+    )
 
     fun f510sOemClean(): ThemePackage = ThemePackage(
         manifest = ThemeManifest(
-            id = "preset_f510s_oem_clean",
+            id = DEFAULT_THEME_ID,
             name = "F510S 原车布局基准（内置）",
-            description = "对齐 F510S 黑/白双模式、五分页卡片、42 指示灯与居中 640×384 视频槽位",
+            description = "对齐 F510S 黑/白双模式、五分页卡片、45 指示灯与居中 640×384 视频槽位",
             modelId = "F510S",
             builtIn = true,
         ),

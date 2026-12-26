@@ -1,12 +1,32 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
 
+private fun loadPropsIfExists(file: File): Properties = Properties().apply {
+    if (file.isFile && file.canRead()) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+val rootLocalFile = rootProject.file("local.properties")
+val appLocalFile = project.file("local.properties")
+val rootLocalProps = loadPropsIfExists(rootLocalFile)
+val appLocalProps = loadPropsIfExists(appLocalFile)
+
+val configuredNdkVersion =
+    providers.gradleProperty("cluster.ndkVersion").orNull?.trim()?.takeIf { it.isNotEmpty() }
+        ?: appLocalProps.getProperty("cluster.ndkVersion")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: rootLocalProps.getProperty("cluster.ndkVersion")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: "26.1.10909125"
+
 android {
     namespace = "org.wulingcluster.hub"
     compileSdk = 34
-    ndkVersion = "26.1.10909125"
+    ndkVersion = configuredNdkVersion
 
     defaultConfig {
         applicationId = "org.wulingcluster.hub"
@@ -30,6 +50,9 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "benchmark-rules.pro")
         }
     }
+
+    // Only the debug variant includes navigation fixtures and the preview controls.
+    sourceSets.getByName("benchmark").java.srcDir("src/release/java")
 
     buildFeatures {
         compose = true
@@ -56,6 +79,8 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20231013")
     implementation(project(":cluster-sdk"))
     implementation(project(":core-protocol"))
     implementation(project(":core-theme"))
