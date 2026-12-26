@@ -447,16 +447,17 @@ class ThemeCanvasRenderer {
         damage: DirtyRects,
         safetyOverlay: Boolean,
         scratchOnly: Boolean = false,
+        lampOnlySafety: Boolean = false,
         video: (Canvas) -> T,
     ): T {
         if (damage.full) {
             renderLive(canvas, frame, state, false)
             if (!safetyOverlay) renderLive(canvas, frame, state, true)
             val result = video(canvas)
-            if (safetyOverlay) renderLive(canvas, frame, state, true)
+            if (safetyOverlay) renderLive(canvas, frame, state, true, lampOnlySafety)
             return result
         }
-        val fits = collect(frame, damage, !scratchOnly)
+        val fits = collect(frame, damage, !scratchOnly, lampOnlySafety && safetyOverlay)
         // With no preview, the previous NV21 frame owns pixels outside the patch.
         // The encoder only reads the rectangles below, so overdraw is harmless.
         val target = if (scratchOnly || fits) canvas else stagingCanvas ?: run {
@@ -487,7 +488,12 @@ class ThemeCanvasRenderer {
         return result
     }
 
-    private fun collect(frame: LiveScene, damage: DirtyRects, checkBounds: Boolean): Boolean {
+    private fun collect(
+        frame: LiveScene,
+        damage: DirtyRects,
+        checkBounds: Boolean,
+        lampOnlySafety: Boolean,
+    ): Boolean {
         normalPatch.clear()
         safetyPatch.clear()
         var fits = checkBounds
@@ -496,6 +502,7 @@ class ThemeCanvasRenderer {
         while (i >= 0) {
             val w = frame.compiled.nodes[i].widget
             i = hits.nextSetBit(i + 1)
+            if (lampOnlySafety && w.topSafety && w.type != WidgetType.LAMP) continue
             val r = textRuns[w.id]?.ink ?: footprint(w)
             if (r.isEmpty || !damage.intersects(r.left-3, r.top-3, r.right+3, r.bottom+3)) continue
             if (w.topSafety) safetyPatch.add(w) else normalPatch.add(w)
@@ -504,9 +511,19 @@ class ThemeCanvasRenderer {
         return fits
     }
 
-    fun renderLive(canvas: Canvas, frame: LiveScene, state: StandardVehicleState, safety: Boolean) {
+    fun renderLive(
+        canvas: Canvas,
+        frame: LiveScene,
+        state: StandardVehicleState,
+        safety: Boolean,
+        lampOnlySafety: Boolean = false,
+    ) {
         if (!safety) drawBase(canvas, frame, state)
-        for (w in if (safety) frame.safety else frame.normal) drawItem(canvas, frame.theme, w, state, false)
+        val widgets =
+            if (safety) {
+                if (lampOnlySafety) frame.ultraSafety else frame.safety
+            } else frame.normal
+        for (w in widgets) drawItem(canvas, frame.theme, w, state, false)
     }
 
     private fun arcOval(w: ThemeWidget): RectF {

@@ -10,6 +10,10 @@ import org.wulingcluster.theme.TargetProfile
 interface PlatformAdapter {
     val profile: TargetProfile
 
+    /** 多固件车型档案：TargetRegistry.AUTO 或具体 InstrumentTarget.id。 */
+    val targetSelection: String get() = TargetRegistry.AUTO
+    fun selectTarget(id: String) {}
+
     fun connect(listener: VehicleAdapterListener): VehicleAdapter
 
     fun folders(kind: String): List<File>
@@ -19,16 +23,41 @@ interface PlatformAdapter {
 }
 
 class AndroidHeadUnit(private val context: Context) : PlatformAdapter {
-    override val profile =
-        TargetProfile(
-            "F510S",
-            1280,
-            480,
-            listOf(0, 1, 2, 4, 5),
-            Xg10Protocol.F510S_LAMP_TABLE.associate { it.key to it.label },
-        )
+    private val prefs = context.getSharedPreferences("wuling_hub_multi_target", Context.MODE_PRIVATE)
 
-    override fun connect(listener: VehicleAdapterListener) = F510sAdapter(listener = listener, elapsedMs = android.os.SystemClock::elapsedRealtime)
+    override var targetSelection: String
+        get() {
+            val v = prefs.getString("target_id", TargetRegistry.AUTO) ?: TargetRegistry.AUTO
+            return TargetRegistry.byId(v)?.id ?: TargetRegistry.AUTO
+        }
+        set(value) {
+            val normalized = TargetRegistry.byId(value)?.id ?: TargetRegistry.AUTO
+            prefs.edit().putString("target_id", normalized).apply()
+        }
+
+    override fun selectTarget(id: String) {
+        targetSelection = id
+    }
+
+    // 一个 App 适配多个 XG10 仪表固件：三款目标同为 1280×480、分页 [0,1,2,4,5]、45 项灯位表。
+    override val profile: TargetProfile
+        get() {
+            val t = TargetRegistry.byId(targetSelection)
+            return TargetProfile(
+                id = t?.id ?: "MULTI_XG10",
+                width = 1280,
+                height = 480,
+                pages = TargetRegistry.pages(t),
+                lamps = TargetRegistry.lampLabels(),
+            )
+        }
+
+    override fun connect(listener: VehicleAdapterListener) =
+        F510sAdapter(
+            listener = listener,
+            elapsedMs = android.os.SystemClock::elapsedRealtime,
+            targetSelection = { targetSelection },
+        )
 
     override val leftOverlayDp: Int
         get() = if (android.os.Build.MODEL == "spm8666p2_64_car") 144 else 0

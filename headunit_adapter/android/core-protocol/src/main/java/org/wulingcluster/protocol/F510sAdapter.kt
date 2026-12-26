@@ -27,6 +27,8 @@ class F510sAdapter(
     private val port10011: Int = 10011,
     private val listener: VehicleAdapterListener,
     private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    /** 多固件车型档案：TargetRegistry.AUTO 或具体 InstrumentTarget.id（F510S/F510C/ICV224_XG10）。 */
+    private val targetSelection: () -> String = { TargetRegistry.AUTO },
 ) : VehicleAdapter {
 
     private val running = AtomicBoolean(false)
@@ -520,13 +522,16 @@ class F510sAdapter(
                             // {"modelId":"F510S","displayName":"...","swVersion":"..."}
                             runCatching {
                                 val o = org.json.JSONObject(String(frame.payload, Charsets.UTF_8))
+                                val declaredId = o.optString("modelId", "F510S")
+                                val declaredName = o.optString("displayName", "五菱液晶仪表")
+                                val known = TargetRegistry.byId(declaredId)
                                 val dev =
                                     linkRef
                                         .get()
                                         .deviceInfo
                                         .copy(
-                                            modelId = o.optString("modelId", "F510S"),
-                                            displayName = o.optString("displayName", "五菱液晶仪表"),
+                                            modelId = known?.id ?: declaredId,
+                                            displayName = declaredName,
                                             detectedBy = "MSG_DEVICE_INFO(0x03)",
                                             swVersion = o.optString("swVersion", ""),
                                         )
@@ -783,29 +788,32 @@ class F510sAdapter(
         val swVersion = String(payload, swOffset, swLength, Charsets.US_ASCII)
         val hevOdoKm = p11.getInt(0x2C).toLong() and 0xFFFFFFFFL
 
-        // 自动机型识别（若未收到 0x03 扩展包，根据软件号特征 + 1280x480 识别 F510S）
+        // 多固件车型识别（一个 App 适配多个 XG10 仪表固件）：
+        // 若未收到 0x03 扩展包，按 pkt11 软件号特征 + 手动档案（TargetRegistry）解析。
         val curLink = linkRef.get()
-        if (curLink.deviceInfo.detectedBy != "MSG_DEVICE_INFO(0x03)" && swVersion.isNotBlank()) {
-            val detectedModel =
-                when {
-                    swVersion.contains("510S", ignoreCase = true) -> "F510S"
-                    swVersion.contains("510C", ignoreCase = true) -> "F510C"
-                    else -> "F510S"
-                }
+        if (curLink.deviceInfo.detectedBy != "MSG_DEVICE_INFO(0x03)") {
+            val resolved = TargetRegistry.resolve(swVersion, targetSelection())
+            val resolvedModel = resolved.target?.id ?: "XG10"
             if (
                 curLink.deviceInfo.swVersion != swVersion ||
-                    curLink.deviceInfo.modelId != detectedModel
+                    curLink.deviceInfo.modelId != resolvedModel ||
+                    curLink.deviceInfo.displayName != resolved.displayName ||
+                    curLink.deviceInfo.detectedBy != resolved.detectedBy
             ) {
                 val dev =
                     curLink.deviceInfo.copy(
-                        modelId = detectedModel,
-                        displayName =
-                            if (detectedModel == "F510S") "五菱星光 S (F510S)"
-                            else "五菱车型 ($detectedModel)",
-                        detectedBy = "pkt11软件号+分辨率自动识别",
+                        modelId = resolvedModel,
+                        displayName = resolved.displayName,
+                        detectedBy = resolved.detectedBy,
                         swVersion = swVersion,
                     )
                 updateLink { it.copy(dispMode = dispMode, deviceInfo = dev) }
+                if (resolved.conflict) {
+                    listener.onProtocolLog(
+                        "warn",
+                        "车型档案冲突：软件号 $swVersion 指向 ${resolved.target?.id}，与手动所选不符，按软件号处理",
+                    )
+                }
             } else if (curLink.dispMode != dispMode) {
                 updateLink { it.copy(dispMode = dispMode) }
             }

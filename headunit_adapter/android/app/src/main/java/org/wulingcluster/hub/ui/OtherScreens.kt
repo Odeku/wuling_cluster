@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.wulingcluster.hub.ClusterHubRuntime
+import org.wulingcluster.protocol.TargetRegistry
 import org.wulingcluster.protocol.Xg10Protocol
 import org.wulingcluster.sdk.VideoChannel
 
@@ -196,6 +197,7 @@ fun SettingsScreen() {
     val link by ClusterHubRuntime.link.collectAsState()
     val logs by ClusterHubRuntime.logs.collectAsState()
     val whitelist by ClusterHubRuntime.whitelistEnabled.collectAsState()
+    val targetSelection by ClusterHubRuntime.targetSelection.collectAsState()
     var quality by remember { mutableIntStateOf(ClusterHubRuntime.compositor.jpegQuality) }
     var targetFps by remember { mutableIntStateOf(ClusterHubRuntime.compositor.targetFps) }
 
@@ -215,6 +217,29 @@ fun SettingsScreen() {
                     KeyVal("10010 端口", if (link.port10010Connected) "已连 (${link.remote10010})" else "监听等待中")
                     KeyVal("10011 端口", if (link.port10011Connected) "已连 (${link.remote10011})" else "监听等待中")
                     KeyVal("累计解码 / 错误帧", "${link.clusterDecodedFrames} / ${link.clusterErrFrames}")
+                    Spacer(Modifier.height(4.dp))
+                    Text("多固件车型档案（一个 App 适配多个仪表固件）", color = BizColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        BizOutlineButton(
+                            text = "自动识别",
+                            active = targetSelection == TargetRegistry.AUTO,
+                            onClick = { ClusterHubRuntime.setTargetSelection(TargetRegistry.AUTO) },
+                        )
+                        TargetRegistry.entries.forEach { t ->
+                            BizOutlineButton(
+                                text = t.id,
+                                active = targetSelection == t.id,
+                                onClick = { ClusterHubRuntime.setTargetSelection(t.id) },
+                            )
+                        }
+                    }
+                    val activeTarget = TargetRegistry.byId(targetSelection)
+                    Text(
+                        "当前档案：" + (activeTarget?.let { "${it.displayName} · ${it.notes} · caps ${it.capsHint}" } ?: "自动识别（按 pkt11 软件号切换 F510S/F510C/ICV224）"),
+                        color = BizColors.TextSecondary,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                    )
                 }
             }
 

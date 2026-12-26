@@ -11,6 +11,7 @@ import android.os.SystemClock
 import java.util.concurrent.Executors
 import org.wulingcluster.protocol.ClientWriter
 import org.wulingcluster.protocol.TopicFilter
+import org.wulingcluster.protocol.TargetRegistry
 import org.wulingcluster.protocol.VehicleSnapshot
 import android.view.Surface
 import android.os.Binder
@@ -224,12 +225,17 @@ object ClusterHubRuntime {
     )
     val allowedPackages: StateFlow<Set<String>> = _allowedPackages.asStateFlow()
 
+    // 多固件车型档案（auto / F510S / F510C / ICV224_XG10）
+    private val _targetSelection = MutableStateFlow(TargetRegistry.AUTO)
+    val targetSelection: StateFlow<String> = _targetSelection.asStateFlow()
+
     @Synchronized
     fun init(context: Context, device: PlatformAdapter = AndroidHeadUnit(context.applicationContext)) {
         if (initialized) return
         appContext = context.applicationContext
         themeRepo = ThemeRepository(appContext, device.profile)
         platform = device
+        _targetSelection.value = platform.targetSelection
         val profile = platform.profile
 
         videoManager = ExternalVideoManager(profile.width, profile.height,
@@ -426,6 +432,26 @@ object ClusterHubRuntime {
         refreshThemes()
         addLog("ok", "已导入主题：${pkg.manifest.name}")
         return pkg
+    }
+
+    /** 一个 App 适配多个仪表固件：切换车型档案（auto/F510S/F510C/ICV224_XG10），持久化并刷新主题档案。 */
+    @Synchronized
+    fun setTargetSelection(id: String) {
+        val normalized = TargetRegistry.byId(id)?.id ?: TargetRegistry.AUTO
+        platform.selectTarget(normalized)
+        _targetSelection.value = normalized
+        val profile = platform.profile
+        themeRepo = ThemeRepository(appContext, profile)
+        runCatching {
+            val pkg = themeRepo.getTheme(themeRepo.getActiveThemeId()).forDisplay(profile)
+            themeRepo.check(pkg)
+            videoManager.updateSlots(pkg)
+            _activeTheme.value = pkg
+            compositor.setTheme(pkg)
+        }.onFailure { addLog("warn", "切换车型档案后主题刷新失败：${it.message}") }
+        refreshThemes()
+        val label = TargetRegistry.byId(normalized)?.displayName ?: "自动识别（多固件）"
+        addLog("ok", "车型档案切换：$label")
     }
 
     fun exportThemeToExternal(themeId: String): File {

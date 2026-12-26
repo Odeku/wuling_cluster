@@ -133,4 +133,18 @@ class LiveSceneTest {
         assertFalse(view.update(page.copy(tireAlert = page.tireAlert.clone()), 500))
         assertTrue(view.update(page.copy(tireAlert = intArrayOf(1, 0, 0, 0)), 600))
     }
+
+    @Test
+    fun fullscreenVideoSafetyKeepsOnlyLampLanguage() {
+        val view =
+            scene(
+                node("speed").copy(topSafety = true, binding = "speed_kmh"),
+                node("clock").copy(topSafety = true, binding = "clock"),
+                node("lamp", WidgetType.LAMP).copy(topSafety = true, lampKey = "turn_left"),
+                node("door", WidgetType.LAMP).copy(lampKey = "door_open"),
+            )
+        view.update(s, 0)
+        assertEquals(listOf("speed", "clock", "lamp"), view.safety.map { it.id })
+        assertEquals(listOf("lamp"), view.ultraSafety.map { it.id })
+    }
 }
