@@ -3,6 +3,7 @@ package org.wulingcluster.protocol
 import android.util.Base64
 import org.wulingcluster.sdk.LayerSpec
 import org.wulingcluster.sdk.StandardVehicleState
+import org.wulingcluster.sdk.VideoChannel
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -199,7 +200,7 @@ class TelemetryWsServer(
 /**
  * 跨语言外部视频合成注入服务端（TCP :10020）：
  * 帧格式：[u32 BE magic=0x57435631 "WCV1"][u32 BE metaLen][u32 BE jpegLen][UTF-8 JSON meta][JPEG bytes]
- * JSON meta 示例: {"layerId":"ext_py","title":"Python流","x":320,"y":48,"width":640,"height":384,"zIndex":25,"alpha":1.0,"cornerRadius":12}
+ * JSON meta 示例: {"layerId":"ext_py","channel":0,"title":"Python流","x":320,"y":48,"width":640,"height":384,"zIndex":25,"alpha":1.0,"cornerRadius":12}
  */
 class ExternalVideoTcpServer(
     private val port: Int = 10020,
@@ -243,6 +244,7 @@ class ExternalVideoTcpServer(
 
     private fun handleClient(sock: Socket) {
         val source = Any()
+        var warnedChannel = false
         try {
             val dis = DataInputStream(BufferedInputStream(sock.getInputStream(), 128 * 1024))
             while (running.get() && !sock.isClosed) {
@@ -261,6 +263,11 @@ class ExternalVideoTcpServer(
                 if (jpegLen == 0) {
                     onLayerClosed(source, lid)
                 } else {
+                    // WCV1 reserves channel, but it cannot verify a Binder caller. Never grant TOP.
+                    if (!warnedChannel && o.optInt("channel", VideoChannel.NORMAL.id) != VideoChannel.NORMAL.id) {
+                        warnedChannel = true
+                        onLog("warn", "WCV1 仅支持普通视频，已忽略通道请求")
+                    }
                     val spec = LayerSpec(
                         layerId = lid,
                         clientPackage = "tcp://${sock.inetAddress.hostAddress}",

@@ -1,7 +1,9 @@
 package org.wulingcluster.hub
 
+import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
+import android.os.Binder
 import android.os.IBinder
 import android.os.SystemClock
 import java.util.concurrent.Executors
@@ -20,11 +22,13 @@ import org.wulingcluster.protocol.VehicleAdapterListener
 import org.wulingcluster.renderer.ClusterCompositorEngine
 import org.wulingcluster.renderer.ExternalVideoManager
 import org.wulingcluster.renderer.RenderStats
+import org.wulingcluster.renderer.VideoLayerInfo
 import org.wulingcluster.sdk.ClusterHubConstants
 import org.wulingcluster.sdk.ClusterTopics
 import org.wulingcluster.sdk.IClusterDataCallback
 import org.wulingcluster.sdk.LayerSpec
 import org.wulingcluster.sdk.StandardVehicleState
+import org.wulingcluster.sdk.VideoChannel
 import org.wulingcluster.theme.ThemePackage
 import org.wulingcluster.theme.ThemeRepository
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -104,8 +108,8 @@ object ClusterHubRuntime {
     private val _renderStats = MutableStateFlow<List<RenderStats>>(emptyList())
     val renderStats = _renderStats.asStateFlow()
 
-    private val _videoLayers = MutableStateFlow<List<LayerSpec>>(emptyList())
-    val videoLayers: StateFlow<List<LayerSpec>> = _videoLayers.asStateFlow()
+    private val _videoLayers = MutableStateFlow<List<VideoLayerInfo>>(emptyList())
+    val videoLayers: StateFlow<List<VideoLayerInfo>> = _videoLayers.asStateFlow()
 
     private val _subscriberNames = MutableStateFlow<List<String>>(emptyList())
     val subscriberNames: StateFlow<List<String>> = _subscriberNames.asStateFlow()
@@ -364,19 +368,36 @@ object ClusterHubRuntime {
         for (sub in subscribers) if (sub.callback.asBinder() == binder) removeSubscriber(sub)
     }
 
-    fun openExternalSurface(spec: LayerSpec, owner: IBinder? = null): Surface? {
-        if (_whitelistEnabled.value && spec.clientPackage.isNotEmpty() && spec.clientPackage !in _allowedPackages.value) {
+    fun openExternalSurface(
+        spec: LayerSpec,
+        owner: IBinder? = null,
+        channel: VideoChannel = VideoChannel.NORMAL,
+    ): Surface? {
+        val uid = Binder.getCallingUid()
+        val whitelist = _whitelistEnabled.value
+        if (whitelist && spec.clientPackage !in _allowedPackages.value) {
             addLog("warn", "拒绝未授权包注入视频层: ${spec.clientPackage}")
             return null
         }
-        return videoManager.openSurfaceLayer(spec, _activeTheme.value, owner)
+        if (channel == VideoChannel.TOP && owner == null) return null
+        if (whitelist || channel == VideoChannel.TOP) {
+            if (spec.clientPackage.isBlank()) return null
+            try {
+                @Suppress("DEPRECATION")
+                appContext.getSystemService(AppOpsManager::class.java).checkPackage(uid, spec.clientPackage)
+            } catch (_: SecurityException) {
+                addLog("warn", "拒绝视频层，调用方与包名不匹配: ${spec.clientPackage}")
+                return null
+            }
+        }
+        return videoManager.openSurfaceLayer(spec, _activeTheme.value, owner, channel, uid)
     }
 
-    fun updateExternalLayer(spec: LayerSpec): Boolean =
-        videoManager.updateLayer(spec, _activeTheme.value)
+    fun updateExternalLayer(spec: LayerSpec, callerUid: Int? = null): Boolean =
+        videoManager.updateLayer(spec, _activeTheme.value, callerUid)
 
-    fun closeExternalLayer(layerId: String) {
-        videoManager.closeLayer(layerId)
+    fun closeExternalLayer(layerId: String, callerUid: Int? = null) {
+        videoManager.closeLayer(layerId, callerUid)
     }
 
     private fun syncSubscriberNames() {

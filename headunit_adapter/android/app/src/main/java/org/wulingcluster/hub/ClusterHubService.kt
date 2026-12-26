@@ -7,6 +7,7 @@ import android.app.Service
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
+import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.view.Surface
@@ -15,6 +16,7 @@ import org.wulingcluster.sdk.IClusterDataCallback
 import org.wulingcluster.sdk.IClusterDataService
 import org.wulingcluster.sdk.IClusterVideoService
 import org.wulingcluster.sdk.LayerSpec
+import org.wulingcluster.sdk.VideoChannel
 
 /**
  * 常驻前台基座服务：
@@ -49,11 +51,19 @@ class ClusterHubService : Service() {
         override fun openOwnedVideoLayer(spec: LayerSpec, owner: IBinder): Surface? =
             ClusterHubRuntime.openExternalSurface(spec, owner)
 
+        override fun openVideoLayerInChannel(spec: LayerSpec, owner: IBinder?, channel: Int): Surface? {
+            if (owner == null) return null
+            val requested = VideoChannel.fromId(channel) ?: return null
+            return ClusterHubRuntime.openExternalSurface(spec, owner, requested)
+        }
+
+        override fun supportsVideoChannel(channel: Int): Boolean = VideoChannel.fromId(channel) != null
+
         override fun updateVideoLayer(spec: LayerSpec): Boolean =
-            ClusterHubRuntime.updateExternalLayer(spec)
+            ClusterHubRuntime.updateExternalLayer(spec, Binder.getCallingUid())
 
         override fun closeVideoLayer(layerId: String) {
-            ClusterHubRuntime.closeExternalLayer(layerId)
+            ClusterHubRuntime.closeExternalLayer(layerId, Binder.getCallingUid())
         }
 
         override fun listVideoLayersJson(): String =

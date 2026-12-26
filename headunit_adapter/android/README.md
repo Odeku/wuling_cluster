@@ -107,8 +107,24 @@ headunit_adapter/android/
   - HTTP 快照：`GET http://127.0.0.1:10021/state`
 
 ### 2. 开放外部视频合成通道
-- **Android 同机 Surface（推荐）**：绑定 `org.wulingcluster.action.VIDEO_SERVICE`（`IClusterVideoService`），传入 `LayerSpec(layerId, x, y, width, height, zIndex, alpha, cornerRadius, slotName)` 获取标准 Android `Surface`；通过 `Presentation` / `VirtualDisplay` / `MediaCodec` / `Canvas` 绘制即可与仪表主题基底实时合成，并支持运行中调用 `updateVideoLayer()` 动态改坐标、尺寸与透明度。
-- **跨语言 TCP 注入（`:10020`）**：发送帧 `[u32 BE magic=0x57435631][u32 BE metaLen][u32 BE jpegLen][UTF-8 JSON meta][JPEG]` 即可作为外部图层实时合成。
+
+Android 应用绑定 `org.wulingcluster.action.VIDEO_SERVICE`，在申请 `Surface` 时选择视频通道。SDK 会填入调用方包名。使用 `Presentation`、`VirtualDisplay`、`MediaCodec` 或 `Canvas` 绘制即可。
+
+| SDK 通道 | AIDL 常量 | 全屏主题下的合成顺序 |
+| --- | --- | --- |
+| `VideoChannel.NORMAL` | `CHANNEL_NORMAL = 0` | 默认通道。开启“车速和告警显示在普通视频上方”后，车速和告警最后绘制在普通视频之上。 |
+| `VideoChannel.TOP` | `CHANNEL_TOP = 1` | 在所有主题组件和普通视频之后合成一次。半透明区域透出下层内容。 |
+
+```kotlin
+// 两种申请方式任选其一。spec 是应用提供的 LayerSpec。
+val surface = hub.openVideoLayer(spec) // 普通视频
+val topSurface = hub.openVideoLayer(spec, channel = VideoChannel.TOP) // 顶层视频
+```
+
+- 直接使用 AIDL 时，先用 `supportsVideoChannel(channel)` 查询协议支持情况，再用 `openVideoLayerInChannel(spec, owner, channel)` 申请。基座对顶层视频核验 Binder 调用方 UID 和 `clientPackage`，同时遵守应用白名单。申请失败返回 `null`。客户端进程退出时，基座通过 `owner` 释放图层。
+- 旧接口 `openVideoLayer` 和 `openOwnedVideoLayer` 始终使用普通视频。原有 AIDL 方法顺序和 `LayerSpec` 的 Parcel 格式不变。旧基座只支持普通视频，接入方可以选择是否回退。
+- 同一通道内按 `zIndex` 升序绘制。图层名、标题、槽位和层级值均不改变通道。`updateVideoLayer` 可更新坐标、尺寸、透明度、可见性和层级。更换通道时重新申请图层。图层隐藏或释放后原区域会重绘。可在“设置 → 外部应用”查看通道，或读取 `listVideoLayersJson()` 的 `channel` 字段。
+- 跨语言应用连接 TCP 10020 端口，发送 `[u32 BE magic=0x57435631][u32 BE metaLen][u32 BE jpegLen][UTF-8 JSON meta][JPEG]`。WCV1 元数据预留 `"channel": 0`，可省略。TCP 无法核验 Binder 身份，其他通道值也按普通视频处理。
 
 只做音乐/导航静态卡片？请先读 [第三方静态音乐 / 导航卡接入指南](docs/static-card-integration.md)：基座不提供音乐或导航信号，第三方需要自行取得数据并绘制；静态内容也必须小于 3 秒续帧。配套的最小实现见 [`demo-static-card`](demo-static-card)，它会根据 Surface 实际尺寸在宽屏双栏、标准上下与迷你紧凑三种布局间重排，可直接作为接入其他窗口尺寸的起点。
 

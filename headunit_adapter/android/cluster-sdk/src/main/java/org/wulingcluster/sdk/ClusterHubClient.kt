@@ -101,15 +101,22 @@ class ClusterHubClient(private val context: Context) {
         return context.bindService(intent, videoConn, Context.BIND_AUTO_CREATE)
     }
 
-    fun openVideoLayer(spec: LayerSpec): Surface? {
+    // Keep the original JVM signature for callers compiled against the previous SDK.
+    fun openVideoLayer(spec: LayerSpec): Surface? = openVideoLayer(spec, VideoChannel.NORMAL)
+
+    /** TOP requires a channel-aware Hub. A rejected request is never retried as NORMAL. */
+    fun openVideoLayer(spec: LayerSpec, channel: VideoChannel): Surface? {
         val service = videoService ?: return null
         val request = spec.copy(clientPackage = context.packageName)
         return runCatching {
-            try {
-                service.openOwnedVideoLayer(request, owner)
-            } catch (_: android.os.RemoteException) {
-                // Pre-V2 hubs only implement the original transaction.
-                service.openVideoLayer(request)
+            when (channel) {
+                VideoChannel.TOP -> service.openVideoLayerInChannel(request, owner, channel.id)
+                VideoChannel.NORMAL -> try {
+                    service.openOwnedVideoLayer(request, owner)
+                } catch (_: android.os.RemoteException) {
+                    // Pre-V2 hubs only implement the original transaction.
+                    service.openVideoLayer(request)
+                }
             }
         }.getOrNull()
     }

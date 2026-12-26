@@ -240,7 +240,7 @@ private fun OverviewScreen(
             !link.port10010Connected -> "等待仪表"
             !link.animDone -> "仪表启动中"
             !link.vehicleFresh -> "车况失效 · 已暂停投屏"
-            mode != ClusterOutputMode.FULL_THEME && layers.none { it.visible && it.alpha > 0 } ->
+            mode != ClusterOutputMode.FULL_THEME && layers.none { it.spec.visible && it.spec.alpha > 0 } ->
                 "等待视频 · 原车仪表"
             link.dispMode == 1 -> "欢迎画面"
             link.dispMode in 2..4 -> "投屏中"
@@ -277,7 +277,7 @@ private fun OverviewScreen(
                 if (link.port10010Connected && !link.vehicleFresh) Title("等待新车况，仪表暂停投屏")
                 else if (
                     mode != ClusterOutputMode.FULL_THEME &&
-                        layers.none { it.visible && it.alpha > 0 }
+                        layers.none { it.spec.visible && it.spec.alpha > 0 }
                 )
                     Title("等待外部视频，收到新画面后自动恢复")
                 else {
@@ -294,7 +294,7 @@ private fun OverviewScreen(
                         listOf("全屏主题", "局部开窗", "HUD 叠加")[option.ordinal],
                         selected = mode == option,
                     ) {
-                        if (option != ClusterOutputMode.FULL_THEME && layers.none { it.visible })
+                        if (option != ClusterOutputMode.FULL_THEME && layers.none { it.spec.visible })
                             notice("请先在「设置 · 外部应用」接入视频")
                         else scope.launch(Dispatchers.IO) { Hub.setOutputMode(option) }
                     }
@@ -566,7 +566,8 @@ private fun SettingsHub(back: () -> Unit, top: Int, onTop: (Int) -> Unit) {
                 ) {
                     Toggle("上电恢复投屏", persist) { Hub.setPersistence(it, splash) }
                     Toggle("恢复时显示欢迎画面", splash) { Hub.setPersistence(persist, it) }
-                    Toggle("车速和告警显示在视频上方", safety) { Hub.setSafetyOverlay(it) }
+                    Toggle("车速和告警显示在普通视频上方", safety) { Hub.setSafetyOverlay(it) }
+                    Text("顶层视频始终显示在车速和告警上方，不受此开关影响。", color = BizColors.TextSecondary)
                     Text("额外顶部留白 · $top dp", color = BizColors.TextPrimary)
                     Slider(
                         top.toFloat(),

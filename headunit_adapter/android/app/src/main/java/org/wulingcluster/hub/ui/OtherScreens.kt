@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.wulingcluster.hub.ClusterHubRuntime
 import org.wulingcluster.protocol.Xg10Protocol
+import org.wulingcluster.sdk.VideoChannel
 
 @Composable
 fun VideoLayersScreen() {
@@ -54,8 +55,8 @@ fun VideoLayersScreen() {
             Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("对外开放视频输入协议（多图层实时合成）", color = BizColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "1) Android 同机首选（零拷贝）：绑定 Action = org.wulingcluster.action.VIDEO_SERVICE (IClusterVideoService)，传入 LayerSpec(layerId, x, y, w, h, zIndex, alpha, cornerRadius, slotName) 即可获得标准 Android Surface；\n" +
-                        "2) 跨语言/脚本通用通道：连接 TCP :10020，发送 WCV1 帧 [u32 magic=0x57435631][u32 metaLen][u32 jpegLen][JSON meta][JPEG] 即可实时叠入当前仪表画面。",
+                    "Android 应用绑定 org.wulingcluster.action.VIDEO_SERVICE 后，通过 AIDL 申请 Surface。默认使用普通视频，申请顶层视频时调用 openVideoLayerInChannel 并指定 CHANNEL_TOP。同一通道内按 zIndex 排序。\n" +
+                        "跨语言应用可连接 TCP 10020 端口，发送含 JSON 元数据和 JPEG 的 WCV1 帧。TCP 仅支持普通视频。",
                     color = BizColors.TextSecondary,
                     fontSize = 13.sp,
                     lineHeight = 20.sp,
@@ -69,7 +70,7 @@ fun VideoLayersScreen() {
                 if (layers.isEmpty()) {
                     Text("当前无外部视频层接入。可启动配套的 Demo 第三方应用（org.wulingcluster.demo）测试 AIDL Surface 实时合成。", color = BizColors.TextSecondary, fontSize = 13.sp)
                 } else {
-                    layers.forEach { sp ->
+                    layers.forEach { (sp, channel) ->
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -102,6 +103,7 @@ fun VideoLayersScreen() {
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                BizPill(if (channel == VideoChannel.TOP) "顶层视频" else "普通视频")
                                 BizPill("坐标 (${sp.x}, ${sp.y})")
                                 BizPill("尺寸 ${sp.width} × ${sp.height}")
                                 BizPill("层级 Z=${sp.zIndex}")

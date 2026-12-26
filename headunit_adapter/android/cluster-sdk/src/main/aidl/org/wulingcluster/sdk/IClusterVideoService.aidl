@@ -10,7 +10,7 @@ interface IClusterVideoService {
      */
     Surface openVideoLayer(in LayerSpec spec);
 
-    /** 运行中动态调整图层位置、大小、层级、透明度或圆角 */
+    /** 更新图层参数。zIndex 只影响通道内的顺序，切换通道需要重新申请图层。 */
     boolean updateVideoLayer(in LayerSpec spec);
 
     /** 关闭并释放指定外部视频图层 */
@@ -21,4 +21,14 @@ interface IClusterVideoService {
 
     /** Appended for wire compatibility. Release the Surface when its producer dies. */
     Surface openOwnedVideoLayer(in LayerSpec spec, IBinder owner);
+
+    // Keep the five existing transactions and the LayerSpec parcel layout stable.
+    const int CHANNEL_NORMAL = 0;
+    const int CHANNEL_TOP = 1;
+
+    /** 指定通道申请图层。旧接口默认使用 CHANNEL_NORMAL，CHANNEL_TOP 在主题之上。 */
+    Surface openVideoLayerInChannel(in LayerSpec spec, IBinder owner, int channel);
+
+    /** 仅查询协议能力。是否允许接入由申请图层时的身份和授权检查决定。 */
+    boolean supportsVideoChannel(int channel);
 }

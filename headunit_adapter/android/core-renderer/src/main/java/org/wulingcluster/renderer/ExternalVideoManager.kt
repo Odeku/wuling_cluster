@@ -20,19 +20,27 @@ import org.json.JSONArray
 import org.wulingcluster.protocol.ClusterOutputMode
 import org.wulingcluster.protocol.VideoWindow
 import org.wulingcluster.sdk.LayerSpec
+import org.wulingcluster.sdk.VideoChannel
 import org.wulingcluster.theme.DirtyRects
 import org.wulingcluster.theme.ThemePackage
 
+/** Actual, accepted channel. It is deliberately separate from the mutable LayerSpec parcel. */
+data class VideoLayerInfo(val spec: LayerSpec, val channel: VideoChannel) {
+    internal companion object {
+        val drawOrder = compareBy<VideoLayerInfo> { it.channel.id }.thenBy { it.spec.zIndex }
+    }
+}
+
 /**
  * 多路外部视频合成层管理器：
- * - 通道 1（Android 零拷贝首选）：AIDL openVideoLayer() 返回标准 Android Surface，底层由 ImageReader 接收最新帧
- * - 通道 2（跨语言通用）：TCP 10020 WCV1 推送 JPEG 帧并实时更新图层
- * - 支持按 zIndex 排序、slotName 自动对齐主题槽位、圆角裁切与透明度混合
+ * - AIDL 返回标准 Android Surface，底层由 ImageReader 接收最新帧
+ * - TCP 10020 WCV1 推送 JPEG 帧，使用普通视频通道
+ * - 先按通道再按 zIndex 排序，支持主题槽位、圆角裁切与透明度混合
  */
 class ExternalVideoManager(
     private val screenWidth: Int,
     private val screenHeight: Int,
-    private val onLayersChanged: (List<LayerSpec>) -> Unit,
+    private val onLayersChanged: (List<VideoLayerInfo>) -> Unit,
     private val onLog: (String, String) -> Unit,
 ) {
     @Volatile internal var onFrameAvailable: () -> Unit = {}
@@ -49,7 +57,7 @@ class ExternalVideoManager(
     private val readerHandler = Handler(readerThread.looper)
 
     private class ManagedLayer(
-        @Volatile var spec: LayerSpec,
+        spec: LayerSpec,
         val sourceType: String,
         val source: Any? = null, // "AIDL_SURFACE" | "TCP_WCV1"
         var imageReader: ImageReader? = null,
@@ -57,8 +65,21 @@ class ExternalVideoManager(
         @Volatile var frameCount: Long = 0L,
         @Volatile var lastFrameMs: Long = SystemClock.elapsedRealtime(),
         val owner: IBinder? = null,
+        channel: VideoChannel = VideoChannel.NORMAL,
+        val ownerUid: Int? = null,
         val token: Any = Any(),
     ) {
+        @Volatile var info = VideoLayerInfo(spec, channel)
+            private set
+        var spec: LayerSpec
+            get() = info.spec
+            set(value) {
+                if (value != info.spec) info = info.copy(spec = value)
+            }
+
+        // Local Hub controls have no remote caller. TCP layers are owned by their socket.
+        fun canManage(callerUid: Int?): Boolean = callerUid == null || callerUid == ownerUid
+
         val lock = Any()
         // Each TCP packet owns its byte array. Overwrite pending input, never queue bitmaps.
         var visualFrame = 0L
@@ -76,13 +97,17 @@ class ExternalVideoManager(
     private val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val clipPath = Path()
 
+    @Synchronized
     fun openSurfaceLayer(
         rawSpec: LayerSpec,
         activeTheme: ThemePackage?,
         owner: IBinder?,
+        channel: VideoChannel,
+        callerUid: Int,
     ): Surface? {
         val spec = resolveSlotSpec(rawSpec, activeTheme)
-        closeLayer(spec.layerId)
+        val existing = layers[spec.layerId]
+        if (existing != null && !existing.canManage(callerUid)) return null
 
         val w = spec.width.coerceIn(32, screenWidth)
         val h = spec.height.coerceIn(32, screenHeight)
@@ -93,6 +118,8 @@ class ExternalVideoManager(
                 sourceType = "AIDL_SURFACE",
                 imageReader = reader,
                 owner = owner,
+                channel = channel,
+                ownerUid = callerUid,
             )
 
         reader.setOnImageAvailableListener(
@@ -134,19 +161,21 @@ class ExternalVideoManager(
         }
         onLog(
             "ok",
-            "外部视频层已注册 (AIDL Surface): ${spec.layerId} (${spec.x},${spec.y}) ${w}x${h} Z=${spec.zIndex}",
+            "外部视频层已注册 (AIDL Surface, ${channel.name}): ${spec.layerId} (${spec.x},${spec.y}) ${w}x${h} Z=${spec.zIndex}",
         )
         notifyChanged()
         return surface
     }
 
-    fun updateLayer(rawSpec: LayerSpec, activeTheme: ThemePackage?): Boolean {
+    fun updateLayer(rawSpec: LayerSpec, activeTheme: ThemePackage?, callerUid: Int? = null): Boolean {
         val layer = layers[rawSpec.layerId] ?: return false
+        if (!layer.canManage(callerUid)) return false
         val resolved = resolveSlotSpec(rawSpec, activeTheme)
         synchronized(layer.lock) {
             layer.direct = false
             layer.spec =
                 resolved.copy(
+                    clientPackage = layer.spec.clientPackage,
                     x = resolved.x.coerceIn(0, screenWidth - 32),
                     y = resolved.y.coerceIn(0, screenHeight - 32),
                     width = resolved.width.coerceIn(32, screenWidth),
@@ -306,8 +335,8 @@ class ExternalVideoManager(
         } else layers[layerId]?.takeIf { it.source === source }?.let(::removeIfCurrent)
     }
 
-    fun closeLayer(layerId: String) {
-        layers[layerId]?.let(::removeIfCurrent)
+    fun closeLayer(layerId: String, callerUid: Int? = null) {
+        layers[layerId]?.takeIf { it.canManage(callerUid) }?.let(::removeIfCurrent)
     }
 
     private fun removeIfCurrent(layer: ManagedLayer) {
@@ -345,19 +374,20 @@ class ExternalVideoManager(
                         sp.height > 0 &&
                         layer.visualFrame > 0
                 )
-                    LayerStamp(layer.token, sp, layer.visualFrame)
+                    LayerStamp(layer.token, sp, layer.visualFrame, layer.info.channel)
                 else null
             }
         }
     }
 
-    fun listSpecs(): List<LayerSpec> = layers.values.map { it.spec }.sortedBy { it.zIndex }
+    fun listSpecs(): List<LayerSpec> = ordered.map { it.spec }
 
     fun listLayersJson(): String {
         val arr = JSONArray()
-        for (l in layers.values.sortedBy { it.spec.zIndex }) {
+        for (l in ordered) {
             arr.put(
                 l.spec.toJson().apply {
+                    put("channel", l.info.channel.id)
                     put("sourceType", l.sourceType)
                     put("frames", l.frameCount)
                 }
@@ -391,11 +421,15 @@ class ExternalVideoManager(
         canvas: Canvas,
         snapshot: List<LayerStamp>,
         damage: DirtyRects,
+        start: Int = 0,
+        end: Int = snapshot.size,
+        previous: DrawnLayers? = null,
     ): DrawnLayers {
-        var drawn = 0
-        var top: LayerSpec? = null
-        var token: Any? = null
-        for (item in snapshot) {
+        var drawn = previous?.count ?: 0
+        var top = previous?.top
+        var token = previous?.token
+        for (index in start until end) {
+            val item = snapshot[index]
             val sp = item.spec
             val layer = layers[sp.layerId] ?: continue
             synchronized(layer.lock) {
@@ -511,8 +545,8 @@ class ExternalVideoManager(
 
     @Synchronized
     private fun notifyChanged() {
-        ordered = layers.values.sortedBy { it.spec.zIndex }
+        ordered = layers.values.sortedWith(compareBy(VideoLayerInfo.drawOrder) { it.info })
         frameAvailable()
-        onLayersChanged(ordered.map { it.spec })
+        onLayersChanged(ordered.map { it.info })
     }
 }

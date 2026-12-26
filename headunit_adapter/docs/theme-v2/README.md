@@ -19,7 +19,8 @@ python3 -m zipfile -c /tmp/travel.wctheme.zip headunit_adapter/docs/theme-v2/exa
 ## 坐标和显示规则
 
 - 以设计像素为单位，原点在左上角，X 向右，Y 向下。anchor 按左上至右下排列为 0 到 8。每轴选择起点、中点或终点。子节点绝对位置等于父级原点加局部偏移再加锚点差值。中点差值为父尺寸减子尺寸后除以 2，向零取整。改变父尺寸保留子节点自身尺寸。
-- 祖先的隐藏、锁定、置顶及条件作用于子树。隐藏或条件失败的节点不显示。锁定只限制编辑。绘制按普通层、外部视频、置顶层进行，同层按 zIndex 升序，等值按 nodes 数组顺序。编辑器反向选取可见项，槽位辅助线不拦截触摸。
+- 祖先的隐藏、锁定、置顶及条件作用于子树。隐藏或条件失败的节点不显示。锁定只限制编辑。主题同层按 zIndex 升序绘制，等值按 nodes 数组顺序。编辑器反向选取可见项，槽位辅助线不拦截触摸。
+- 开启“车速和告警显示在普通视频上方”时，合成顺序为普通主题层 → 普通视频 → 主题置顶层 → 顶层视频。关闭时，普通视频移到主题置顶层上方。顶层视频始终最后合成。详见[视频通道协议](../../android/README.md#2-开放外部视频合成通道)。
 - 每个节点含一个主组件，可选一个 Binding 和一个 Visibility。GROUP 表示未挂绘制组件的节点。TEXT 的 format 用 %s 插入内容、%% 表示百分号。固定文字直接使用 format。precision 为 -1 时沿用信号默认格式。颜色接受 #RRGGBB 和 #AARRGGBB。字号为画布像素。imageFit 有 stretch、fit 和 crop。日夜只提供一张图时共用。
 - Visibility.page 为 -1 时常驻，其他取真实页号。condition 支持空字符串、day、night、gear:D、powertrain:EV、on:trunk_open、off:trunk_open、lt:battery.soc:20、gt:vehicle.speed:80 等写法。多个条件可通过父组组合。未开放脚本执行。
 - variants 按目标 ID 指向 variants/ 下含 width、height、nodes 的完整布局。选择显式变体后检查比例。同宽高比可映射至实际输出尺寸。缺少必要信号、比例不匹配、存在越界或无常显置顶车速时保留草稿并拒绝应用。不同机型须验证显示和信号，不能仅凭解析成功判断兼容。

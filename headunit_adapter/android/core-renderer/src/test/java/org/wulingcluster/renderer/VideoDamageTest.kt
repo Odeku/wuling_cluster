@@ -3,6 +3,7 @@ package org.wulingcluster.renderer
 import org.junit.Assert.*
 import org.junit.Test
 import org.wulingcluster.sdk.LayerSpec
+import org.wulingcluster.sdk.VideoChannel
 import org.wulingcluster.theme.DirtyRects
 
 class VideoDamageTest {
@@ -10,6 +11,45 @@ class VideoDamageTest {
     private val b =
         LayerStamp(Any(), LayerSpec("b", x = 832, y = 280, width = 160, height = 128), 1L)
     private val d = DirtyRects(1280, 480).apply { reset(false) }
+
+    @Test
+    fun protocolUsesStableChannelIdsAndRejectsUnknownValues() {
+        assertEquals(VideoChannel.NORMAL, VideoChannel.fromId(0))
+        assertEquals(VideoChannel.TOP, VideoChannel.fromId(1))
+        assertNull(VideoChannel.fromId(2))
+        assertNull(VideoChannel.fromId(-1))
+        assertEquals(VideoChannel.NORMAL, a.channel)
+    }
+
+    @Test
+    fun channelTakesPrecedenceOverAnyZAndZOrdersWithinEachChannel() {
+        val high = VideoLayerInfo(a.spec.copy(zIndex = Int.MAX_VALUE), VideoChannel.NORMAL)
+        val low = VideoLayerInfo(b.spec.copy(zIndex = Int.MIN_VALUE), VideoChannel.TOP)
+        val layers = listOf(
+            VideoLayerInfo(LayerSpec("caption"), VideoChannel.TOP),
+            high,
+            low,
+            VideoLayerInfo(LayerSpec("card"), VideoChannel.NORMAL),
+        ).sortedWith(VideoLayerInfo.drawOrder)
+        assertEquals(listOf("card", "a", "b", "caption"), layers.map { it.spec.layerId })
+        val snapshot = layers.map { LayerStamp(Any(), it.spec, 1L, it.channel) }
+        assertEquals(2, snapshot.topPassStart(safety = true))
+        assertEquals(4, snapshot.topPassStart(safety = false))
+    }
+
+    @Test
+    fun topPassDoesNotDoubleBlendAndRetiringItRestoresTheUnderlyingTheme() {
+        val top = b.copy(channel = VideoChannel.TOP, spec = b.spec.copy(alpha = 0.5f))
+        val next = listOf(a, top)
+        assertEquals(1, next.topPassStart(safety = true))
+        assertEquals(2, next.topPassStart(safety = false))
+        assertEquals(0, listOf(top).topPassStart(safety = true))
+        assertEquals(1, listOf(a).topPassStart(safety = true))
+        assertEquals(0, emptyList<LayerStamp>().topPassStart(safety = true))
+        d.includeLayers(next, listOf(a))
+        assertEquals(1, d.count)
+        assertArrayEquals(intArrayOf(832, 280, 992, 408), d.coordinates.copyOf(4))
+    }
 
     @Test
     fun movesEraseOldAndPaintNewWithoutDirtyingStaticLayers() {

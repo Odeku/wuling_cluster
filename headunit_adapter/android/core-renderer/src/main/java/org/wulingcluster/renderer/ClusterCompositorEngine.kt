@@ -333,7 +333,8 @@ class ClusterCompositorEngine(
                                 clearVideoBackground(buffer.canvas)
                                 videoManager.compositeOnto(buffer.canvas, snapshot, damage)
                             } else {
-                                renderer.composeLive(
+                                val split = snapshot.topPassStart(safety)
+                                val below = renderer.composeLive(
                                     buffer.canvas,
                                     scene,
                                     state,
@@ -341,8 +342,14 @@ class ClusterCompositorEngine(
                                     safety,
                                     scratchOnly = scratch,
                                 ) { target ->
-                                    videoManager.compositeOnto(target, snapshot, damage)
+                                    videoManager.compositeOnto(target, snapshot, damage, end = split)
                                 }
+                                // composeLive has now drawn the safety widgets and copied any
+                                // staged patches. Blend each TOP layer exactly once to preserve alpha.
+                                if (split == snapshot.size) below
+                                else videoManager.compositeOnto(
+                                    buffer.canvas, snapshot, damage, start = split, previous = below
+                                )
                             }
                         buffer.complete = !scratch
                     }

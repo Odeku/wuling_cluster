@@ -1,10 +1,20 @@
 package org.wulingcluster.renderer
 
 import org.wulingcluster.sdk.LayerSpec
+import org.wulingcluster.sdk.VideoChannel
 import org.wulingcluster.theme.DirtyRects
 
 /** Visual frame numbers do not advance for duplicate TCP packets that just renew the lease. */
-internal data class LayerStamp(val token: Any, val spec: LayerSpec, val frame: Long)
+internal data class LayerStamp(
+    val token: Any,
+    val spec: LayerSpec,
+    val frame: Long,
+    val channel: VideoChannel = VideoChannel.NORMAL,
+)
+
+/** A separate last pass is needed only if ordinary layers must stay below the safety widgets. */
+internal fun List<LayerStamp>.topPassStart(safety: Boolean): Int =
+    if (safety) indexOfFirst { it.channel == VideoChannel.TOP }.let { if (it < 0) size else it } else size
 
 internal fun DirtyRects.includeLayers(old: List<LayerStamp>, current: List<LayerStamp>) {
     if (full || old === current) return

@@ -475,7 +475,7 @@ internal fun Inspector(s: StudioState, modifier: Modifier) {
                     }
                     Title("显示条件")
                     Toggle("显示节点", n.visible) { v -> s.edit { it.copy(visible = v) } }
-                    Toggle("视频上方显示", n.topSafety) { v -> s.edit { it.copy(topSafety = v) } }
+                    Toggle("在普通视频上方显示", n.topSafety) { v -> s.edit { it.copy(topSafety = v) } }
                     Conditions(s, n)
                 }
             }
