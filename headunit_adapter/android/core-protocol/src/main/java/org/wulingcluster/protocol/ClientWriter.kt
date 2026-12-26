@@ -87,6 +87,8 @@ class TopicFilter(private val mask: Int, maxHz: Int) {
     }
 
     private fun changed(a: StandardVehicleState, b: StandardVehicleState): Boolean {
+        if (mask and (ClusterTopics.DRIVING or ClusterTopics.LAMPS) != 0 &&
+            (a.driverAssist != b.driverAssist || a.modelId != b.modelId)) return true
         if (
             mask and ClusterTopics.DRIVING != 0 &&
                 (a.speedKmh != b.speedKmh ||
@@ -94,6 +96,8 @@ class TopicFilter(private val mask: Int, maxHz: Int) {
                     a.gearValid != b.gearValid ||
                     a.driveMode != b.driveMode ||
                     a.powertrain != b.powertrain ||
+                    a.powertrainCode != b.powertrainCode ||
+                    a.hybridMode != b.hybridMode || a.fuelIndicator != b.fuelIndicator ||
                     a.powerKw != b.powerKw ||
                     a.powerPct != b.powerPct ||
                     a.soc != b.soc ||
@@ -110,6 +114,8 @@ class TopicFilter(private val mask: Int, maxHz: Int) {
             mask and ClusterTopics.LAMPS != 0 &&
                 (a.lampWord1 != b.lampWord1 ||
                     a.lampWord2 != b.lampWord2 ||
+                    a.carBodyWord != b.carBodyWord ||
+                    a.soundWord != b.soundWord ||
                     a.activeLamps != b.activeLamps ||
                     a.autoHighBeamMode != b.autoHighBeamMode ||
                     a.adasCollisionState != b.adasCollisionState ||

@@ -469,12 +469,10 @@ object L31AuroraWingLogic {
         return "%02d:%02d".format(m, s)
     }
 
-    /** 格式化驱动模式中文名。 */
-    fun formatDriveMode(driveMode: String): String = when (driveMode.uppercase()) {
-        "E" -> "经济"
-        "S" -> "运动"
-        else -> "标准"
-    }
+    /** 与顶栏、检修页和传统主题共用同一套驾驶模式名称。 */
+    @JvmOverloads
+    fun formatDriveMode(driveMode: String, modelId: String? = null): String =
+        DriveModeDisplay.resolve(driveMode, modelId).label
 
     /** 格式化功率数值（负号用真实减号 −）。 */
     fun formatPowerKw(kw: Int): String = if (kw < 0) "−${-kw.toLong()}" else kw.toString()

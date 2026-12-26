@@ -11,9 +11,9 @@ import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 import kotlin.math.sqrt
+import org.wulingcluster.sdk.StandardVehicleState
 
 /** 扩展素材不是高德 ID。全部 14 项在构造期一次性预建，热路径零分配。 */
 internal enum class NavExtraArtwork {
@@ -844,7 +844,29 @@ internal class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
             floatArrayOf(0f, .45f, 1f), Shader.TileMode.CLAMP,
         )
     }
-    private val oemCar = resolveOemCarBitmap()
+    private class CarLayerBitmap(val layer: NavCarLayer, val bitmap: Bitmap)
+
+    // 首层为原始底图，底部 12px 是阴影。切换尾门时两种底图的尺寸相同。
+    private class CarArtwork(val layers: Array<CarLayerBitmap>) {
+        val halfWidth = layers.first().bitmap.width * 0.5f
+        val bodyHeight = layers.first().bitmap.height - OEM_CAR_BOTTOM_SHADOW
+        val beamReach = layers.maxOf { it.layer.beamReach }
+    }
+
+    private var carArtwork: CarArtwork? = null
+    private var carWord = 0
+
+    /** 待机、巡航、导航共用同一帧的车型和门灯状态。 */
+    fun prepareEgoCar(state: StandardVehicleState?) {
+        val model = state?.modelId
+        carWord = NavCarSignals.visibleWord(model, state?.carBodyWord ?: 0)
+        carArtwork = when (model) {
+            "F510C" -> f510cArtwork
+            "F510S" -> f510sArtwork
+            else -> null
+        }
+    }
+
     private val carBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
     private val carDstRect = RectF()
     private var carRevision = 0
@@ -881,12 +903,12 @@ internal class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
         carRevision = style.revision
     }
 
-    // 对齐原型 ego：轮胎接地点上方 2px，31×6 椭圆半径，昼夜使用相同阴影。
+    // 原 44×49 车模的椭圆半径为 31×6，阴影跟随车身缩放。
     private fun groundShadow(canvas: Canvas, width: Float, height: Float) {
         val save = canvas.save()
         try {
-            canvas.translate(0f, -2f * height / NavCarPose.HEIGHT)
-            canvas.scale(31f * width / NavCarPose.WIDTH, 6f * height / NavCarPose.HEIGHT)
+            canvas.translate(0f, -2f * height / 49f)
+            canvas.scale(31f * width / 44f, 6f * height / 49f)
             canvas.drawCircle(0f, 0f, 1f, shadowPaint)
         } finally {
             canvas.restoreToCount(save)
@@ -906,15 +928,23 @@ internal class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
         try {
             canvas.translate(cx, groundY)
             groundShadow(canvas, width, height)
-            if (oemCar != null) {
-                val scale = height / OEM_CAR_BODY_HEIGHT
-                carDstRect.set(
-                    -OEM_CAR_HALF_WIDTH * scale,
-                    -height,
-                    OEM_CAR_HALF_WIDTH * scale,
-                    OEM_CAR_BOTTOM_SHADOW * scale,
-                )
-                canvas.drawBitmap(oemCar, null, carDstRect, carBitmapPaint)
+            val artwork = carArtwork ?: staticArtwork
+            if (artwork != null) {
+                // 资源不完整时只画原 App 静态车模，不能沿用上一车型的开门状态。
+                val word = if (carArtwork == null) 0 else carWord
+                val scale = height / artwork.bodyHeight
+                val beamScale = NavCarPose.beamScale(groundY, height, scale, artwork.beamReach)
+                for (item in artwork.layers) {
+                    val layer = item.layer
+                    if (!layer.visible(word)) continue
+                    val bitmap = item.bitmap
+                    val left = layer.x - artwork.halfWidth
+                    carDstRect.set(
+                        left * scale, layer.topFromNose(scale, beamScale) - height,
+                        (left + bitmap.width) * scale, (layer.y + bitmap.height) * scale - height,
+                    )
+                    canvas.drawBitmap(bitmap, null, carDstRect, carBitmapPaint)
+                }
                 return
             }
 
@@ -1150,8 +1180,6 @@ internal class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
         }
 
         internal const val OEM_CAR_RESOURCE = "/org/wulingcluster/theme/f510s_oem_ego_car_rear.png"
-        private const val OEM_CAR_BODY_HEIGHT = 84f
-        private const val OEM_CAR_HALF_WIDTH = 62.5f
         private const val OEM_CAR_BOTTOM_SHADOW = 12f
 
         internal fun resolveSafetyKind(facilityType: Int): NavSafetyKind =
@@ -1160,23 +1188,30 @@ internal class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
         internal fun resolveServiceKind(sapaType: Int): NavServiceKind =
             org.wulingcluster.theme.resolveServiceKind(sapaType)
 
-        private val oemCarLoaded = AtomicBoolean(false)
-
-        @Volatile
-        private var oemCarBitmap: Bitmap? = null
-
-        private fun resolveOemCarBitmap(): Bitmap? {
-            if (oemCarLoaded.get()) return oemCarBitmap
-            synchronized(oemCarLoaded) {
-                if (oemCarLoaded.get()) return oemCarBitmap
-                oemCarBitmap = decodeOemCarBitmap()
-                oemCarLoaded.set(true)
-                return oemCarBitmap
+        // 各车型按需解码一次，缩略图和实时绘制共享只读位图。缺图时整组回退，避免只画半辆车。
+        private val staticArtwork by lazy {
+            decodeOemCarBitmap(OEM_CAR_RESOURCE)?.let {
+                CarArtwork(arrayOf(CarLayerBitmap(NavCarLayout.originalS, it)))
             }
         }
+        private val f510cArtwork by lazy { loadCarArtwork("F510C", NavCarLayout.f510c) }
+        private val f510sArtwork by lazy { loadCarArtwork("F510S", NavCarLayout.f510s) }
 
-        private fun decodeOemCarBitmap(): Bitmap? = try {
-            F510sNavVectorAssets::class.java.getResourceAsStream(OEM_CAR_RESOURCE)?.use { stream ->
+        private fun loadCarArtwork(model: String, layers: Array<NavCarLayer>): CarArtwork? {
+            val items = Array(layers.size) { i ->
+                val layer = layers[i]
+                if (layer === NavCarLayout.originalS) {
+                    staticArtwork?.layers?.first() ?: return null
+                } else {
+                    val bitmap = decodeOemCarBitmap(layer.resource(model)) ?: return null
+                    CarLayerBitmap(layer, bitmap)
+                }
+            }
+            return CarArtwork(items)
+        }
+
+        private fun decodeOemCarBitmap(resource: String): Bitmap? = try {
+            F510sNavVectorAssets::class.java.getResourceAsStream(resource)?.use { stream ->
                 BitmapFactory.decodeStream(stream)
             }
         } catch (_: Throwable) {

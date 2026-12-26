@@ -96,7 +96,7 @@ object F510sSafetyOverlayRenderer {
 
         // 中轴核心区（3 槽：左转向 / READY / 右转向，精密挡位栏在 x=562..792）
         SafetyIconSlot("turn_left", "左转向灯", "◄", "ICON_TrunLeft.png", COLOR_SEMANTIC_GREEN, 1, 1, 406, 7, 38, 38),
-        SafetyIconSlot("hv_ready", "READY就绪", "READY", "ICON_READY.png", COLOR_SEMANTIC_GREEN, 1, 1, 460, 17, 84, 18),
+        SafetyIconSlot("hv_ready", "READY就绪", "READY", "ICON_READY.png", COLOR_SEMANTIC_GREEN, 1, 1, 458, 17, 88, 18),
         SafetyIconSlot("turn_right", "右转向灯", "►", "ICON_TrunRight.png", COLOR_SEMANTIC_GREEN, 1, 1, 816, 7, 38, 38),
 
         // 右核心安全与制动组（9 槽，36x36，x=874..1254，步距 43）
@@ -115,7 +115,7 @@ object F510sSafetyOverlayRenderer {
         SafetyIconSlot("door_open", "车门未关", "DOOR", "ICON_DoorOpen.png", COLOR_M_RED, 2, 1, 21, 56, 34, 34),
         SafetyIconSlot("hood_open", "前机盖未关", "HOOD", "ICON_HoodOpen.png", COLOR_M_RED, 2, 1, 65, 56, 34, 34),
         SafetyIconSlot("trunk_open", "尾门未关", "TRNK", "ICON_TrailDoorOpen.png", COLOR_M_RED, 2, 1, 109, 56, 34, 34),
-        SafetyIconSlot("antitheft", "防盗认证", "LOCK", "ICON_Antitheft.png", COLOR_SEMANTIC_AMBER, 2, 1, 153, 56, 34, 34),
+        SafetyIconSlot("antitheft", "防盗认证", "LOCK", "ICON_Antitheft.png", COLOR_M_RED, 2, 1, 153, 56, 34, 34),
 
         // 组 B: 底盘胎压智驾（6 槽，x=217..471）
         SafetyIconSlot("tire_pressure", "胎压异常", "TPMS", "ICON_TirePressure.png", COLOR_SEMANTIC_AMBER, 2, 2, 217, 56, 34, 34),
@@ -127,9 +127,9 @@ object F510sSafetyOverlayRenderer {
 
         // 组 C: 三电充放电与热安全（10 槽，x=501..931）
         SafetyIconSlot("power_recycle", "能量回收", "REG", "ICON_PowerRecycle.png", COLOR_SEMANTIC_GREEN, 2, 3, 501, 56, 34, 34),
-        SafetyIconSlot("charging_line", "充电枪已连", "GUN", "ICON_ChargingLine.png", COLOR_M_BLUE, 2, 3, 545, 56, 34, 34),
-        SafetyIconSlot("charging_status", "充电中", "CHG", "ICON_ChargingStatus.png", COLOR_SEMANTIC_GREEN, 2, 3, 589, 56, 34, 34),
-        SafetyIconSlot("batt_heat", "电池加热", "HEAT", "ICON_BatteryHeat.png", COLOR_M_BLUE, 2, 3, 633, 56, 34, 34),
+        SafetyIconSlot("charging_line", "充电枪已连", "GUN", "ICON_ChargingLine.png", COLOR_M_RED, 2, 3, 545, 56, 34, 34),
+        SafetyIconSlot("charging_status", "充电中", "CHG", "ICON_ChargingStatus.png", COLOR_SEMANTIC_AMBER, 2, 3, 589, 56, 34, 34),
+        SafetyIconSlot("batt_heat", "电池加热", "HEAT", "ICON_BatteryHeat.png", COLOR_SEMANTIC_AMBER, 2, 3, 633, 56, 34, 34),
         SafetyIconSlot("soc_low", "低电量告警", "LOWB", "ICON_BatteryIsLow.png", COLOR_SEMANTIC_AMBER, 2, 3, 677, 56, 34, 34),
         SafetyIconSlot("batt_12v_fault", "12V蓄电池故障", "12V", "ICON_Battery12VFault.png", COLOR_M_RED, 2, 3, 721, 56, 34, 34),
         SafetyIconSlot("thermal_runaway", "电池热失控", "RUNA", "ICON_BatteryThermalRunaway.png", COLOR_M_RED, 2, 3, 765, 56, 34, 34),
@@ -142,13 +142,30 @@ object F510sSafetyOverlayRenderer {
         SafetyIconSlot("motor_overheat", "电机过热", "MOT", "ICON_MotorOverHeat.png", COLOR_M_RED, 2, 4, 961, 56, 34, 34),
         SafetyIconSlot("evp_fault", "电子真空泵", "EVP", "ICON_EVP.png", COLOR_M_RED, 2, 4, 1005, 56, 34, 34),
         SafetyIconSlot("water_overheat", "冷却液过热", "TEMP", "ICON_WaterTemp.png", COLOR_M_RED, 2, 4, 1049, 56, 34, 34),
-        SafetyIconSlot("trans_mlf", "变速器故障", "TRN", "ICON_ActuatingSystem.png", COLOR_SEMANTIC_AMBER, 2, 4, 1093, 56, 34, 34),
+        SafetyIconSlot("trans_mlf", "变速器故障", "TRN", "ICON_ActuatingSystem.png", COLOR_M_RED, 2, 4, 1093, 56, 34, 34),
         SafetyIconSlot("gpf_warn", "颗粒捕捉器", "GPF", "ICON_GPF.png", COLOR_SEMANTIC_AMBER, 2, 4, 1137, 56, 34, 34),
         SafetyIconSlot("engine_fault", "发动机故障", "ENG", "ICON_EngineFault.png", COLOR_SEMANTIC_AMBER, 2, 4, 1181, 56, 34, 34),
         SafetyIconSlot("eng_oil_prs", "机油压力异常", "OIL", "ICON_LubeOilPress.png", COLOR_M_RED, 2, 4, 1225, 56, 34, 34),
     )
 
     private val slotByKey: Map<String, SafetyIconSlot> = F510S_SAFETY_SLOTS.associateBy { it.key }
+    // 原车高压上电和行驶就绪共用一个位置。HV 不能作为 READY 的同义词。
+    private val hvSlot = slotByKey.getValue("hv_ready").copy(
+        key = "hv", label = "HV高压上电", shortBadge = "HV", defaultIconFile = "ICON_HV.png",
+    )
+
+    /** 仅本机图例在同一个位置上下展示两个原图。实车继续使用 45 个主槽。 */
+    internal val localExampleSlots = F510S_SAFETY_SLOTS.flatMap { slot ->
+        if (slot.key == "hv_ready") listOf(
+            slot.copy(x = 460, y = 6, width = 84),
+            hvSlot.copy(x = 460, y = 29, width = 84),
+        ) else listOf(slot)
+    }
+
+    internal fun displaySlot(slot: SafetyIconSlot, state: StandardVehicleState): SafetyIconSlot =
+        if (slot.key == "hv_ready" && state.hasLamp("hv") && !state.hasLamp("hv_ready")) hvSlot else slot
+
+    private fun lookupSlot(key: String): SafetyIconSlot? = if (key == "hv") hvSlot else slotByKey[key]
 
     private class RenderScratch {
         val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -172,6 +189,7 @@ object F510sSafetyOverlayRenderer {
      * 判断槽位在当前车况下是否处于逻辑点亮态（包含多态字段兜底判定）。
      */
     fun isSlotActive(key: String, state: StandardVehicleState): Boolean = when (key) {
+        "hv_ready" -> state.hasLamp("hv_ready") || state.hasLamp("hv")
         "brake_system" -> state.hasLamp("brake_system") || state.brakeRedActive || state.brakeYellowActive
         "hdc" -> state.hasLamp("hdc") || state.hdcState in 1..3
         "adas_collision" -> state.hasLamp("adas_collision") || state.adasCollisionState in 1..6
@@ -183,7 +201,7 @@ object F510sSafetyOverlayRenderer {
      */
     fun activeLabels(state: StandardVehicleState): List<String> = buildList {
         for (slot in F510S_SAFETY_SLOTS) {
-            if (isSlotActive(slot.key, state)) add(slot.label)
+            if (isSlotActive(slot.key, state)) add(displaySlot(slot, state).label)
         }
     }
 
@@ -191,7 +209,7 @@ object F510sSafetyOverlayRenderer {
      * 格式化中栏底部的实时点亮图标中文摘要（如 "点亮 2 项: 主驾安全带 · 电子驻车"）。
      */
     fun formatActiveSummary(activeLabels: List<String>): String =
-        if (activeLabels.isEmpty()) "点亮 0 项 · 全车状态正常"
+        if (activeLabels.isEmpty()) "当前无点亮指示灯"
         else "点亮 ${activeLabels.size} 项: ${activeLabels.joinToString(" · ")}"
 
     /**
@@ -199,6 +217,7 @@ object F510sSafetyOverlayRenderer {
      */
     fun resolveIconFileName(slot: SafetyIconSlot, state: StandardVehicleState): String =
         when (slot.key) {
+            "hv_ready" -> displaySlot(slot, state).defaultIconFile
             "high_beam" -> if (state.autoHighBeamMode == 2) "ADAS_AutoHighLowBeamB.png" else "ICON_HighBeam.png"
             "brake_system" -> if (state.brakeRedActive) "ICON_BrakeSystem.png" else "ICON_BrakeSystemY.png"
             "hdc" -> if (state.hdcState == 3) "ICON_HDC_R.png" else "ICON_HDC_G.png"
@@ -211,7 +230,10 @@ object F510sSafetyOverlayRenderer {
         }
 
     fun resolveIconFileName(key: String, state: StandardVehicleState): String? =
-        slotByKey[key]?.let { resolveIconFileName(it, state) }
+        lookupSlot(key)?.let { resolveIconFileName(it, state) }
+
+    fun resolveSemanticColor(key: String, state: StandardVehicleState): Int? =
+        lookupSlot(key)?.let { resolveSemanticColor(it, state) }
 
     /**
      * 解析槽位顶部语义条及兜底徽章颜色。
@@ -320,7 +342,8 @@ object F510sSafetyOverlayRenderer {
             }
 
             // 绘制全部 45 个安全槽位（严禁截断）
-            for (slot in F510S_SAFETY_SLOTS) {
+            for (baseSlot in F510S_SAFETY_SLOTS) {
+                val slot = displaySlot(baseSlot, state)
                 val isActive = isSlotActive(slot.key, state)
                 if (isActive) active.add(slot.label)
 
@@ -364,6 +387,10 @@ object F510sSafetyOverlayRenderer {
             activeLabels = active,
             errorReason = failReason,
         )
+    }
+
+    internal fun drawPreviewGearStrip(canvas: Canvas, state: StandardVehicleState) {
+        drawGearStrip(canvas, state, scratchLocal.get() ?: RenderScratch())
     }
 
     private fun drawGearStrip(canvas: Canvas, state: StandardVehicleState, s: RenderScratch) {
@@ -452,7 +479,7 @@ object F510sSafetyOverlayRenderer {
         }
 
         if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
-            val pad = if (slot.key == "hv_ready") 1.5f else 3f
+            val pad = if (slot.key == "hv_ready" || slot.key == "hv") 0f else 3f
             val innerW = (w - pad * 2f).coerceAtLeast(1f)
             val innerH = (h - pad * 2f - if (active) 2f else 0f).coerceAtLeast(1f)
             val scale = min(innerW / bmp.width.toFloat(), innerH / bmp.height.toFloat())
@@ -861,11 +888,7 @@ object F510sSafetyOverlayRenderer {
         s.fill.color = if (activeLabels.isNotEmpty()) COLOR_M_RED else COLOR_M_BLUE
         canvas.drawRect(stripL, stripT, stripL + 3f, stripB, s.fill)
 
-        val driveModeName = when (state.driveMode.uppercase(Locale.ROOT)) {
-            "E" -> "ECO"
-            "S" -> "SPORT"
-            else -> "STANDARD"
-        }
+        val driveModeName = state.driveModeDisplay.english
         s.text.letterSpacing = 0.14f
         s.text.typeface = s.boldTypeface
         s.text.textSize = 11f

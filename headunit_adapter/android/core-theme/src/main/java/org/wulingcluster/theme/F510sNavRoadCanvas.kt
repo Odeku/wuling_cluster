@@ -168,10 +168,11 @@ internal class F510sNavRoadCanvas(
             drawPath(canvas, specialEdges, mat.special)
             updateDashes(motion.phase)
             drawPath(canvas, dashes, mat.dash)
-            glow(canvas, mat.nose, road.cx, 317f, 55f, 42f)
+            glow(canvas, mat.nose, road.cx, NavCarPose.NOSE_Y - 2f, 55f, 42f)
             fill.shader = null
-            if (protocol) drawMarkings(canvas, lanes, mat)
             assets.drawCar(canvas, NavCarPose.CX, NavCarPose.GROUND_Y, NavCarPose.WIDTH, NavCarPose.HEIGHT)
+            // 导向箭头和特殊车道文字始终在光束上方。
+            if (protocol) drawMarkings(canvas, lanes, mat)
         } finally {
             fill.shader = null
             canvas.restoreToCount(save)
@@ -375,9 +376,9 @@ internal class F510sNavRoadCanvas(
         const val BOTTOM = ROAD_BOTTOM
         const val MAX_LANES = NavLaneLayout.MAX_SLOTS
         const val FALLBACK_LANE_COUNT = NavLaneLayout.DEFAULT_FALLBACK_LANES
-        const val ARROW_TOP_Y = 280f
-        const val ARROW_BOTTOM_Y = 312f
-        const val ARROW_CENTER_Y = 296f
+        const val ARROW_TOP_Y = NavLaneGeometry.DEFAULT_ARROW_TOP_Y
+        const val ARROW_BOTTOM_Y = NavLaneGeometry.DEFAULT_ARROW_BOTTOM_Y
+        const val ARROW_CENTER_Y = NavLaneGeometry.DEFAULT_ARROW_CENTER_Y
         const val SPECIAL_BADGE_TOP_Y = 260f
         const val SPECIAL_BADGE_CENTER_Y = 268f
         const val SPECIAL_BADGE_BOTTOM_Y = ARROW_TOP_Y - 6f

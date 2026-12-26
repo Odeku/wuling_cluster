@@ -214,7 +214,7 @@ class LiveScene(val theme: ThemePackage) {
         b: StandardVehicleState,
     ): Boolean {
         if (w.type == WidgetType.PAGE_CARD) return pageChanged(a, b)
-        if (w.lampKey == "ALL_STRIP") return a.activeLamps != b.activeLamps
+        if (w.lampKey == "ALL_STRIP") return a.lampStripChanged(b)
         if (w.lampKey.isNotEmpty() && a.hasLamp(w.lampKey) != b.hasLamp(w.lampKey)) return true
         return when (w.binding) {
             "",
@@ -239,7 +239,7 @@ class LiveScene(val theme: ThemePackage) {
             when (b.curPage) {
                 0 ->
                     a.hasLamp("door_open") != b.hasLamp("door_open") ||
-                        a.hasLamp("hv_ready") != b.hasLamp("hv_ready")
+                        a.driveStatusText() != b.driveStatusText()
                 1 ->
                     a.evRangeKm != b.evRangeKm ||
                         a.fuelRangeKm != b.fuelRangeKm ||

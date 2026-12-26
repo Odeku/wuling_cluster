@@ -216,14 +216,20 @@ internal object F510sNavVisualGeometry {
 }
 
 internal object NavCarPose {
-    // M5：导航/巡航/待机三态统一固定车模锚点，零横移、零缩放跳变。
-    // 对齐原厂五菱星光 S 3D 追尾真车 PNG（125×96，真实车体 75×84，底部柔影 12px，目标矩形 [603.54, 319, 676.46, 375)）。
+    // 三态共用车轮接地点。车身按高度等比放大，底部另留两车型原图的 12px 阴影。
     const val CX = 640f
-    const val GROUND_Y = 368f
-    const val WIDTH = 44f
-    const val HEIGHT = 49f
-    const val NOSE_Y = 319f
+    const val GROUND_Y = 367f
+    const val WIDTH = 50f
+    const val HEIGHT = 56f
+    const val NOSE_Y = GROUND_Y - HEIGHT
     const val SHADOW_DEPTH = 12f / 84f
+
+    // 近远光按同一比例缩短前伸距离，仅调整光束顶边，灯根跟随原厂车身坐标。
+    fun beamScale(groundY: Float, height: Float, scale: Float, reach: Int): Float {
+        if (reach <= 0) return scale
+        val room = (groundY - height - NavRoadGeometry.DEFAULT_TOP - 1f).coerceAtLeast(0f)
+        return minOf(scale, room / reach)
+    }
 }
 
 internal class NavRoadGeometry {

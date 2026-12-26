@@ -1000,6 +1000,7 @@ internal class F510sAmapNavVectorRenderer {
             val stage = canvas.save()
             try {
                 style.prepare(palette, driveMode)
+                assets.prepareEgoCar(vehicleState)
                 // 环境光由共享壳体全屏烘焙。这里仅绘制前景，不在裁剪边界叠加光场。
                 val snap = snapshot ?: ClusterNavSnapshot.EMPTY
                 val mode = logic.effectiveMode(snap)
@@ -1042,7 +1043,7 @@ internal class F510sAmapNavVectorRenderer {
         }
     }
 
-    /** 待机态：去大光晕与放大车模，统一 NavCarPose 居中姿态，隐藏常驻 READY。 */
+    /** 待机与巡航、导航共享同一车模姿态。高德连接就绪时隐藏连接提示。 */
     private fun drawStandby(canvas: Canvas, snap: ClusterNavSnapshot) {
         val p = style.p.m5
         val state = snap.diagnostics.connectionState
@@ -1062,7 +1063,6 @@ internal class F510sAmapNavVectorRenderer {
             canvas.restoreToCount(saved)
         }
 
-        // 三态统一固定车模姿态 (640, 368, 44×49)
         assets.drawOemEgoCar(
             canvas,
             NavCarPose.CX,

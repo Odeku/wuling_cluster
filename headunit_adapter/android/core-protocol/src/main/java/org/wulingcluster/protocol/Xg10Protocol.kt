@@ -40,8 +40,8 @@ object Xg10Protocol {
 
     const val MAX_JPEG_BYTES = 393_216
 
-    // 制动系统故障红位（18/19/31）与黄位（30）掩码
-    const val BRAKE_RED_MASK = (1L shl 18) or (1L shl 19) or (1L shl 31)
+    // 制动系统故障红位（17/18/19/31）与黄位（30）掩码
+    const val BRAKE_RED_MASK = (1L shl 17) or (1L shl 18) or (1L shl 19) or (1L shl 31)
     const val BRAKE_YELLOW_MASK = 1L shl 30
     const val BRAKE_ANY_MASK = BRAKE_RED_MASK or BRAKE_YELLOW_MASK
 
@@ -77,7 +77,10 @@ object Xg10Protocol {
 
     data class LampBit(val key: String, val label: String, val word: Int, val bit: Int, val critical: Boolean)
 
+    // 两款车共用一个显示位置，ICON_HV 与 ICON_READY 却是两路独立信号。
+    val HV_LAMP = LampBit("hv", "HV 高压指示", 2, 11, false)
     val F510S_LAMP_TABLE: List<LampBit> = listOf(
+        LampBit("hv_ready", "READY 就绪", 1, 0, false),
         // Word 1: pkt10[+0x08]
         LampBit("side_marker", "示廓灯", 1, 1, false),
         LampBit("low_beam", "近光灯", 1, 2, false),
@@ -117,7 +120,6 @@ object Xg10Protocol {
         LampBit("lam_off", "车道辅助关闭", 2, 8, false),
         LampBit("esc_work", "ESC介入", 2, 9, false),
         LampBit("esc_off", "ESC关闭", 2, 10, false),
-        LampBit("hv_ready", "READY高压就绪", 2, 11, false),
         LampBit("engine_fault", "发动机故障", 2, 12, true),
         LampBit("eng_oil_prs", "机油压力异常", 2, 13, true),
         LampBit("water_overheat", "冷却液过热", 2, 14, true),
@@ -251,6 +253,7 @@ object Xg10Protocol {
         hdcState: Int = ((word2 ushr 22) and 0x03L).toInt(),
     ): List<String> {
         val out = ArrayList<String>(8)
+        if ((word2 and (1L shl HV_LAMP.bit)) != 0L) out.add(HV_LAMP.key)
         for (l in F510S_LAMP_TABLE) {
             val active =
                 when (l.key) {

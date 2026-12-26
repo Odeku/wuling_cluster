@@ -3,6 +3,11 @@ package org.wulingcluster.theme
 import java.util.BitSet
 import org.wulingcluster.sdk.StandardVehicleState
 
+/** 红黄制动、陡坡缓降、碰撞预警等灯名不变时也可能需要重绘徽章。 */
+internal fun StandardVehicleState.lampStripChanged(other: StandardVehicleState): Boolean =
+    activeLamps != other.activeLamps || brakeRedActive != other.brakeRedActive ||
+        hdcState != other.hdcState || adasCollisionState != other.adasCollisionState
+
 /** A binding may depend on several fields. Pages and day/night changes force a fresh projection. */
 internal enum class Input {
     SPEED,
@@ -63,7 +68,7 @@ internal enum class Input {
                     !a.tireAlert.contentEquals(b.tireAlert)
             )
                 bits = bits or TIRES.bit
-            if (a.activeLamps != b.activeLamps) bits = bits or LAMPS.bit
+            if (a.lampStripChanged(b)) bits = bits or LAMPS.bit
             if (
                 a.faultPopupId != b.faultPopupId ||
                     a.adasPopupId != b.adasPopupId ||

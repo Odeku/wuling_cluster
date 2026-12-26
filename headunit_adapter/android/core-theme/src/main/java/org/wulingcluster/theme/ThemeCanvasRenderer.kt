@@ -187,6 +187,19 @@ class ThemeCanvasRenderer {
         }
     }
 
+    /** 仅供本机在已绘制的预览副本上使用。原车视频画面不得沿用上个主题的配色或巡航布局。 */
+    fun drawLocalLampPreview(
+        canvas: Canvas,
+        state: StandardVehicleState,
+        elapsedMs: Long,
+        useThemeLayout: Boolean = true,
+    ) {
+        val useL31 = useThemeLayout && lastRenderKind == ActiveRenderKind.L31
+        l31Renderer.drawLocalLampPreview(
+            canvas, state, iconProvider, elapsedMs, useL31, useL31 && lastNavVectorMode,
+        )
+    }
+
     fun preview(
         canvas: Canvas,
         theme: ThemePackage,
@@ -613,7 +626,7 @@ class ThemeCanvasRenderer {
                 }
             } else if (protectSpeedBackdrop) {
                 val sameFrameState = if (elapsedMs == lastSafetyElapsedMs) lastSafetyState ?: state else state
-                l31Renderer.drawSpeedOverlay(canvas, sameFrameState, l31VisualPrefs, elapsedMs)
+                l31Renderer.drawSpeedOverlay(canvas, sameFrameState, l31VisualPrefs, elapsedMs, isNavVectorMode = navVector)
             }
             return
         }
@@ -957,7 +970,12 @@ class ThemeCanvasRenderer {
             if (measured > maxW) textPaint.textSize *= maxW / measured
             val fm = textPaint.fontMetrics
             val ty = r.centerY() - (fm.ascent + fm.descent) / 2f
-            textPaint.color = Color.WHITE
+            textPaint.color = when (item.colorArgb) {
+                F510sSafetyOverlayRenderer.COLOR_SEMANTIC_AMBER,
+                F510sSafetyOverlayRenderer.COLOR_SEMANTIC_GREEN,
+                F510sSafetyOverlayRenderer.COLOR_SEMANTIC_GRAY -> Color.BLACK
+                else -> Color.WHITE
+            }
             canvas.drawText(item.label, r.centerX(), ty, textPaint)
         }
     }
@@ -1017,7 +1035,9 @@ class ThemeCanvasRenderer {
             bottom: Float,
             state: StandardVehicleState,
         ): List<LampStripItem> {
-            val show = state.activeLamps.filter { it != "turn_left" && it != "turn_right" }.distinct()
+            val show = state.activeLamps.filter {
+                it != "turn_left" && it != "turn_right" && !(it == "hv" && state.hasLamp("hv_ready"))
+            }.distinct()
             if (show.isEmpty()) return emptyList()
             val width = (right - left).coerceAtLeast(1f)
             val height = (bottom - top).coerceAtLeast(1f)
@@ -1036,7 +1056,8 @@ class ThemeCanvasRenderer {
                 LampStripItem(
                     key = key,
                     label = shortLampLabel(key),
-                    colorArgb = lampColor(key),
+                    colorArgb = F510sSafetyOverlayRenderer.resolveSemanticColor(key, state)
+                        ?: F510sSafetyOverlayRenderer.COLOR_M_RED,
                     left = x0,
                     top = y0,
                     right = x0 + cellW,
@@ -1046,6 +1067,7 @@ class ThemeCanvasRenderer {
         }
 
         private fun shortLampLabel(key: String): String = when (key) {
+            "hv" -> "HV"
             "hv_ready" -> "READY"
             "low_beam" -> "近光"
             "high_beam" -> "远光"
@@ -1091,13 +1113,6 @@ class ThemeCanvasRenderer {
             "eng_oil_prs" -> "机油"
             else -> key.take(4).uppercase()
         }
-
-        private fun lampColor(key: String): Int = when (key) {
-            "hv_ready", "low_beam", "side_marker", "front_fog", "avh_work", "power_recycle", "charging_status", "hdc" -> 0xFF18A979.toInt()
-            "charging_line", "batt_heat", "high_beam" -> 0xFF2F7CF6.toInt()
-            "soc_low", "rear_fog", "epb_fault", "tire_pressure", "abs_fault", "power_limit", "engine_fault", "esc_work", "esc_off", "lam_off", "antitheft", "trans_mlf", "gpf_warn", "eps_fault", "adas_collision" -> 0xFFD97706.toInt()
-            else -> 0xFFDC2626.toInt()
-        }
     }
 
     private fun drawCenterPageCard(canvas: Canvas, dst: RectF, state: StandardVehicleState, dark: Boolean, radius: Float) {
@@ -1136,7 +1151,7 @@ class ThemeCanvasRenderer {
                 canvas.drawRoundRect(car, 28f, 28f, strokePaint)
                 textPaint.color = fg
                 textPaint.textSize = 18f
-                canvas.drawText(if (state.hasLamp("hv_ready")) "READY 可行驶" else "待机中", cx, cy + 6f, textPaint)
+                canvas.drawText(state.driveStatusText(), cx, cy + 6f, textPaint)
                 textPaint.color = if (state.hasLamp("door_open")) 0xFFEF4444.toInt() else sub
                 textPaint.textSize = 14f
                 canvas.drawText(if (state.hasLamp("door_open")) "⚠ 检测到车门未关" else "全车门盖闭合正常", cx, dst.bottom - 26f, textPaint)
@@ -1227,11 +1242,8 @@ class ThemeCanvasRenderer {
             "trip_km" -> "%.1f".format(st.tripKm)
             "odo_trip" -> return "ODO ${st.odoKm} km   TRIP ${"%.1f".format(st.tripKm)} km"
             "powertrain_mode" -> {
-                val dm = when (st.driveMode) {
-                    "E" -> "ECO 经济"
-                    "S" -> "SPORT 运动"
-                    else -> "STANDARD 标准"
-                }
+                val mode = st.driveModeDisplay
+                val dm = if (mode == DriveModeDisplay.UNKNOWN) mode.label else "${mode.english} ${mode.label}"
                 return "${st.powertrain}  ·  $dm"
             }
             "page_label" -> return "PAGE ${st.curPage} · ${pageTitle(st.curPage)}"

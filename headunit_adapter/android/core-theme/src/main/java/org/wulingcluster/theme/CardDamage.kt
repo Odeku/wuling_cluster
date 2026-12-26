@@ -2,6 +2,12 @@ package org.wulingcluster.theme
 
 import org.wulingcluster.sdk.StandardVehicleState
 
+internal fun StandardVehicleState.driveStatusText(): String = when {
+    hasLamp("hv_ready") -> "READY 可行驶"
+    hasLamp("hv") -> "HV 高压上电"
+    else -> "待机中"
+}
+
 /** The card backdrop and page title stay fixed until the page or theme changes. */
 internal fun DirtyRects.card(w: ThemeWidget, a: StandardVehicleState, b: StandardVehicleState) {
     val cx = w.x + w.width / 2
@@ -13,7 +19,7 @@ internal fun DirtyRects.card(w: ThemeWidget, a: StandardVehicleState, b: Standar
     }
     when (b.curPage) {
         0 -> {
-            if (a.hasLamp("hv_ready") != b.hasLamp("hv_ready"))
+            if (a.driveStatusText() != b.driveStatusText())
                 add(cx - 112, cy - 24, cx + 112, cy + 18)
             if (a.hasLamp("door_open") != b.hasLamp("door_open"))
                 add(cx - 150, bottom - 50, cx + 150, bottom - 12)

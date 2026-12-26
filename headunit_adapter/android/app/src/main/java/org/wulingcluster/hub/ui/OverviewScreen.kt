@@ -37,6 +37,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import kotlin.math.roundToInt
 import kotlinx.coroutines.*
 import org.wulingcluster.hub.ClusterHubRuntime as Hub
+import org.wulingcluster.hub.AssetClusterIconProvider
 import org.wulingcluster.hub.NavPreview
 import org.wulingcluster.protocol.ClusterOutputMode
 import org.wulingcluster.protocol.Xg10Protocol
@@ -301,17 +302,29 @@ private fun OverviewScreen(
             delay(1000L)
         }
     }
-    val activeLampEntries =
-        remember(vehicle.activeLamps, vehicle.lampWord1, vehicle.lampWord2, vehicle.adasCollisionState, vehicle.hdcState) {
-            val known =
-                Xg10Protocol.F510S_LAMP_TABLE.filter { vehicle.hasLamp(it.key) }
-                    .map { it.label to it.critical }
-            val extra =
-                vehicle.activeLamps
-                    .filter { key -> Xg10Protocol.F510S_LAMP_TABLE.none { it.key == key } }
-                    .map { it to false }
-            known + extra
+    val live = link.matches(vehicle)
+    val activeLampEntries = remember(
+        live, vehicle.activeLamps, vehicle.adasCollisionState, vehicle.hdcState,
+        vehicle.brakeRedActive, vehicle.driverAssist?.workingIndicator, vehicle.driverAssist?.setSpeedKmh,
+    ) {
+        if (!live) emptyList() else buildList {
+            for (lamp in Xg10Protocol.F510S_LAMP_TABLE) {
+                if (vehicle.hasLamp(lamp.key)) add(lamp.label to lampTint(lamp.key, vehicle))
+            }
+            for (key in vehicle.activeLamps) {
+                if (Xg10Protocol.F510S_LAMP_TABLE.none { it.key == key }) {
+                    val label = if (key == "hv") Xg10Protocol.HV_LAMP.label else key
+                    add(label to lampTint(key, vehicle))
+                }
+            }
+            vehicle.driverAssist?.let { assist ->
+                if (assist.workingIndicator in 1..5) {
+                    add("巡航 · ${assist.indicatorLabel()}" to BizColors.Accent)
+                }
+                assist.setSpeedKmh?.let { add("设定 $it km/h" to BizColors.TextPrimary) }
+            }
         }
+    }
     val scope = rememberCoroutineScope()
     val notice = rememberNotice()
     val profile = Hub.platform.profile
@@ -402,43 +415,29 @@ private fun OverviewScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Column(
-                        Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                "实时点亮灯 (${activeLampEntries.size})",
-                                color = BizColors.TextSecondary,
-                                fontSize = 13.sp,
-                            )
-                            if (activeLampEntries.isEmpty()) {
-                                Text("当前无活跃指示灯", color = BizColors.TextSecondary, fontSize = 13.sp)
-                            } else {
-                                activeLampEntries.forEach { (label, critical) ->
-                                    val fg = if (critical) BizColors.Danger else BizColors.Ok
-                                    val bg = if (critical) BizColors.DangerSoft else BizColors.OkSoft
-                                    BizPill(label, fg = fg, bg = bg, border = fg)
-                                }
-                            }
-                        }
-                    }
                     Row(
-                        Modifier.clickable { Hub.setShowAllIconsPreview(!showAllIconsPreview) }
-                            .padding(start = 8.dp),
+                        Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            "仅本机预览\n（${Xg10Protocol.F510S_LAMP_TABLE.size} 图标全览）",
-                            color = BizColors.TextPrimary,
-                            fontSize = 13.sp,
-                            lineHeight = 16.sp,
-                        )
+                        val info = when {
+                            !live -> "等待实时车况"
+                            activeLampEntries.isEmpty() -> "当前无点亮信号"
+                            else -> "实时信号  ${activeLampEntries.size}"
+                        }
+                        Text(info, color = BizColors.TextSecondary, fontSize = 14.sp)
+                        activeLampEntries.forEach { (label, tint) -> IndicatorPill(label, tint) }
+                    }
+                    Row(
+                        Modifier.clickable { Hub.setShowAllIconsPreview(!showAllIconsPreview) },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text("图标全览", fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                                color = if (showAllIconsPreview) BizColors.Accent else BizColors.TextPrimary)
+                            Text("仅本机示例", fontSize = 12.sp, color = BizColors.TextSecondary)
+                        }
                         Switch(
                             checked = showAllIconsPreview,
                             onCheckedChange = { Hub.setShowAllIconsPreview(it) },
@@ -570,7 +569,10 @@ private fun OverviewScreen(
                 )
                     Title("等待外部视频，收到新画面后自动恢复")
                 else {
-                    LivePreview(profile.width, profile.height)
+                    // 用原始分辨率显示细小灯位。图标全览层只叠加在本机 Surface。
+                    key(isNavVector || showAllIconsPreview) {
+                        LivePreview(profile.width, profile.height, fullResolution = isNavVector || showAllIconsPreview)
+                    }
                 }
             }
             Row(
@@ -813,16 +815,29 @@ internal fun ThemeImage(
     modifier: Modifier,
     sampleVideo: Boolean = false,
 ) {
+    // 主题库保留固定演示车况，只在识别车型或离线手选车型变化时切换导航车模。
+    val previewState = if (Hub.isNavVectorTheme(pkg)) {
+        val link by Hub.link.collectAsState()
+        val selection by Hub.targetSelection.collectAsState()
+        val modelId by remember {
+            derivedStateOf { if (link.vehicleFresh) link.deviceInfo.modelId else selection }
+        }
+        remember(state, modelId) { state.copy(modelId = modelId) }
+    } else state
+    val assets = LocalContext.current.applicationContext.assets
+    val icons = remember(assets) { AssetClusterIconProvider(assets) }
     val image by
-        produceState<Bitmap?>(null, pkg, state, sampleVideo) {
+        produceState<Bitmap?>(null, pkg, previewState, sampleVideo, icons) {
             value =
                 withContext(Dispatchers.Default) {
                     runCatching {
                             val m = pkg.manifest
                             val bmp =
                                 Bitmap.createBitmap(m.width, m.height, Bitmap.Config.ARGB_8888)
-                            ThemeCanvasRenderer()
-                                .preview(Canvas(bmp), pkg, state, sampleVideo = sampleVideo)
+                            ThemeCanvasRenderer().apply {
+                                setIconProvider(icons)
+                                showAllIconsPreview = false
+                            }.preview(Canvas(bmp), pkg, previewState, sampleVideo = sampleVideo)
                             bmp
                         }
                         .getOrNull()
