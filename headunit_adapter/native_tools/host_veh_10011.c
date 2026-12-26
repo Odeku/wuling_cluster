@@ -117,7 +117,9 @@ static void print_decoded(const xg10_hdr_t *h, const xg10_vehicle_t *v) {
     uint32_t odo      = rd_u32(p10, 0x14);
     uint32_t trip10   = rd_u32(p10, 0x18);
     uint16_t speed    = rd_u16(p10, 0x1C);
-    int32_t  pwr_kw   = (int32_t)(rd_u16(p10, 0x20) & 0x7FFFU) - 1020;
+    /* pkt10[+0x20]: 0.1 kW/LSB, biased by 1020 (102.0 kW). */
+    int32_t  pwr_deci_kw = (int32_t)(rd_u16(p10, 0x20) & 0x7FFFU) - 1020;
+    double   pwr_kw      = (double)pwr_deci_kw / 10.0;
     uint16_t bat_rng  = rd_u16(p10, 0x26);
     uint8_t  soc      = p10[0x2A];
     uint16_t fuel_rng = rd_u16(p10, 0x38);
@@ -133,7 +135,7 @@ static void print_decoded(const xg10_hdr_t *h, const xg10_vehicle_t *v) {
     static const char *const kDispNames[] = {"OEM", "SPLASH", "FULL", "PIP", "HUD"};
     const char *dname = (v->disp_mode < 5) ? kDispNames[v->disp_mode] : "?";
 
-    printf("[VEH #%u fl=0x%02x chg=%u t=%u] type=%s theme=%s spd=%ukm/h gear=%c(0x%02x) drv=%u pwr=%+dkW(%+d%%) "
+    printf("[VEH #%u fl=0x%02x chg=%u t=%u] type=%s theme=%s spd=%ukm/h gear=%c(0x%02x) drv=%u pwr=%+.1fkW(%+d%%) "
            "SOC=%u%% batRng=%ukm fuelBar=%u fuelRng=%ukm ODO=%ukm Trip=%.1fkm "
            "TPMS=[%u,%u,%u,%u]kPa doors=0x%08x clk=%02u:%02u:%02u hevOdo=%u page=%u allow=%u disp=%u(%s)\n",
            h->seq, v->flags, v->seq_changes, v->uptime_ticks,
