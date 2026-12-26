@@ -160,7 +160,7 @@ fun DataBusScreen() {
         BizCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("42 项指示灯与异常告警实时映射", color = BizColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Text("${Xg10Protocol.F510S_LAMP_TABLE.size} 项指示灯与异常告警实时映射", color = BizColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     Text(
                         "W1=0x${vehicle.lampWord1.toString(16).uppercase()}  W2=0x${vehicle.lampWord2.toString(16).uppercase()}",
                         color = BizColors.TextSecondary,

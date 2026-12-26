@@ -3,6 +3,7 @@ package org.wulingcluster.hub.ui
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.SurfaceTexture
+import android.os.SystemClock
 import android.view.Surface as OutputSurface
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
@@ -21,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.contentDescription
@@ -32,9 +34,23 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import kotlin.math.roundToInt
 import kotlinx.coroutines.*
 import org.wulingcluster.hub.ClusterHubRuntime as Hub
+import org.wulingcluster.hub.flyscreen.FlyState
+import org.wulingcluster.hub.nav.NavDemoPreset
 import org.wulingcluster.protocol.ClusterOutputMode
+import org.wulingcluster.protocol.SafetyStatus
+import org.wulingcluster.protocol.SafetyTakeoverState
+import org.wulingcluster.protocol.Xg10Protocol
+import java.util.Locale
+import org.wulingcluster.sdk.FlyFrameProfile
+import org.wulingcluster.sdk.L31ColorTone
+import org.wulingcluster.sdk.L31Constants
+import org.wulingcluster.sdk.L31SubPanelMode
+import org.wulingcluster.sdk.NavConnectionState
+import org.wulingcluster.sdk.NavMode
+import org.wulingcluster.sdk.NavTrafficLightData
 import org.wulingcluster.sdk.StandardVehicleState
 import org.wulingcluster.theme.*
 
@@ -210,6 +226,62 @@ fun HubRootShell() {
 }
 
 @Composable
+private fun CompactChip(
+    title: String,
+    selected: Boolean = false,
+    enabled: Boolean = true,
+    click: () -> Unit,
+) {
+    val bg = if (selected) Color(0xFF1D403F) else BizColors.CardSub
+    val fg = if (selected) BizColors.Accent else BizColors.TextPrimary
+    Surface(
+        onClick = click,
+        enabled = enabled,
+        modifier = Modifier.heightIn(min = 34.dp),
+        shape = RoundedCornerShape(8.dp),
+        color = if (enabled) bg else BizColors.Card,
+        contentColor = if (enabled) fg else BizColors.TextSecondary.copy(.45f),
+        border = BorderStroke(1.dp, if (selected) BizColors.Accent else BizColors.Border),
+    ) {
+        Box(
+            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                title,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RowScope.ScrimAlphaSlider(label: String, percent: Int, onChange: (Int) -> Unit) {
+    Text(
+        "$label $percent%",
+        modifier = Modifier.widthIn(min = 96.dp),
+        color = BizColors.TextSecondary,
+        fontSize = 13.sp,
+        maxLines = 1,
+    )
+    Slider(
+        value = percent.toFloat(),
+        onValueChange = { onChange(it.roundToInt()) },
+        modifier = Modifier.weight(1f).height(34.dp),
+        valueRange = 0f..100f,
+        steps = 19,
+        colors = SliderDefaults.colors(
+            thumbColor = BizColors.Accent,
+            activeTrackColor = BizColors.Accent,
+            inactiveTrackColor = BizColors.Border,
+        ),
+    )
+}
+
+@Composable
 private fun OverviewScreen(
     library: () -> Unit,
     settings: () -> Unit,
@@ -217,8 +289,32 @@ private fun OverviewScreen(
 ) {
     val active by Hub.activeTheme.collectAsState()
     val link by Hub.link.collectAsState()
+    val vehicle by Hub.vehicle.collectAsState()
     val mode by Hub.outputMode.collectAsState()
     val layers by Hub.videoLayers.collectAsState()
+    val isolatedDemoBitmap by Hub.isolatedDemoBitmap.collectAsState()
+    val navSnapshot by Hub.navSnapshot.collectAsState()
+    val navDemoPreset by Hub.navDemoPreset.collectAsState()
+    val fullWidthNavPreview by Hub.fullWidthNavPreview.collectAsState()
+    val showAllIconsPreview by Hub.showAllIconsPreview.collectAsState()
+    val l31Prefs by Hub.l31VisualPrefs.collectAsState()
+    val flyEnabled by Hub.flyScreenEnabled.collectAsState()
+    val flyDetail by Hub.flyScreenDetail.collectAsState()
+    val music by Hub.musicSnapshot.collectAsState()
+    val isFullscreenAmap = active?.let { Hub.isFullscreenAmapTheme(it) } == true
+    val isNavVector = active?.let { Hub.isNavVectorTheme(it) } == true
+    val showL31Panel = active?.let { Hub.supportsL31VisualPrefs(it) } == true
+    var safetyStatus by remember { mutableStateOf(Hub.currentSafetyStatus()) }
+    var nowElapsedMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    BackHandler(fullWidthNavPreview) { Hub.setFullWidthNavPreview(false) }
+    DisposableEffect(Unit) {
+        Hub.setPreviewListenerActive(true)
+        onDispose {
+            Hub.setNavDemoPreset(NavDemoPreset.OFF)
+            Hub.setFullWidthNavPreview(false)
+            Hub.setPreviewListenerActive(false)
+        }
+    }
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
         val observer = LifecycleEventObserver { source, _ ->
@@ -232,6 +328,30 @@ private fun OverviewScreen(
             Hub.compositor.setPreviewVisible(false)
         }
     }
+    LaunchedEffect(fullWidthNavPreview, navSnapshot.trafficLight) {
+        if (!fullWidthNavPreview || navSnapshot.trafficLight == null) return@LaunchedEffect
+        while (isActive) {
+            nowElapsedMs = SystemClock.elapsedRealtime()
+            delay(1000L)
+        }
+    }
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            safetyStatus = Hub.currentSafetyStatus()
+            delay(400L)
+        }
+    }
+    val activeLampEntries =
+        remember(vehicle.activeLamps, vehicle.lampWord1, vehicle.lampWord2, vehicle.adasCollisionState, vehicle.hdcState) {
+            val known =
+                Xg10Protocol.F510S_LAMP_TABLE.filter { vehicle.hasLamp(it.key) }
+                    .map { it.label to it.critical }
+            val extra =
+                vehicle.activeLamps
+                    .filter { key -> Xg10Protocol.F510S_LAMP_TABLE.none { it.key == key } }
+                    .map { it to false }
+            known + extra
+        }
     val scope = rememberCoroutineScope()
     val notice = rememberNotice()
     val profile = Hub.platform.profile
@@ -246,19 +366,74 @@ private fun OverviewScreen(
             link.dispMode in 2..4 -> "投屏中"
             else -> "原车仪表"
         }
+    val (safetyLabel, safetyFg, safetyBg) =
+        when (safetyStatus.state) {
+            SafetyTakeoverState.ACTIVE -> Triple("ACTIVE 安全接管", BizColors.Ok, BizColors.OkSoft)
+            SafetyTakeoverState.ARMING -> Triple("ARMING 恢复确认", BizColors.Accent, BizColors.AccentSoft)
+            SafetyTakeoverState.STARTING -> Triple("STARTING 启动中", BizColors.Accent, BizColors.AccentSoft)
+            SafetyTakeoverState.YIELDING -> Triple("YIELDING 退让中", BizColors.Danger, BizColors.DangerSoft)
+            SafetyTakeoverState.COOLDOWN -> Triple("COOLDOWN 冷却中", BizColors.Warn, BizColors.WarnSoft)
+            SafetyTakeoverState.OEM -> Triple("OEM 原车模式", BizColors.TextSecondary, BizColors.CardSub)
+        }
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().background(BizColors.Rail).padding(22.dp, 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Title(link.deviceInfo.displayName, Modifier.weight(1f))
-            Text(status, color = BizColors.Accent)
+            CompactChip("官方导航 · 矢量仪表", selected = isNavVector) {
+                scope.launch {
+                    val err = withContext(Dispatchers.IO) {
+                        runCatching { Hub.selectThemeById(L31Constants.AMAP_NAV_VECTOR_THEME_ID) }.exceptionOrNull()
+                    }
+                    notice(if (err == null) "已切换至官方导航 · 矢量仪表" else "切换失败 · ${err.message}")
+                }
+            }
+            CompactChip(
+                if (fullWidthNavPreview) "退出全宽 1:1" else "全宽 1:1 仪表预览",
+                selected = fullWidthNavPreview,
+            ) {
+                Hub.setFullWidthNavPreview(!fullWidthNavPreview)
+            }
+            Text(status, color = BizColors.Accent, maxLines = 1)
             Action("设置", click = settings)
         }
+        if (fullWidthNavPreview) {
+            FullWidthNavPreviewContent(
+                previewWidth = profile.width,
+                previewHeight = profile.height,
+                isolatedDemoBitmap = isolatedDemoBitmap,
+                navSnapshot = navSnapshot,
+                demoPreset = navDemoPreset,
+                nowElapsedMs = nowElapsedMs,
+                linkVehicleBlocked = link.port10010Connected && !link.vehicleFresh,
+                waitingExternalVideo =
+                    mode != ClusterOutputMode.FULL_THEME &&
+                        layers.none { it.visible && it.alpha > 0 },
+                onSelectDemo = { Hub.setNavDemoPreset(it) },
+                onRequestSync = {
+                    Hub.requestNavInitialSync()
+                    notice("已请求主动拉取官方高德 9.5 协议")
+                },
+                onDumpPng = {
+                    scope.launch {
+                        val saved = withContext(Dispatchers.IO) {
+                            Hub.dumpCurrentNavPreviewPng()
+                        }
+                        notice(
+                            if (saved != null) "已保存 1280×480 原图：${saved.absolutePath}"
+                            else "保存原图失败：暂无可用 1280×480 帧",
+                        )
+                    }
+                },
+                onExit = { Hub.setFullWidthNavPreview(false) },
+            )
+            return@Column
+        }
         Column(
-            Modifier.weight(1f).fillMaxWidth().padding(horizontal = 36.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            Modifier.weight(1f).fillMaxWidth().padding(horizontal = 36.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Row(
@@ -272,6 +447,266 @@ private fun OverviewScreen(
                 }
                 Action("编辑主题") { active?.let(edit) }
                 Action("更换主题", primary = true, click = library)
+            }
+            BizCard(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(
+                        Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("安全接管", color = BizColors.TextSecondary, fontSize = 13.sp)
+                            BizPill(safetyLabel, fg = safetyFg, bg = safetyBg, border = safetyFg)
+                            if (!safetyStatus.yieldReason.isNullOrBlank()) {
+                                Text(
+                                    "原因: ${safetyStatus.yieldReason}",
+                                    color = BizColors.Warn,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                "epoch=${safetyStatus.safetyEpoch}",
+                                color = BizColors.TextSecondary,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                "实时点亮灯 (${activeLampEntries.size})",
+                                color = BizColors.TextSecondary,
+                                fontSize = 13.sp,
+                            )
+                            if (activeLampEntries.isEmpty()) {
+                                Text("当前无活跃指示灯", color = BizColors.TextSecondary, fontSize = 13.sp)
+                            } else {
+                                activeLampEntries.forEach { (label, critical) ->
+                                    val fg = if (critical) BizColors.Danger else BizColors.Ok
+                                    val bg = if (critical) BizColors.DangerSoft else BizColors.OkSoft
+                                    BizPill(label, fg = fg, bg = bg, border = fg)
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        Modifier.clickable { Hub.setShowAllIconsPreview(!showAllIconsPreview) }
+                            .padding(start = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "全图标暗底预览\n（${Xg10Protocol.F510S_LAMP_TABLE.size} 图标全览）",
+                            color = BizColors.TextPrimary,
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp,
+                        )
+                        Switch(
+                            checked = showAllIconsPreview,
+                            onCheckedChange = { Hub.setShowAllIconsPreview(it) },
+                        )
+                    }
+                }
+            }
+            if (showL31Panel) {
+                BizCard(Modifier.fillMaxWidth()) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                when {
+                                    isNavVector -> "矢量导航"
+                                    isFullscreenAmap -> "全屏视觉"
+                                    else -> "L3.1 视觉"
+                                },
+                                color = BizColors.TextSecondary,
+                                fontSize = 13.sp,
+                            )
+                            CompactChip("流光金", selected = l31Prefs.colorTone == L31ColorTone.GOLD) {
+                                Hub.setL31ColorTone(L31ColorTone.GOLD)
+                            }
+                            CompactChip("极光蓝", selected = l31Prefs.colorTone == L31ColorTone.BLUE) {
+                                Hub.setL31ColorTone(L31ColorTone.BLUE)
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text("昼夜", color = BizColors.TextSecondary, fontSize = 13.sp)
+                            CompactChip("自动", selected = l31Prefs.followVehicleDayNight) {
+                                Hub.setL31DayNightMode(followVehicle = true)
+                            }
+                            CompactChip(
+                                "日间",
+                                selected = !l31Prefs.followVehicleDayNight && l31Prefs.manualDayMode,
+                            ) {
+                                Hub.setL31DayNightMode(followVehicle = false, manualDay = true)
+                            }
+                            CompactChip(
+                                "夜间",
+                                selected = !l31Prefs.followVehicleDayNight && !l31Prefs.manualDayMode,
+                            ) {
+                                Hub.setL31DayNightMode(followVehicle = false, manualDay = false)
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text("副舱", color = BizColors.TextSecondary, fontSize = 13.sp)
+                            CompactChip("自动", selected = l31Prefs.subPanelMode == L31SubPanelMode.AUTO) {
+                                Hub.setL31SubPanelMode(L31SubPanelMode.AUTO)
+                            }
+                            CompactChip("音乐", selected = l31Prefs.subPanelMode == L31SubPanelMode.MUSIC) {
+                                Hub.setL31SubPanelMode(L31SubPanelMode.MUSIC)
+                            }
+                            CompactChip("行程", selected = l31Prefs.subPanelMode == L31SubPanelMode.TRIP) {
+                                Hub.setL31SubPanelMode(L31SubPanelMode.TRIP)
+                            }
+                            CompactChip("胎压", selected = l31Prefs.subPanelMode == L31SubPanelMode.TPMS) {
+                                Hub.setL31SubPanelMode(L31SubPanelMode.TPMS)
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (isNavVector) {
+                                Text("高德飞屏", color = BizColors.TextSecondary, fontSize = 13.sp)
+                                BizPill(
+                                    "矢量导航模式已自动关闭高德飞屏（零双屏负载）",
+                                    fg = BizColors.Accent,
+                                    bg = BizColors.AccentSoft,
+                                    border = BizColors.Accent,
+                                )
+                                CompactChip(
+                                    if (flyEnabled) "偏好:开" else "偏好:关",
+                                    selected = flyEnabled,
+                                ) {
+                                    Hub.setFlyScreenEnabled(!flyEnabled)
+                                }
+                                CompactChip("重连飞屏", enabled = false) {
+                                    Hub.reconnectFlyScreenNow()
+                                }
+                            } else {
+                                val flyFg = when (flyDetail.state) {
+                                    FlyState.LIVE -> BizColors.Ok
+                                    FlyState.STARTING, FlyState.WAIT_FRAME -> BizColors.Accent
+                                    FlyState.BACKOFF -> BizColors.Warn
+                                    FlyState.OFF, FlyState.STOPPING -> BizColors.TextSecondary
+                                }
+                                val flyBg = when (flyDetail.state) {
+                                    FlyState.LIVE -> BizColors.OkSoft
+                                    FlyState.STARTING, FlyState.WAIT_FRAME -> BizColors.AccentSoft
+                                    FlyState.BACKOFF -> BizColors.WarnSoft
+                                    FlyState.OFF, FlyState.STOPPING -> BizColors.CardSub
+                                }
+                                val activeFlyProfile = flyDetail.observedProfile ?: flyDetail.requestedProfile
+                                val profileLabel = when (activeFlyProfile) {
+                                    FlyFrameProfile.EMBED_496X288 -> "EMBED 496×288"
+                                    FlyFrameProfile.FULL_1280X480 -> "FULL 1280×480"
+                                }
+                                val flyPillText = buildString {
+                                    append(flyDetail.summary)
+                                    append(" · ")
+                                    append(profileLabel)
+                                    if (flyDetail.observedProfile != null &&
+                                        flyDetail.observedProfile != flyDetail.requestedProfile
+                                    ) {
+                                        append("→")
+                                        append(flyDetail.requestedProfile.wireToken)
+                                    }
+                                    append(" · ")
+                                    append(String.format(Locale.US, "输出 %.1f FPS", link.outputFps))
+                                }
+                                Text("高德飞屏", color = BizColors.TextSecondary, fontSize = 13.sp)
+                                BizPill(flyPillText, fg = flyFg, bg = flyBg, border = flyFg)
+                                CompactChip(if (flyEnabled) "停用飞屏" else "启用飞屏", selected = flyEnabled) {
+                                    Hub.setFlyScreenEnabled(!flyEnabled)
+                                }
+                                CompactChip("重连飞屏") {
+                                    Hub.reconnectFlyScreenNow()
+                                }
+                            }
+                            CompactChip("存原图") {
+                                val captureName =
+                                    when {
+                                        isNavVector -> "amap_nav_vector_1280x480.png"
+                                        isFullscreenAmap -> "fullscreen_amap_1280x480.png"
+                                        else -> "l31_cluster_1280x480.png"
+                                    }
+                                scope.launch {
+                                    val saved =
+                                        withContext(Dispatchers.IO) {
+                                            if (isNavVector) {
+                                                Hub.dumpCurrentNavPreviewPng(captureName)
+                                            } else {
+                                                Hub.dumpLatestFramePng(captureName)
+                                            }
+                                        }
+                                    notice(
+                                        if (saved != null) "已保存原图：${saved.absolutePath}"
+                                        else "保存原图失败：暂无可用仪表帧",
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            val musicLabel = when {
+                                music.bridgeAvailable && music.hasTrack -> music.title.ifBlank { "已连接" }
+                                music.bridgeAvailable -> "已连接 · 无曲目"
+                                music.unavailableReason == "signature_mismatch" -> "签名不匹配"
+                                music.unavailableReason == "protocol_mismatch" -> "协议不匹配"
+                                music.unavailableReason == "permission_denied" -> "权限被拒"
+                                else -> "未连接"
+                            }
+                            val musicFg = when {
+                                music.bridgeAvailable -> BizColors.Ok
+                                music.unavailableReason == "signature_mismatch" ||
+                                    music.unavailableReason == "permission_denied" -> BizColors.Danger
+                                else -> BizColors.TextSecondary
+                            }
+                            val musicBg = when {
+                                music.bridgeAvailable -> BizColors.OkSoft
+                                music.unavailableReason == "signature_mismatch" ||
+                                    music.unavailableReason == "permission_denied" -> BizColors.DangerSoft
+                                else -> BizColors.CardSub
+                            }
+                            Text("音乐桥", color = BizColors.TextSecondary, fontSize = 13.sp)
+                            BizPill(musicLabel, fg = musicFg, bg = musicBg, border = musicFg)
+                            if (!music.bridgeAvailable) {
+                                CompactChip("重连音乐") {
+                                    Hub.reconnectMusicBridgeNow()
+                                }
+                            }
+                        }
+                        if (isFullscreenAmap) {
+                            Row(
+                                Modifier.fillMaxWidth().height(34.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ScrimAlphaSlider("顶栏背景", l31Prefs.fullscreenTopScrimAlphaPercent) {
+                                    Hub.setFullscreenTopScrimAlphaPercent(it)
+                                }
+                                ScrimAlphaSlider("两侧背景", l31Prefs.fullscreenSideScrimAlphaPercent) {
+                                    Hub.setFullscreenSideScrimAlphaPercent(it)
+                                }
+                                CompactChip("默认") { Hub.resetFullscreenScrimAlpha() }
+                            }
+                        }
+                    }
+                }
             }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 if (link.port10010Connected && !link.vehicleFresh) Title("等待新车况，仪表暂停投屏")
@@ -301,13 +736,19 @@ private fun OverviewScreen(
                 }
                 Spacer(Modifier.width(16.dp))
                 Action(
-                    if (link.allowDisp) "恢复原车仪表" else "开启投屏",
+                    if (link.allowDisp) "关闭全屏仪表投送" else "开启全屏仪表投送",
+                    primary = !link.allowDisp,
                     enabled =
                         link.port10010Connected &&
                             link.animDone &&
                             (link.vehicleFresh || link.allowDisp),
                 ) {
-                    scope.launch(Dispatchers.IO) { Hub.toggleGate(!link.allowDisp) }
+                    scope.launch(Dispatchers.IO) {
+                        if (!link.allowDisp && mode != ClusterOutputMode.FULL_THEME) {
+                            Hub.setOutputMode(ClusterOutputMode.FULL_THEME)
+                        }
+                        Hub.toggleGate(!link.allowDisp)
+                    }
                 }
             }
         }
@@ -315,9 +756,232 @@ private fun OverviewScreen(
 }
 
 @Composable
-private fun LivePreview(width: Int, height: Int) {
-    val bufferWidth = width / 2
-    val bufferHeight = height / 2
+private fun FullWidthNavPreviewContent(
+    previewWidth: Int,
+    previewHeight: Int,
+    isolatedDemoBitmap: Bitmap?,
+    navSnapshot: org.wulingcluster.sdk.ClusterNavSnapshot,
+    demoPreset: NavDemoPreset,
+    nowElapsedMs: Long,
+    linkVehicleBlocked: Boolean,
+    waitingExternalVideo: Boolean,
+    onSelectDemo: (NavDemoPreset) -> Unit,
+    onRequestSync: () -> Unit,
+    onDumpPng: () -> Unit,
+    onExit: () -> Unit,
+) {
+    val isDemo = demoPreset != NavDemoPreset.OFF
+    val aspectRatio = previewWidth.toFloat() / previewHeight
+    val diag = navSnapshot.diagnostics
+    val (connFg, connBg) = when (diag.connectionState) {
+        NavConnectionState.READY -> BizColors.Ok to BizColors.OkSoft
+        NavConnectionState.BINDING, NavConnectionState.REGISTERING -> BizColors.Accent to BizColors.AccentSoft
+        NavConnectionState.BACKOFF -> BizColors.Warn to BizColors.WarnSoft
+        NavConnectionState.STOPPED -> BizColors.TextSecondary to BizColors.CardSub
+    }
+    val guide = navSnapshot.guide
+    val roadText = guide?.curRoadName?.ifBlank { "-" } ?: "-"
+    val nextDistText = formatNavDistance(guide?.segRemainDis ?: 0)
+    val laneCount = if (navSnapshot.lanes?.enabled == true) navSnapshot.lanes?.items?.size ?: 0 else 0
+    val lightText = formatTrafficLightSummary(navSnapshot.trafficLight, nowElapsedMs)
+    val safetyText = navSnapshot.safetyAlert?.takeIf { it.isValidAt(nowElapsedMs) }?.let {
+        formatNavDistance(it.distanceMeters)
+    }
+    val modeText = when (navSnapshot.mode) {
+        NavMode.NAVIGATING -> "NAVIGATING"
+        NavMode.CRUISE -> "CRUISE"
+        NavMode.STANDBY -> "STANDBY"
+    }
+    val protoSummaryText = formatCoreProtocolSummary(diag.seenProtocolIds)
+
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier.weight(1f)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color.Black)
+                .border(1.dp, BizColors.Border, RoundedCornerShape(14.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (!isDemo) {
+                if (linkVehicleBlocked) {
+                    Title("等待新车况，仪表暂停投屏")
+                } else if (waitingExternalVideo) {
+                    Title("等待外部视频，收到新画面后自动恢复")
+                } else {
+                    LivePreview(previewWidth, previewHeight, fullResolution = true)
+                }
+            } else if (isolatedDemoBitmap != null && !isolatedDemoBitmap.isRecycled) {
+                Image(
+                    isolatedDemoBitmap.asImageBitmap(),
+                    "本地演示仪表预览",
+                    Modifier.aspectRatio(aspectRatio),
+                    contentScale = ContentScale.Fit,
+                )
+            } else {
+                Text(
+                    "正在生成本地 1280×480 演示帧…",
+                    color = BizColors.TextSecondary,
+                    fontSize = 16.sp,
+                )
+            }
+            if (isDemo) {
+                Surface(
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 10.dp),
+                    color = Color(0xE6D4882A),
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, Color(0xFFFFD699)),
+                ) {
+                    Text(
+                        "本地演示 · 不上实车",
+                        color = Color(0xFF1A1000),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    )
+                }
+            }
+        }
+        BizCard(Modifier.fillMaxWidth()) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("官方高德 9.5", color = BizColors.TextSecondary, fontSize = 13.sp)
+                    BizPill("AIDL ${diag.connectionState.name}", fg = connFg, bg = connBg, border = connFg)
+                    BizPill("AIDL ${diag.aidlPackets} / 广播 ${diag.broadcastPackets}")
+                    BizPill(protoSummaryText)
+                    BizPill(
+                        if (navSnapshot.isSimulation) "$modeText · 模拟" else modeText,
+                        fg = if (navSnapshot.mode == NavMode.NAVIGATING) BizColors.Accent else BizColors.TextPrimary,
+                        bg = if (navSnapshot.mode == NavMode.NAVIGATING) BizColors.AccentSoft else BizColors.CardSub,
+                        border = if (navSnapshot.mode == NavMode.NAVIGATING) BizColors.Accent else BizColors.Border,
+                    )
+                    Text("路名 $roadText", color = BizColors.TextPrimary, fontSize = 13.sp, maxLines = 1)
+                    Text("下转 $nextDistText", color = BizColors.TextPrimary, fontSize = 13.sp, maxLines = 1)
+                    Text("车道 $laneCount", color = BizColors.TextPrimary, fontSize = 13.sp, maxLines = 1)
+                    Text("红绿灯 $lightText", color = BizColors.TextPrimary, fontSize = 13.sp, maxLines = 1)
+                    if (safetyText != null) {
+                        Text("设施 $safetyText", color = BizColors.Warn, fontSize = 13.sp, maxLines = 1)
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CompactChip("官方9.5实时", selected = demoPreset == NavDemoPreset.OFF) {
+                            onSelectDemo(NavDemoPreset.OFF)
+                        }
+                        CompactChip("演示:巡航", selected = demoPreset == NavDemoPreset.CRUISE) {
+                            onSelectDemo(NavDemoPreset.CRUISE)
+                        }
+                        CompactChip("演示:城市导航", selected = demoPreset == NavDemoPreset.CITY_NAV) {
+                            onSelectDemo(NavDemoPreset.CITY_NAV)
+                        }
+                        CompactChip("演示:城市左转", selected = demoPreset == NavDemoPreset.CITY_LEFT_TURN) {
+                            onSelectDemo(NavDemoPreset.CITY_LEFT_TURN)
+                        }
+                        CompactChip("演示:左掉头", selected = demoPreset == NavDemoPreset.U_TURN_LEFT) {
+                            onSelectDemo(NavDemoPreset.U_TURN_LEFT)
+                        }
+                        CompactChip("演示:右掉头", selected = demoPreset == NavDemoPreset.U_TURN_RIGHT) {
+                            onSelectDemo(NavDemoPreset.U_TURN_RIGHT)
+                        }
+                        CompactChip("演示:8车道", selected = demoPreset == NavDemoPreset.MULTI_LANE_8) {
+                            onSelectDemo(NavDemoPreset.MULTI_LANE_8)
+                        }
+                        CompactChip("演示:高速服务区", selected = demoPreset == NavDemoPreset.HIGHWAY_NAV) {
+                            onSelectDemo(NavDemoPreset.HIGHWAY_NAV)
+                        }
+                        CompactChip("演示:巡航急弯", selected = demoPreset == NavDemoPreset.SAFETY_CRUISE) {
+                            onSelectDemo(NavDemoPreset.SAFETY_CRUISE)
+                        }
+                        CompactChip("演示:16车道", selected = demoPreset == NavDemoPreset.COMPLEX_LANES_16) {
+                            onSelectDemo(NavDemoPreset.COMPLEX_LANES_16)
+                        }
+                        CompactChip("演示:收费充电", selected = demoPreset == NavDemoPreset.TOLL_TUNNEL_CHARGE) {
+                            onSelectDemo(NavDemoPreset.TOLL_TUNNEL_CHARGE)
+                        }
+                        CompactChip("演示:边界状态", selected = demoPreset == NavDemoPreset.EDGE_STATES) {
+                            onSelectDemo(NavDemoPreset.EDGE_STATES)
+                        }
+                    }
+                    CompactChip("主动拉取协议", click = onRequestSync)
+                    CompactChip("存1280×480原图", click = onDumpPng)
+                    CompactChip("退出全宽", click = onExit)
+                }
+            }
+        }
+    }
+}
+
+private val CORE_NAV_PROTOCOL_IDS = listOf(30407, 30424, 30425, 30426, 30435, 30005, 80189, 80105, 30200)
+
+private fun formatTrafficLightSummary(
+    light: NavTrafficLightData?,
+    nowElapsedMs: Long,
+): String {
+    if (light == null || light.isExpiredAt(nowElapsedMs)) return "-"
+    if (light.items.isNotEmpty()) {
+        val parts = ArrayList<String>(light.items.size)
+        for (i in 0 until light.items.size) {
+            val item = light.items[i]
+            val sec = light.itemRemainingSec(item, nowElapsedMs)
+            if (item.status != 3 && sec <= 0) continue
+            val dirPrefix = when (item.dir) {
+                1 -> "左"
+                2 -> "直"
+                3 -> "右"
+                4 -> "掉"
+                else -> ""
+            }
+            val body = if (item.status == 3) "黄" else "${sec}s"
+            parts.add("$dirPrefix$body")
+        }
+        return if (parts.isEmpty()) "-" else parts.joinToString("/")
+    }
+    if (light.status == 3) return "黄"
+    val sec = light.effectiveLightRemainingSec(nowElapsedMs)
+    return if (sec > 0) "${sec}s" else "-"
+}
+
+private fun formatCoreProtocolSummary(seenProtocolIds: List<Int>): String {
+    if (seenProtocolIds.isEmpty()) return "协议 [-]"
+    val uniqueSeen = seenProtocolIds.distinct()
+    val seenSet = uniqueSeen.toHashSet()
+    val coreMatched = CORE_NAV_PROTOCOL_IDS.filter { it in seenSet }.take(6)
+    return if (coreMatched.isNotEmpty()) {
+        "核心[${coreMatched.joinToString(",")}] 共${uniqueSeen.size}种"
+    } else {
+        "协议[${uniqueSeen.take(6).joinToString(",")}] 共${uniqueSeen.size}种"
+    }
+}
+
+private fun formatNavDistance(meters: Int): String = when {
+    meters <= 0 -> "-"
+    meters >= 1000 -> String.format(Locale.US, "%.1fkm", meters / 1000f)
+    else -> "${meters}m"
+}
+
+@Composable
+private fun LivePreview(width: Int, height: Int, fullResolution: Boolean = false) {
+    val bufferWidth = if (fullResolution) width else width / 2
+    val bufferHeight = if (fullResolution) height else height / 2
     AndroidView(
         modifier =
             Modifier.aspectRatio(width.toFloat() / height)
@@ -547,7 +1211,8 @@ private fun SettingsHub(back: () -> Unit, top: Int, onTop: (Int) -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val persist by Hub.persistEnabled.collectAsState()
     val splash by Hub.restoreSplash.collectAsState()
-    val safety by Hub.safetyOverlay.collectAsState()
+    val safetyOverlay by Hub.safetyOverlay.collectAsState()
+    val debugOpenServers by Hub.debugOpenServersEnabled.collectAsState()
     Column {
         Bar {
             Action("‹ 首页", click = back)
@@ -566,7 +1231,12 @@ private fun SettingsHub(back: () -> Unit, top: Int, onTop: (Int) -> Unit) {
                 ) {
                     Toggle("上电恢复投屏", persist) { Hub.setPersistence(it, splash) }
                     Toggle("恢复时显示欢迎画面", splash) { Hub.setPersistence(persist, it) }
-                    Toggle("车速和告警显示在视频上方", safety) { Hub.setSafetyOverlay(it) }
+                    Toggle("开启本机调试端口 (127.0.0.1:10020 / 10021)", debugOpenServers) {
+                        Hub.setDebugOpenServersEnabled(it)
+                    }
+                    Toggle("传统/V2 主题叠加 45 灯安全顶栏（L3.1/导航主题自带顶栏）", safetyOverlay) {
+                        Hub.setSafetyOverlay(it)
+                    }
                     Text("额外顶部留白 · $top dp", color = BizColors.TextPrimary)
                     Slider(
                         top.toFloat(),

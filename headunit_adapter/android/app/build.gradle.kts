@@ -1,12 +1,119 @@
+import java.io.File
+import java.util.Properties
+import org.gradle.api.GradleException
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
 
+private fun loadPropsIfExists(file: File): Properties = Properties().apply {
+    if (file.isFile && file.canRead()) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+private fun isTruthyFlag(raw: String?): Boolean = raw?.trim().equals("true", ignoreCase = true)
+
+private fun resolveFilePath(raw: String, baseDir: File): File {
+    val f = File(raw)
+    return if (f.isAbsolute) f else File(baseDir, raw)
+}
+
+val rootLocalFile = rootProject.file("local.properties")
+val appLocalFile = project.file("local.properties")
+val rootLocalProps = loadPropsIfExists(rootLocalFile)
+val appLocalProps = loadPropsIfExists(appLocalFile)
+
+val configuredNdkVersion =
+    providers.gradleProperty("cluster.ndkVersion").orNull?.trim()?.takeIf { it.isNotEmpty() }
+        ?: appLocalProps.getProperty("cluster.ndkVersion")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: rootLocalProps.getProperty("cluster.ndkVersion")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: "26.1.10909125"
+
+val requireExternalSigning =
+    isTruthyFlag(providers.gradleProperty("cluster.requireExternalSigning").orNull) ||
+        isTruthyFlag(providers.gradleProperty("cluster.requireLauncherSigning").orNull) ||
+        isTruthyFlag(providers.environmentVariable("WULING_CLUSTER_REQUIRE_EXTERNAL_SIGNING").orNull)
+
+val signDebugWithLauncher =
+    isTruthyFlag(providers.gradleProperty("cluster.signDebugWithLauncher").orNull)
+
+val externalPropsRawPath =
+    providers.gradleProperty("cluster.signingPropsFile").orNull?.trim()?.takeIf { it.isNotEmpty() }
+        ?: appLocalProps.getProperty("cluster.signingPropsFile")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: rootLocalProps.getProperty("cluster.signingPropsFile")?.trim()?.takeIf { it.isNotEmpty() }
+
+val externalPropsBaseDir = when {
+    providers.gradleProperty("cluster.signingPropsFile").orNull?.trim()?.isNotEmpty() == true -> rootProject.projectDir
+    appLocalProps.getProperty("cluster.signingPropsFile")?.trim()?.isNotEmpty() == true -> project.projectDir
+    else -> rootProject.projectDir
+}
+
+val externalPropsFile = externalPropsRawPath?.let { resolveFilePath(it, externalPropsBaseDir) }
+if (requireExternalSigning && externalPropsFile != null && (!externalPropsFile.isFile || !externalPropsFile.canRead())) {
+    throw GradleException(
+        "External signing is required, but cluster.signingPropsFile does not exist or is not readable."
+    )
+}
+val externalSigningProps = externalPropsFile?.let(::loadPropsIfExists) ?: Properties()
+
+fun resolveSigningValue(
+    envName: String,
+    prefixedKey: String,
+    bareKey: String,
+): Pair<String, File>? {
+    val fromEnv = providers.environmentVariable(envName).orNull?.trim()?.takeIf { it.isNotEmpty() }
+    if (fromEnv != null) return fromEnv to rootProject.projectDir
+
+    val fromExternal = (externalSigningProps.getProperty(prefixedKey) ?: externalSigningProps.getProperty(bareKey))
+        ?.trim()?.takeIf { it.isNotEmpty() }
+    if (fromExternal != null && externalPropsFile != null) {
+        return fromExternal to (externalPropsFile.parentFile ?: rootProject.projectDir)
+    }
+
+    val fromAppLocal = appLocalProps.getProperty(prefixedKey)?.trim()?.takeIf { it.isNotEmpty() }
+    if (fromAppLocal != null) return fromAppLocal to project.projectDir
+
+    val fromRootLocal = rootLocalProps.getProperty(prefixedKey)?.trim()?.takeIf { it.isNotEmpty() }
+    if (fromRootLocal != null) return fromRootLocal to rootProject.projectDir
+    return null
+}
+
+val storeFileEntry = resolveSigningValue("WULING_CLUSTER_SIGN_STORE_FILE", "signing.storeFile", "storeFile")
+val storePasswordEntry = resolveSigningValue("WULING_CLUSTER_SIGN_STORE_PASSWORD", "signing.storePassword", "storePassword")
+val keyAliasEntry = resolveSigningValue("WULING_CLUSTER_SIGN_KEY_ALIAS", "signing.keyAlias", "keyAlias")
+val keyPasswordEntry = resolveSigningValue("WULING_CLUSTER_SIGN_KEY_PASSWORD", "signing.keyPassword", "keyPassword")
+
+val missingSigningFields = buildList {
+    if (storeFileEntry == null) add("storeFile")
+    if (storePasswordEntry == null) add("storePassword")
+    if (keyAliasEntry == null) add("keyAlias")
+    if (keyPasswordEntry == null) add("keyPassword")
+}
+
+val resolvedStoreFile = storeFileEntry?.let { (raw, baseDir) -> resolveFilePath(raw, baseDir) }
+val storeFileValid = resolvedStoreFile != null && resolvedStoreFile.isFile && resolvedStoreFile.canRead()
+
+if (requireExternalSigning) {
+    if (missingSigningFields.isNotEmpty()) {
+        throw GradleException(
+            "External signing is required, but missing signing properties: ${missingSigningFields.joinToString(", ")}."
+        )
+    }
+    if (!storeFileValid) {
+        throw GradleException(
+            "External signing is required, but the configured keystore file does not exist or is not readable."
+        )
+    }
+}
+
+val externalSigningConfigured = missingSigningFields.isEmpty() && storeFileValid
+
 android {
     namespace = "org.wulingcluster.hub"
     compileSdk = 34
-    ndkVersion = "26.1.10909125"
+    ndkVersion = configuredNdkVersion
 
     defaultConfig {
         applicationId = "org.wulingcluster.hub"
@@ -19,7 +126,30 @@ android {
         }
     }
 
+    signingConfigs {
+        if (externalSigningConfigured) {
+            create("externalShared") {
+                storeFile = resolvedStoreFile
+                storePassword = storePasswordEntry!!.first
+                keyAlias = keyAliasEntry!!.first
+                keyPassword = keyPasswordEntry!!.first
+            }
+        }
+    }
+
     buildTypes {
+        getByName("release") {
+            signingConfig = if (externalSigningConfigured) {
+                signingConfigs.getByName("externalShared")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+        }
+        getByName("debug") {
+            if (externalSigningConfigured && signDebugWithLauncher) {
+                signingConfig = signingConfigs.getByName("externalShared")
+            }
+        }
         create("benchmark") {
             initWith(getByName("release"))
             matchingFallbacks += listOf("release")
@@ -33,6 +163,7 @@ android {
 
     buildFeatures {
         compose = true
+        aidl = true
     }
 
     composeOptions {
@@ -56,6 +187,8 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20231013")
     implementation(project(":cluster-sdk"))
     implementation(project(":core-protocol"))
     implementation(project(":core-theme"))

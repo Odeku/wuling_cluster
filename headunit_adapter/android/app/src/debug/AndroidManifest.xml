@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- 仅 Debug 构建注册，且强制要求系统级 DUMP 权限（adb shell 持有，普通第三方 App 不可获取）。 -->
+        <receiver
+            android:name=".ClusterControlReceiver"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="org.wulingcluster.hub.ACTION_STATUS" />
+                <action android:name="org.wulingcluster.hub.ACTION_SET_GATE" />
+                <action android:name="org.wulingcluster.hub.ACTION_SET_PREVIEW_ALL_ICONS" />
+                <action android:name="org.wulingcluster.hub.ACTION_DUMP_FRAME" />
+                <action android:name="org.wulingcluster.hub.ACTION_SET_NAV_DEMO" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

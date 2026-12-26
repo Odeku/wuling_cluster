@@ -2,6 +2,17 @@
 
 面向五菱系列车型的车机 Android 端仪表聚合基座与开放平台（默认适配 Android 9 / API 28，`arm64-v8a` / `armeabi-v7a`，`1920×1080` 横屏简约商务界面）。
 
+## F510S 内置主题与核心能力
+
+- **4 套新增 F510S 内置主题**：
+  - `AURORA WING · 流光翼境 (L3.1)`（`preset_f510s_l31_aurora_wing`）：2×2 昼夜光学色板、三态 45 灯安全顶栏，以及实时地图 / 音乐 / TPMS 舞台智能仲裁。
+  - `全屏导航 · 沉浸飞屏`（`preset_f510s_fullscreen_amap`）：1280×480 全幅高德地图飞屏与四区羽化，失帧时平滑回退至原生舞台。
+  - `官方导航 · 矢量仪表`（`preset_f510s_amap_nav_vector`）：基于高德 9.5 官方协议的中央 520×314 自绘巡航 / 导航 / 车道态势矢量示意图，零飞屏依赖。
+  - `F510S 全图标精密预览（bmw-m）`（`preset_f510s_all_icons_preview`）：45 盏安全灯全览与深黑三栏座舱预览。
+- **F510S 安全接管与 45 灯顶栏**：上述内置主题自带 45 灯不可遮挡安全顶栏及完整性校验；传统预设与 V2 自定义主题默认不强制覆盖安全顶栏，支持在设置中按需开启。
+- **高德 9.5 1002 飞屏（默认关闭）**：需在界面手动开启，且依赖车机本机 `127.0.0.1:5557` ADB 通道；未开启或无飞屏通道时，可直接使用零飞屏依赖的“官方导航 · 矢量仪表”主题。
+- **可选同签名音乐桥接**：支持绑定同签名外部宿主提供的曲目、进度与歌词桥接服务；未安装或未授权对应宿主时自动静默待机，不影响仪表核心显示。
+
 ## V2 主题工作室
 
 首页只保留主题预览、投屏与模式选择。诊断和应用接入位于“设置”。在“更换主题”中可以从空白或副本开始，点击名称可改名。使用“＋ 新建”建立节点。长按树节点拖动可调整层序，拖入分组可改变父级。画布上长按可选重叠对象。点击左下角比例恢复 1∶1，双指缩放与平移。属性数值支持直接输入和步进调整。
@@ -102,15 +113,16 @@ headunit_adapter/android/
 ### 1. 开放车况数据通道（只读）
 - **Android AIDL（推荐）**：绑定 `org.wulingcluster.hub` 的 Action `org.wulingcluster.action.DATA_SERVICE`（`IClusterDataService`），支持按主题位图（`DRIVING` / `LAMPS` / `TPMS` / `CLUSTER_EVENTS`）与限频（1–20 Hz）订阅，亦可调用 `getLatestStateJson()` 同步取快照。
 - **低频广播**：`org.wulingcluster.broadcast.PAGE_KEY`（方向盘分页键）、`THEME_CHANGED`（黑/白主题）、`FAULT_ALERT`（故障位图变更）。
-- **跨语言本地接口**：
+- **跨语言本地接口（默认关闭，需手动开启）**：
+  - 安全默认收紧：TCP `:10020` 与 WS/HTTP `:10021` 开放服务默认关闭，需在“设置”中手动开启本机调试端口，且仅监听 `127.0.0.1` 回环地址。
   - WebSocket 实时推送：`ws://127.0.0.1:10021/telemetry`（UTF-8 JSON）
   - HTTP 快照：`GET http://127.0.0.1:10021/state`
 
 ### 2. 开放外部视频合成通道
 - **Android 同机 Surface（推荐）**：绑定 `org.wulingcluster.action.VIDEO_SERVICE`（`IClusterVideoService`），传入 `LayerSpec(layerId, x, y, width, height, zIndex, alpha, cornerRadius, slotName)` 获取标准 Android `Surface`；通过 `Presentation` / `VirtualDisplay` / `MediaCodec` / `Canvas` 绘制即可与仪表主题基底实时合成，并支持运行中调用 `updateVideoLayer()` 动态改坐标、尺寸与透明度。
-- **跨语言 TCP 注入（`:10020`）**：发送帧 `[u32 BE magic=0x57435631][u32 BE metaLen][u32 BE jpegLen][UTF-8 JSON meta][JPEG]` 即可作为外部图层实时合成。
+- **跨语言 TCP 注入（`127.0.0.1:10020`，需手动开启本机调试端口）**：发送帧 `[u32 BE magic=0x57435631][u32 BE metaLen][u32 BE jpegLen][UTF-8 JSON meta][JPEG]` 即可作为外部图层实时合成。
 
-只做音乐/导航静态卡片？请先读 [第三方静态音乐 / 导航卡接入指南](docs/static-card-integration.md)：基座不提供音乐或导航信号，第三方需要自行取得数据并绘制；静态内容也必须小于 3 秒续帧。配套的最小实现见 [`demo-static-card`](demo-static-card)，它会根据 Surface 实际尺寸在宽屏双栏、标准上下与迷你紧凑三种布局间重排，可直接作为接入其他窗口尺寸的起点。
+只做外部音乐/导航静态卡片？请先读 [第三方静态音乐 / 导航卡接入指南](docs/static-card-integration.md)：除上述 F510S 内置的高德 9.5 官方协议矢量导航与可选同签名音乐桥接外，面向第三方开放的静态卡片通道本身不代为下发音乐或导航数据源，第三方仍需自行取得数据并绘制，且静态内容必须小于 3 秒续帧。配套的最小实现见 [`demo-static-card`](demo-static-card)，它会根据 Surface 实际尺寸在宽屏双栏、标准上下与迷你紧凑三种布局间重排，可直接作为接入其他窗口尺寸的起点。
 
 ### 3. `.wctheme` 资产主题包格式
 - 标准 ZIP 包或目录，包含 `manifest.json`、`layout.json`（声明 `BACKGROUND / IMAGE / TEXT / ARC_GAUGE / PROGRESS_BAR / LAMP / PAGE_CARD / VIDEO_SLOT` 坐标、黑/白双资产路径、字体、绑定字段与安全置顶开关）及 `assets/`、`fonts/`。
@@ -133,6 +145,14 @@ adb -s "$SERIAL" shell am instrument -w org.wulingcluster.renderer.test/androidx
 adb -s "$SERIAL" forward --no-rebind tcp:10010 tcp:10010
 adb -s "$SERIAL" forward --no-rebind tcp:10011 tcp:10011
 ```
+
+### 可选构建参数（NDK 与外部签名）
+
+- **NDK 版本覆盖**：`app` 与 `core-renderer` 默认使用 NDK `26.1.10909125`。若本机安装了更高版本 NDK，可通过 Gradle 参数 `-Pcluster.ndkVersion=<version>`，或在 `local.properties` / `app/local.properties` 中写入 `cluster.ndkVersion=<version>` 覆盖。
+- **外部正式签名**：
+  - Gradle 属性：`-Pcluster.signingPropsFile=<path>`（也可写入 `local.properties` / `app/local.properties`）、`-Pcluster.requireExternalSigning=true`（兼容旧名 `-Pcluster.requireLauncherSigning=true`）、`-Pcluster.signDebugWithLauncher=true`。
+  - 环境变量：`WULING_CLUSTER_REQUIRE_EXTERNAL_SIGNING=true`，以及 `WULING_CLUSTER_SIGN_STORE_FILE`、`WULING_CLUSTER_SIGN_STORE_PASSWORD`、`WULING_CLUSTER_SIGN_KEY_ALIAS`、`WULING_CLUSTER_SIGN_KEY_PASSWORD`。
+  - 未配置外部签名时，Release 默认回退到本机 debug 签名；设置强制开关后若缺项或 keystore 不可读将立即中断构建。
 
 ## 分段编码与性能构建
 
