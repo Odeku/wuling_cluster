@@ -17,6 +17,20 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import org.wulingcluster.sdk.StandardVehicleState
 
+private const val F510S_POWER_ZERO_RAW = 1020
+private const val F510S_POWER_TENTHS_PER_KW = 10
+
+/**
+ * pkt10[+0x20] 的功率分辨率为 0.1 kW，原始值以 102.0 kW 为零点（raw = 1020）。
+ * 标准车况和仪表界面使用整数 kW，因此换算后四舍五入到最近的整数。
+ */
+internal fun decodeF510sPowerKw(raw: Int): Int {
+    val deciKw = (raw and 0x7FFF) - F510S_POWER_ZERO_RAW
+    val magnitude =
+        (kotlin.math.abs(deciKw) + F510S_POWER_TENTHS_PER_KW / 2) / F510S_POWER_TENTHS_PER_KW
+    return if (deciKw < 0) -magnitude else magnitude
+}
+
 /**
  * F510S（星光 S）双端口适配驱动：
  * - 车机作为 TCP Server 监听 0.0.0.0:10010（控制与视频）与 0.0.0.0:10011（车身遥测只读）
@@ -725,8 +739,7 @@ class F510sAdapter(
         val odoKm = p10.getInt(0x14).toLong() and 0xFFFFFFFFL
         val tripKm = (p10.getInt(0x18).toLong() and 0xFFFFFFFFL) / 10.0
         val speedKmh = p10.getShort(0x1C).toInt() and 0xFFFF
-        val pwrRaw = p10.getShort(0x20).toInt() and 0x7FFF
-        val powerKw = pwrRaw - 1020
+        val powerKw = decodeF510sPowerKw(p10.getShort(0x20).toInt())
         val evRangeKm = p10.getShort(0x26).toInt() and 0xFFFF
         val soc = (p10.get(0x2A).toInt() and 0xFF).coerceIn(0, 100)
         val fuelRangeKm = p10.getShort(0x38).toInt() and 0xFFFF
