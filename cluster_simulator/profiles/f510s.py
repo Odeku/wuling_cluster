@@ -96,7 +96,7 @@ class F510SVehicleModel:
     gear: str = "P"  # P/R/N/D
     drive_mode: str = "N"  # E/N/S
     speed_kmh: int = 0
-    power_kw: int = 0  # -1020..+1020
+    power_kw: int = 0  # 整车功率（整数 kW）；线上原始值为 0.1 kW/LSB、偏置 1020
     power_pct: int = 0  # -100..+100
     soc: int = 82  # 0..100
     ev_range_km: int = 105
@@ -166,7 +166,8 @@ class F510SVehicleModel:
         struct.pack_into("<I", buf, 0x18, max(0, int(round(self.trip_km * 10))) & 0xFFFFFFFF)
         struct.pack_into("<H", buf, 0x1C, max(0, min(300, int(self.speed_kmh))))
 
-        pwr_raw = max(0, min(0x7FFF, int(self.power_kw) + 1020))
+        # 线上值是带 1020 偏置的十分之一 kW，不能把整数 kW 直接加偏置。
+        pwr_raw = max(0, min(0x7FFF, int(round(self.power_kw * 10)) + 1020))
         struct.pack_into("<H", buf, 0x20, pwr_raw)
 
         struct.pack_into("<H", buf, 0x26, max(0, min(9999, int(self.ev_range_km))))
