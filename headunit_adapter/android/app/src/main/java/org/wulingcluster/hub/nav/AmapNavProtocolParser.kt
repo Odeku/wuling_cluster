@@ -93,6 +93,7 @@ enum class NavStateKind {
     NAV_STOP,
     CRUISE_START,
     CRUISE_STOP,
+    AUTO_STATUS, // 9.5 AIDL 独立码表，不套用 EXTRA_STATE 的启停枚举
     OTHER,
 }
 
@@ -248,7 +249,7 @@ object AmapNavProtocolParser {
         val dataObj = extractDataObject(root) ?: root
         return when (protocolId) {
             PROTO_GUIDE -> parseAidlGuide(dataObj, source, protocolId)
-            PROTO_STATE -> parseAidlState(dataObj, source, protocolId)
+            PROTO_STATE -> parseAidlState(root, dataObj, source, protocolId)
             PROTO_LANES -> parseAidlLanes(dataObj, source, protocolId)
             PROTO_MANEUVER_VECTOR -> parseAidlManeuverVector(dataObj, source, protocolId)
             PROTO_TMC -> parseAidlTmc(dataObj, source, protocolId)
@@ -399,15 +400,31 @@ object AmapNavProtocolParser {
     }
 
     private fun parseAidlState(
+        root: JSONObject,
         d: JSONObject,
         source: NavChannelSource,
         protocolId: Int,
     ): ParsedNavEvent {
         val rawState = optIntFlex(d, "EXTRA_STATE", "state", "extraState", defaultValue = Int.MIN_VALUE)
-        if (rawState == Int.MIN_VALUE) {
+        if (rawState != Int.MIN_VALUE) return mapStateEvent(source, protocolId, rawState)
+
+        // 9.5 正常导航也周期发送 autoStatus=12，不能按旧版 state=12 结束导航。
+        // 仅接受 AIDL 的成功状态通知；整数文本可兼容，但不截断小数为启停提示。
+        val autoStatus = d.strictInt("autoStatus")
+        if (source != NavChannelSource.AIDL || autoStatus == null ||
+            (root.has("messageType") && root.optString("messageType") != "dispatch") ||
+            (root.has("statusCode") && root.strictInt("statusCode") != 200) ||
+            (d.has("resultCode") && d.strictInt("resultCode") != 10000)
+        ) {
             return ParsedNavEvent.UnhandledPacket(source, protocolId)
         }
-        return mapStateEvent(source, protocolId, rawState)
+        return ParsedNavEvent.StateUpdate(source, protocolId, autoStatus, NavStateKind.AUTO_STATUS)
+    }
+
+    private fun JSONObject.strictInt(key: String): Int? = when (val value = opt(key)) {
+        is Int -> value
+        is Long, is String -> value.toString().trim().toIntOrNull()
+        else -> null
     }
 
     private fun mapStateEvent(source: NavChannelSource, protocolId: Int, rawState: Int): ParsedNavEvent.StateUpdate =

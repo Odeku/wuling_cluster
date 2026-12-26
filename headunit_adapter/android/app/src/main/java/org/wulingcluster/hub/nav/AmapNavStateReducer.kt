@@ -58,6 +58,16 @@ class AmapNavStateReducer {
     private var isCruising = false
     private var isSimulation = false
     private var endBarrierUntilElapsedMs = 0L
+    private var autoEndBarrierUntilMs = 0L
+    private var navigationExpiresAtMs = Long.MAX_VALUE
+    private var routeDestination = ""
+    private var routeEnded = false
+    private var aidlGuidePreferredUntilMs = -1L
+
+    // 实车 30200 的组合提示，不把任何一个 autoStatus 当成确定的导航启停命令。
+    private data class ExitHint(val primary: Boolean, val atMs: Long)
+    private var lastExitHint: ExitHint? = null
+    private var pendingAutoExitAtMs = Long.MAX_VALUE
 
     private var connectionState = NavConnectionState.STOPPED
     private var aidlBound = false
@@ -126,6 +136,9 @@ class AmapNavStateReducer {
         this.lastError = lastError.take(MAX_ERROR_LEN)
         if (bumpSourceEpoch) {
             this.sourceEpoch++
+            clearExitHints()
+            autoEndBarrierUntilMs = 0L
+            aidlGuidePreferredUntilMs = -1L
         }
         val diagnostics = buildDiagnostics()
         val isStandby = !isNavigating && !isCruising
@@ -147,6 +160,8 @@ class AmapNavStateReducer {
         isCruising = false
         isSimulation = false
         endBarrierUntilElapsedMs = 0L
+        autoEndBarrierUntilMs = 0L
+        routeEnded = false
         routeEpoch++
         connectionState = NavConnectionState.STOPPED
         aidlBound = false
@@ -159,10 +174,6 @@ class AmapNavStateReducer {
         clearNavSubdomains()
         locationSlot.clear()
         trailBuffer.clear()
-        curRoadFallback = ""
-        curRoadSource = NavChannelSource.NONE
-        curRoadUpdatedAtMs = 0L
-        curRoadExpiresAtMs = 0L
         lastCommittedLightSignature = emptyList()
         lastNextDeadlineElapsedMs = Long.MAX_VALUE
         val next = ClusterNavSnapshot(
@@ -179,39 +190,55 @@ class AmapNavStateReducer {
     }
 
     fun applyEvent(event: ParsedNavEvent, nowElapsedMs: Long): ClusterNavSnapshot {
+        // 定时回调可能排在新报文之后，必须先结算上一条路线，不能用新引导给已过期路线续期。
+        expireNavigation(nowElapsedMs)
         recordDiagnostics(event, nowElapsedMs)
-        val inEndBarrier = nowElapsedMs < endBarrierUntilElapsedMs
+        val inEndBarrier = nowElapsedMs < endBarrierUntilElapsedMs || nowElapsedMs < autoEndBarrierUntilMs
 
         when (event) {
             is ParsedNavEvent.StateUpdate -> applyStateUpdate(event, nowElapsedMs)
             is ParsedNavEvent.GuideUpdate -> {
-                if (!inEndBarrier) {
-                    val effectiveNavPacket = event.isNavigationPacket && event.guideType != 2
+                val effectiveNavPacket = event.isNavigationPacket && event.guideType != 2
+                val changedDestination = effectiveNavPacket && conflictsWithDestination(event.guide.endPoiName)
+                // 槽位优先级只影响显示；还须避免旧广播先于选槽就撤销 AIDL 巡航或切回旧终点。
+                val conflictingBroadcast = event.source == NavChannelSource.BROADCAST &&
+                    nowElapsedMs <= aidlGuidePreferredUntilMs && effectiveNavPacket &&
+                    (!isNavigating || changedDestination)
+                if ((!inEndBarrier || event.guideType == 2) && !conflictingBroadcast) {
                     if (event.guideType == 2) {
                         isCruising = true
-                        if (isNavigating) {
-                            isNavigating = false
-                            isSimulation = false
-                            routeEpoch++
-                            clearRouteSubdomains()
+                        if (isNavigating) leaveNavigation()
+                    } else if (effectiveNavPacket) {
+                        // 两次明确终点不同，即便退出通知丢失或仍在确认期，也不能续用原路线。
+                        if (changedDestination) clearRoadFallback()
+                        if (!isNavigating || changedDestination) {
+                            enterNavigation(event.guideType == 1, nowElapsedMs)
+                        } else {
+                            // 即使画面没有变化，有效引导也能续期；定位、状态、空引导均不能续期。
+                            clearExitHints()
+                            navigationExpiresAtMs = nowElapsedMs + TTL_GUIDE_MS
                         }
-                    } else if (!effectiveNavPacket && event.guide.curRoadName.isNotEmpty()) {
+                        if (event.guide.endPoiName.isNotEmpty()) routeDestination = event.guide.endPoiName
+                    } else if (event.guide.curRoadName.isNotEmpty()) {
                         isCruising = true
-                    } else if (!isNavigating && effectiveNavPacket) {
-                        enterNavigation(simulation = if (event.guideType == 1) true else isSimulation)
+                    }
+                    if (event.source == NavChannelSource.AIDL && (effectiveNavPacket || event.guideType == 2)) {
+                        aidlGuidePreferredUntilMs = nowElapsedMs + AIDL_PREFERENCE_WINDOW_MS
                     }
 
                     val hasCruiseGuideContent =
                         event.guide.curRoadName.isNotEmpty() || event.guide.limitedSpeed > 0
                     if (effectiveNavPacket || (!isNavigating && isCruising && hasCruiseGuideContent)) {
                         val activeGuide = pickActive(guideSlot, nowElapsedMs, { it.updatedAtElapsedMs }, { it.expiresAtElapsedMs })
-                        val resolvedCurRoad = if (!effectiveNavPacket && event.guide.curRoadName.isEmpty() && activeGuide != null) {
-                            activeGuide.curRoadName
-                        } else {
-                            event.guide.curRoadName
-                        }
-                        val g = event.guide.copy(
-                            curRoadName = resolvedCurRoad,
+                        // 巡航包可能带有上一条路线的图标、目的地和剩余距离，只接收巡航字段。
+                        val g = if (effectiveNavPacket) event.guide.copy(
+                            updatedAtElapsedMs = nowElapsedMs,
+                            expiresAtElapsedMs = navigationExpiresAtMs,
+                            source = event.source,
+                        ) else NavGuideData(
+                            curRoadName = event.guide.curRoadName.ifEmpty { activeGuide?.curRoadName.orEmpty() },
+                            limitedSpeed = event.guide.limitedSpeed,
+                            roadType = event.guide.roadType,
                             updatedAtElapsedMs = nowElapsedMs,
                             expiresAtElapsedMs = nowElapsedMs + TTL_GUIDE_MS,
                             source = event.source,
@@ -237,12 +264,13 @@ class AmapNavStateReducer {
                 event.location?.let { putLocationCandidate(event.source, it, nowElapsedMs) }
             }
             is ParsedNavEvent.LanesUpdate -> {
-                if (!inEndBarrier) {
+                // 保留冷接入的先到车道；结束路线后只接收不带导航特征的巡航车道。
+                if (!inEndBarrier && (!routeEnded || (isCruising && !event.hasNaviLaneSignature))) {
                     applyLanesUpdate(event, nowElapsedMs)
                 }
             }
             is ParsedNavEvent.ManeuverVectorUpdate -> {
-                if (!inEndBarrier) {
+                if (isNavigating) {
                     maneuverSlot.put(
                         event.source,
                         event.maneuver.copy(
@@ -255,7 +283,7 @@ class AmapNavStateReducer {
                 }
             }
             is ParsedNavEvent.TmcUpdate -> {
-                if (!inEndBarrier) {
+                if (isNavigating) {
                     tmcFromOverviewFallback = false
                     tmcSlot.put(
                         event.source,
@@ -268,7 +296,9 @@ class AmapNavStateReducer {
                 }
             }
             is ParsedNavEvent.RouteOverviewUpdate -> {
-                if (!inEndBarrier) {
+                if (isNavigating && !conflictsWithDestination(event.overview.endPoiName)) {
+                    // 部分 30407 不含终点，允许本次会话的 30005 补充，缺字段不抹掉已知终点。
+                    if (routeDestination.isEmpty()) routeDestination = event.overview.endPoiName
                     overviewSlot.put(
                         event.source,
                         event.overview.copy(
@@ -296,12 +326,12 @@ class AmapNavStateReducer {
                 }
             }
             is ParsedNavEvent.TrafficLightUpdate -> {
-                if (!inEndBarrier) {
+                if (isCruising || !inEndBarrier) {
                     putTrafficLightCandidate(event.source, event.light, nowElapsedMs)
                 }
             }
             is ParsedNavEvent.CameraUpdate -> {
-                if (!inEndBarrier) {
+                if (isCruising || !inEndBarrier) {
                     putCameraCandidate(event.source, event.camera, nowElapsedMs)
                 }
             }
@@ -332,6 +362,7 @@ class AmapNavStateReducer {
 
     /** 主动到期、双通道切换、轨迹时间窗裁剪与红绿灯跨秒推进；无可见变化时返回 null。 */
     fun onTick(nowElapsedMs: Long): ClusterNavSnapshot? {
+        expireNavigation(nowElapsedMs)
         val result = rebuildSnapshot(nowElapsedMs)
         return if (result.second) result.first else null
     }
@@ -340,43 +371,91 @@ class AmapNavStateReducer {
         when (event.kind) {
             NavStateKind.NAV_START -> {
                 endBarrierUntilElapsedMs = 0L
+                autoEndBarrierUntilMs = 0L
+                if (pendingAutoExitAtMs != Long.MAX_VALUE) leaveNavigation()
                 if (!isNavigating) {
-                    enterNavigation(event.isSimulation)
+                    enterNavigation(event.isSimulation, nowElapsedMs)
                 } else {
+                    clearExitHints()
                     isSimulation = event.isSimulation
                 }
             }
             NavStateKind.NAV_STOP -> {
-                isNavigating = false
-                isSimulation = false
-                routeEpoch++
+                leaveNavigation()
+                clearPerceptionSubdomains()
                 endBarrierUntilElapsedMs = nowElapsedMs + END_BARRIER_MS
-                clearNavSubdomains()
-                curRoadFallback = ""
-                curRoadExpiresAtMs = 0L
+                autoEndBarrierUntilMs = 0L
             }
-            NavStateKind.CRUISE_START -> {
-                isCruising = true
-            }
+            NavStateKind.CRUISE_START -> isCruising = true
             NavStateKind.CRUISE_STOP -> {
-                // 巡航结束不影响正在进行的导航；进入待机时清空感知域防切回巡航复活旧提醒
+                // 巡航结束不影响正在进行的导航；进入待机则不能留下巡航引导和旧提醒。
                 isCruising = false
-                if (!isNavigating) {
-                    clearPerceptionSubdomains()
-                    curRoadFallback = ""
-                    curRoadExpiresAtMs = 0L
-                }
+                if (!isNavigating) clearNavSubdomains()
             }
+            NavStateKind.AUTO_STATUS -> applyAutoStatus(event.rawState, nowElapsedMs)
             NavStateKind.OTHER -> Unit
         }
     }
 
-    private fun enterNavigation(simulation: Boolean) {
+    private fun applyAutoStatus(code: Int, nowElapsedMs: Long) {
+        // 16 在实车重进阶段出现。只允许结束已配对的旧路线、解除推断屏障，
+        // 不直接启动导航，也不能解除旧版 NAV_STOP 的明确屏障。
+        if (code == 16) {
+            if (pendingAutoExitAtMs != Long.MAX_VALUE) leaveNavigation()
+            clearExitHints()
+            autoEndBarrierUntilMs = 0L
+            return
+        }
+        if (!isNavigating || pendingAutoExitAtMs != Long.MAX_VALUE) return
+        // 实车退出阶段的相关性规则，非官方枚举。两个不同组的提示须在同一短窗内出现。
+        val primary = when (code) {
+            17 -> true
+            1113, 1316, 1308 -> false
+            else -> return
+        }
+        val prev = lastExitHint
+        if (prev != null && prev.primary != primary && nowElapsedMs - prev.atMs in 0L..AUTO_EXIT_PAIR_WINDOW_MS) {
+            pendingAutoExitAtMs = nowElapsedMs + AUTO_EXIT_CONFIRM_MS
+            lastExitHint = null
+        } else {
+            lastExitHint = ExitHint(primary, nowElapsedMs)
+        }
+    }
+
+    private fun clearExitHints() {
+        lastExitHint = null
+        pendingAutoExitAtMs = Long.MAX_VALUE
+    }
+
+    private fun expireNavigation(nowElapsedMs: Long) {
+        if (!isNavigating || nowElapsedMs < minOf(navigationExpiresAtMs, pendingAutoExitAtMs)) return
+        // 以实际截止点起算，避免迟到的定时回调再多挡 2.5s。纯引导失联不设屏障。
+        if (pendingAutoExitAtMs <= navigationExpiresAtMs) {
+            autoEndBarrierUntilMs = pendingAutoExitAtMs + END_BARRIER_MS
+        }
+        leaveNavigation()
+    }
+
+    private fun conflictsWithDestination(destination: String): Boolean =
+        destination.isNotEmpty() && routeDestination.isNotEmpty() && destination != routeDestination
+
+    private fun leaveNavigation() {
+        if (isNavigating) routeEpoch++
+        routeEnded = true
+        isNavigating = false
+        isSimulation = false
+        clearRouteSubdomains()
+        clearRoadFallback()
+    }
+
+    private fun enterNavigation(simulation: Boolean, nowElapsedMs: Long) {
         routeEpoch++
+        routeEnded = false
         isNavigating = true
         isSimulation = simulation
-        // 进入新导航仅清路线域（guide/lanes/maneuver/tmc/overview），不误杀冷接入先到或巡航切导航时仍有效的感知提醒（80105/80189/30425）
+        // 进入新导航仅清路线域，保留冷接入或巡航时仍有效的感知提醒。
         clearRouteSubdomains()
+        navigationExpiresAtMs = nowElapsedMs + TTL_GUIDE_MS
     }
 
     private fun hasManeuverGuideChanged(next: NavGuideData): Boolean =
@@ -485,14 +564,25 @@ class AmapNavStateReducer {
         )
     }
 
-    /** 清理导航路线域与感知域（NAV_STOP / reset 时宁清旧路线事件防回灌）。 */
+    private fun clearRoadFallback() {
+        curRoadFallback = ""
+        curRoadSource = NavChannelSource.NONE
+        curRoadUpdatedAtMs = 0L
+        curRoadExpiresAtMs = 0L
+    }
+
     private fun clearNavSubdomains() {
         clearRouteSubdomains()
+        clearRoadFallback()
         clearPerceptionSubdomains()
     }
 
     /** 仅清理导航路线域（guide / lanes / maneuver / tmc / overview 及路口/撤销状态）。 */
     private fun clearRouteSubdomains() {
+        navigationExpiresAtMs = Long.MAX_VALUE
+        routeDestination = ""
+        aidlGuidePreferredUntilMs = -1L
+        clearExitHints()
         guideSlot.clear()
         lanesSlot.clear()
         maneuverSlot.clear()
@@ -857,8 +947,7 @@ class AmapNavStateReducer {
         }
 
         if (curRoadFallback.isNotEmpty() && nowElapsedMs >= curRoadExpiresAtMs) {
-            curRoadFallback = ""
-            curRoadExpiresAtMs = 0L
+            clearRoadFallback()
         }
 
         val rawGuide = pickActive(guideSlot, nowElapsedMs, { it.updatedAtElapsedMs }, { it.expiresAtElapsedMs })
@@ -977,7 +1066,7 @@ class AmapNavStateReducer {
     }
 
     private fun computeNextDeadline(nowElapsedMs: Long, activeLight: NavTrafficLightData?): Long {
-        var d = Long.MAX_VALUE
+        var d = minOf(navigationExpiresAtMs, pendingAutoExitAtMs)
         d = contributeSwitchAndExpiryDeadline(guideSlot, nowElapsedMs, d, { it.updatedAtElapsedMs }, { it.expiresAtElapsedMs })
         d = contributeSwitchAndExpiryDeadline(lanesSlot, nowElapsedMs, d, { it.updatedAtElapsedMs }, { it.expiresAtElapsedMs })
         d = contributeSwitchAndExpiryDeadline(maneuverSlot, nowElapsedMs, d, { it.updatedAtElapsedMs }, { it.expiresAtElapsedMs })
@@ -1164,6 +1253,8 @@ class AmapNavStateReducer {
     companion object {
         const val AIDL_PREFERENCE_WINDOW_MS = 1_500L
         const val END_BARRIER_MS = 2_500L
+        private const val AUTO_EXIT_PAIR_WINDOW_MS = 2_500L
+        private const val AUTO_EXIT_CONFIRM_MS = 2_500L
 
         const val TTL_GUIDE_MS = 12_000L
         const val TTL_LANES_MS = 60_000L
