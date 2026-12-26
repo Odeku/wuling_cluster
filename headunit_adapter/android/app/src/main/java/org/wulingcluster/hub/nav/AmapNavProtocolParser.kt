@@ -194,6 +194,12 @@ object AmapNavProtocolParser {
     private const val MAX_LANES = 16
     private const val MAX_TRAFFIC_LIGHTS = 8
     private const val MAX_RAW_TRAFFIC_LIGHTS = 64
+
+    /** 高德 80189 及广播红绿灯扩展的已知原始灯态集合：-1=黄灯/过渡、0=无（显式灭灯）、1=红、2/3/5/6=黄、4=绿。 */
+    private val KNOWN_RAW_LIGHT_STATUSES = -1..6
+
+    /** 高德 80189 实测黄灯/过渡态原始 status：黄灯期间出现，dir=0，redLightCountDownSeconds 为黄灯余秒。 */
+    private const val RAW_STATUS_TRANSITION = -1
     private const val MAX_TMC_ITEMS = 64
     private const val MAX_STREET_NAMES = 32
     private const val MAX_STRING_LEN = 128
@@ -926,7 +932,7 @@ object AmapNavProtocolParser {
             // items 过滤后无有效项：仅当数组显式包含灭灯项（status==0）时输出显式灭灯事件，绝不复活被拒的脏项
             val explicitOff = pickPrimaryExplicitOffLightObject(list)
                 ?: return ParsedNavEvent.UnhandledPacket(source, protocolId)
-            val offDir = optIntFlex(explicitOff, "dir", "direction")
+            val offDir = canonicalLightDir(optIntFlex(explicitOff, "dir", "direction"))
             return ParsedNavEvent.TrafficLightUpdate(
                 source = source,
                 protocolId = protocolId,
@@ -946,7 +952,8 @@ object AmapNavProtocolParser {
         val rawGreen = optIntFlex(d, "greenLightLastSecond", "greenLastSec", "greenLightCountDown")
         val waitRound = optIntFlex(d, "waitRound").coerceAtLeast(0)
         val normalized = normalizeTrafficLight(dir, status, rawRed, rawGreen, waitRound, source)
-        if (status !in 0..4 && normalized.redCountDownSec <= 0 && normalized.greenLastSec <= 0) {
+        // 原始 status=0 属于显式灭灯事件必须下发；不在已知灯态枚举内且无任何可信单侧倒计时的脏包才忽略
+        if (status !in KNOWN_RAW_LIGHT_STATUSES && normalized.redCountDownSec <= 0 && normalized.greenLastSec <= 0) {
             return ParsedNavEvent.UnhandledPacket(source, protocolId)
         }
         return ParsedNavEvent.TrafficLightUpdate(
@@ -1000,38 +1007,85 @@ object AmapNavProtocolParser {
         rawGreen: Int,
         waitRound: Int,
     ): NavTrafficLightItem {
-        val r = rawRed.coerceAtLeast(0)
-        val g = rawGreen.coerceAtLeast(0)
-        val (normRed, normGreen, normRound) = when (status) {
-            0 -> Triple(0, 0, 0)
-            1, 4 -> Triple(r, 0, waitRound.coerceAtLeast(0))
-            2 -> Triple(0, g, 0)
-            3 -> Triple(0, 0, 0)
-            else -> when {
-                r > 0 && g <= 0 -> Triple(r, 0, waitRound.coerceAtLeast(0))
-                g > 0 && r <= 0 -> Triple(0, g, 0)
-                else -> Triple(0, 0, 0)
-            }
-        }
+        val f = decodeTrafficLightFields(status, rawRed, rawGreen, waitRound)
         return NavTrafficLightItem(
-            dir = dir,
-            status = status,
-            redCountDownSec = normRed,
-            greenLastSec = normGreen,
-            waitRound = normRound,
+            dir = if (status == RAW_STATUS_TRANSITION) 0 else canonicalLightDir(dir),
+            status = f.status,
+            redCountDownSec = f.redSec,
+            greenLastSec = f.greenSec,
+            waitRound = f.waitRound,
         )
     }
 
+    /** 解析层内部使用的规范灯态字段（1=红、2=绿、3=黄、0=无/灭）。 */
+    private class CanonicalLightFields(
+        val status: Int,
+        val redSec: Int,
+        val greenSec: Int,
+        val waitRound: Int,
+    )
+
+    /**
+     * 高德车机版 9.5 标准导航红绿灯原始枚举（80189 AIDL JSON，实车抓包校准）：
+     * - 1 = 红灯，倒计时在 redLightCountDownSeconds；
+     * - 4 = 绿灯，倒计时仍写在 redLightCountDownSeconds（greenLightLastSecond 恒为绿灯尾秒常量，不参与读秒）；
+     * - 4 且 red=0 且 green=1..3 = 绿灯归零瞬间，按黄灯过渡展示；
+     * - -1 = 黄灯/过渡态（实测出现在绿灯与红灯之间，dir=0、redLightCountDownSeconds 为黄灯余秒），一律按黄灯处理且不带方向；
+     * - 2/3/5/6 = 黄灯族（兼容保留）；0 且全零 = 灭灯；0 带正秒数按黄灯族处理；
+     * - 其它未知值沿用历史兼容规则：仅接受单侧唯一正倒计时。
+     * 解析层统一归一为规范灯态：1=红、2=绿、3=黄、0=无/灭，下游 reducer 与渲染层只处理规范灯态。
+     */
+    private fun decodeTrafficLightFields(
+        rawStatus: Int,
+        rawRed: Int,
+        rawGreen: Int,
+        rawWaitRound: Int,
+    ): CanonicalLightFields {
+        val r = rawRed.coerceAtLeast(0)
+        val g = rawGreen.coerceAtLeast(0)
+        val w = rawWaitRound.coerceAtLeast(0)
+        return when (rawStatus) {
+            // 红灯
+            1 -> CanonicalLightFields(1, r, 0, w)
+            // 绿灯：倒计时归零瞬间（red=0 且 green=1..3）归为黄灯过渡，其余按绿灯处理
+            4 -> when {
+                r <= 0 && g in 1..3 -> CanonicalLightFields(3, 0, 0, 0)
+                else -> CanonicalLightFields(2, 0, if (r > 0) r else g, 0)
+            }
+            // 黄灯/过渡态（实车绿灯与红灯之间出现）：按黄灯处理，不借用余秒制造红色倒计时
+            RAW_STATUS_TRANSITION -> CanonicalLightFields(3, 0, 0, 0)
+            // 原始 0：无秒数视为灭灯；带正秒数按黄灯族处理
+            0 -> if (r > 0 || g > 0) CanonicalLightFields(3, 0, 0, 0) else CanonicalLightFields(0, 0, 0, 0)
+            // 黄灯族（黄灯常亮、黄闪等）
+            2, 3, 5, 6 -> CanonicalLightFields(3, 0, 0, 0)
+            else -> when {
+                r > 0 && g <= 0 -> CanonicalLightFields(1, r, 0, w)
+                g > 0 && r <= 0 -> CanonicalLightFields(2, 0, g, 0)
+                else -> CanonicalLightFields(0, 0, 0, 0)
+            }
+        }
+    }
+
+    /**
+     * 高德原始方向枚举 → 规范方向（1=左、2=直行、3=右、4=掉头、0=未知）：
+     * 原始 0=掉头、1=左、2/3=右（含右侧备选）、4=直行、5/6=左斜、7/8=右斜、其它（如 999）=未知。
+     */
+    internal fun canonicalLightDir(rawDir: Int): Int = when (rawDir) {
+        0 -> 4
+        1 -> 1
+        2, 3 -> 3
+        4 -> 2
+        5, 6 -> 1
+        7, 8 -> 3
+        else -> 0
+    }
+
+    /** 规范灯态颜色分组：1=红、2=绿、3=黄、0=无效。 */
     private fun trafficLightColorGroup(item: NavTrafficLightItem): Int = when (item.status) {
-        1, 4 -> 1
+        1 -> 1
         2 -> 2
         3 -> 3
-        0 -> 0
-        else -> when {
-            item.redCountDownSec > 0 && item.greenLastSec <= 0 -> 1
-            item.greenLastSec > 0 && item.redCountDownSec <= 0 -> 2
-            else -> 0
-        }
+        else -> 0
     }
 
     private val TRAFFIC_LIGHT_ITEM_COMPARATOR = Comparator<NavTrafficLightItem> { a, b ->
@@ -1059,17 +1113,20 @@ object AmapNavProtocolParser {
             if (!hasStatus) continue
             val status = optIntFlex(obj, "trafficLightStatus", "status", defaultValue = Int.MIN_VALUE)
             if (status != 0) continue
+            // 原始 status=0 只有红/绿倒计时都为 0 才是灭灯；带正秒数属于黄灯族，不得当作灭灯撤销
+            val rawRed = optIntFlex(obj, "redLightCountDownSeconds", "redCountDownSec", "redLightCountDown")
+            val rawGreen = optIntFlex(obj, "greenLightLastSecond", "greenLastSec", "greenLightCountDown")
+            if (rawRed.coerceAtLeast(0) > 0 || rawGreen.coerceAtLeast(0) > 0) continue
             if (fallback == null) fallback = obj
-            if (optIntFlex(obj, "dir", "direction") == 2) return obj
+            if (canonicalLightDir(optIntFlex(obj, "dir", "direction")) == 2) return obj
         }
         return fallback
     }
 
     /**
-     * 按状态清理互斥倒计时字段，杜绝红灯与绿灯同时保留旧正值；
-     * 黄灯（status=3）无独立黄灯倒计数字段，严禁保留/借用红绿倒计时制造伪红/绿灯倒计时；
-     * 未知 status(!in 0..4) 仅接受单侧唯一正倒计时，双正或双零一律归零，与 SDK 规则保持一致。
-     * 状态约定（高德 80189 常见枚举）：0=无/灭, 1/4=红灯, 2=绿灯, 3=黄灯。
+     * 把高德原始灯态/方向归一为规范值（见 [decodeTrafficLightFields] 与 [canonicalLightDir]）：
+     * 规范灯态 1=红、2=绿、3=黄、0=无/灭；规范方向 1=左、2=直、3=右、4=掉头。
+     * 互斥倒计时字段在归一后只保留当前灯色一份（红/绿各最多一侧为正，黄灯与灭灯全部清零）。
      */
     internal fun normalizeTrafficLight(
         dir: Int,
@@ -1316,7 +1373,7 @@ object AmapNavProtocolParser {
         val rawGreen = r.getInt("GREEN_LIGHT_LAST_SECOND") ?: r.getInt("GREEN_LAST_SECOND") ?: 0
         val waitRound = r.getInt("WAIT_ROUND") ?: 0
         val normalized = normalizeTrafficLight(dir, status, rawRed, rawGreen, waitRound, source)
-        if (status !in 0..4 && normalized.redCountDownSec <= 0 && normalized.greenLastSec <= 0) {
+        if (status !in KNOWN_RAW_LIGHT_STATUSES && normalized.redCountDownSec <= 0 && normalized.greenLastSec <= 0) {
             return ParsedNavEvent.UnhandledPacket(source, keyType)
         }
         return ParsedNavEvent.TrafficLightUpdate(
