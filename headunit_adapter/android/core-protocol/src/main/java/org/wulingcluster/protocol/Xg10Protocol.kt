@@ -4,6 +4,7 @@ import java.io.DataInputStream
 import java.io.EOFException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import org.wulingcluster.sdk.StandardVehicleState
 
 object Xg10Protocol {
     const val MAGIC = 0x30314758
@@ -39,6 +40,11 @@ object Xg10Protocol {
     const val ERR_DISALLOWED = 10
 
     const val MAX_JPEG_BYTES = 393_216
+
+    // 制动系统故障红位（18/19/31）与黄位（30）掩码
+    const val BRAKE_RED_MASK = (1L shl 18) or (1L shl 19) or (1L shl 31)
+    const val BRAKE_YELLOW_MASK = 1L shl 30
+    const val BRAKE_ANY_MASK = BRAKE_RED_MASK or BRAKE_YELLOW_MASK
 
     data class Frame(
         val msgType: Int,
@@ -76,6 +82,7 @@ object Xg10Protocol {
         // Word 1: pkt10[+0x08]
         LampBit("side_marker", "示廓灯", 1, 1, false),
         LampBit("low_beam", "近光灯", 1, 2, false),
+        LampBit("high_beam", "远光灯", 1, 3, false),
         LampBit("rear_fog", "后雾灯", 1, 4, false),
         LampBit("front_fog", "前雾灯", 1, 5, false),
         LampBit("turn_left", "左转向灯", 1, 6, false),
@@ -117,6 +124,9 @@ object Xg10Protocol {
         LampBit("water_overheat", "冷却液过热", 2, 14, true),
         LampBit("gpf_warn", "颗粒捕捉器", 2, 15, false),
         LampBit("trans_mlf", "变速器故障", 2, 16, true),
+        LampBit("hdc", "陡坡缓降", 2, 22, false), // 实际按 hdcState in 1..3 判亮
+        // 多态扩展灯（pkt10[+0x60] low 3 bits）
+        LampBit("adas_collision", "前碰撞预警", 0, 0, true), // 实际按 adasCollisionState in 1..6 判亮
     )
 
     fun packFrame(msgType: Int, seq: Int, payload: ByteArray = ByteArray(0), flags: Int = 0): ByteArray {
@@ -234,14 +244,37 @@ object Xg10Protocol {
         return Ack(reqType, errCode, freeHeap, uptimeMs)
     }
 
-    fun decodeActiveLamps(word1: Long, word2: Long): List<String> {
-        val out = ArrayList<String>(8)
+    fun decodeActiveLamps(
+        word1: Long,
+        word2: Long,
+        adasCollisionState: Int = 0,
+        hdcState: Int = ((word2 ushr 22) and 0x03L).toInt(),
+    ): Set<String> {
+        val out = LinkedHashSet<String>(8)
         for (l in F510S_LAMP_TABLE) {
-            val w = if (l.word == 1) word1 else word2
-            if ((w and (1L shl l.bit)) != 0L) {
-                out.add(l.key)
-            }
+            val active =
+                when (l.key) {
+                    "brake_system" -> (word1 and BRAKE_ANY_MASK) != 0L
+                    "hdc" -> hdcState in 1..3
+                    "adas_collision" -> adasCollisionState in 1..6
+                    "high_beam" -> ((word1 ushr 3) and 1L) != 0L
+                    else -> {
+                        val w = if (l.word == 1) word1 else word2
+                        (w and (1L shl l.bit)) != 0L
+                    }
+                }
+            if (active) out.add(l.key)
         }
         return out
     }
+
+    /** 仅 7 项极端红警触发零防抖退让；seat_belt/seat_belt2/epb_work/door_open 等日常提示留在顶栏高亮显示。 */
+    fun isSevereRedAlert(state: StandardVehicleState): Boolean =
+        state.brakeRedActive ||
+            state.adasCollisionState == 6 ||
+            state.hasLamp("thermal_runaway") ||
+            state.hasLamp("vehicle_fault") ||
+            state.hasLamp("insulated_fault") ||
+            state.hasLamp("airbag") ||
+            state.hasLamp("motor_overheat")
 }

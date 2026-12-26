@@ -134,6 +134,13 @@ data class StandardVehicleState(
     val activeLamps: List<String> = emptyList(),
     val swVersion: String = "",
     val clockText: String = "00:00",
+    val autoHighBeamMode: Int = 0,       // (pkt10[+0x68] ushr 6) and 0x03; 2=蓝自动远近光 ADAS_AutoHighLowBeamB
+    val hdcState: Int = 0,               // ((lampWord2 ushr 22) and 0x03L).toInt(); 0灭/1绿/2绿1Hz/3红
+    val adasCollisionState: Int = 0,     // pkt10[+0x60] and 0x07; 0灭/1黄/2黄4Hz/3黄2Hz/4黄1Hz/5灰OFF/6红4Hz/7未知
+    val brakeRedActive: Boolean = false, // (lampWord1 and ((1L shl 18) or (1L shl 19) or (1L shl 31))) != 0L
+    val brakeYellowActive: Boolean = false, // !brakeRedActive && ((lampWord1 and (1L shl 30)) != 0L)
+    val gearValid: Boolean = true,       // 仅当 pkt10[+0x3C] 为 'P'/'R'/'N'/'D' 时为 true，非法字节 gear="?" 且 gearValid=false
+    val unknownLampState: Boolean = false, // adasCollisionState == 7 等未定义灯态时置 true
 ) {
     fun hasLamp(key: String): Boolean = activeLamps.contains(key)
 
@@ -170,6 +177,13 @@ data class StandardVehicleState(
         put("activeLamps", JSONArray(activeLamps))
         put("swVersion", swVersion)
         put("clockText", clockText)
+        put("autoHighBeamMode", autoHighBeamMode)
+        put("hdcState", hdcState)
+        put("adasCollisionState", adasCollisionState)
+        put("brakeRedActive", brakeRedActive)
+        put("brakeYellowActive", brakeYellowActive)
+        put("gearValid", gearValid)
+        put("unknownLampState", unknownLampState)
     }
 
     companion object {
@@ -217,6 +231,13 @@ data class StandardVehicleState(
                 activeLamps = lamps,
                 swVersion = o.optString("swVersion", ""),
                 clockText = o.optString("clockText", "00:00"),
+                autoHighBeamMode = o.optInt("autoHighBeamMode", 0),
+                hdcState = o.optInt("hdcState", 0),
+                adasCollisionState = o.optInt("adasCollisionState", 0),
+                brakeRedActive = o.optBoolean("brakeRedActive", false),
+                brakeYellowActive = o.optBoolean("brakeYellowActive", false),
+                gearValid = o.optBoolean("gearValid", true),
+                unknownLampState = o.optBoolean("unknownLampState", false),
             )
         }
     }

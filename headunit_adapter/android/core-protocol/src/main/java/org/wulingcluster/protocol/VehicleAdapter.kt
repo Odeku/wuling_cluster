@@ -70,10 +70,21 @@ data class VideoWindow(
     val hudThreshold: Int = 0,
 )
 
+enum class SafetyTakeoverState { OEM, ARMING, STARTING, ACTIVE, YIELDING, COOLDOWN }
+
+data class SafetyStatus(
+    val state: SafetyTakeoverState = SafetyTakeoverState.OEM,
+    val yieldReason: String? = null,
+    val safetyEpoch: Long = 0L,
+    val lastVideoAckMs: Long = 0L,
+    val consecutiveDecodeErrors: Int = 0,
+)
+
 data class VehicleSample(
     val state: StandardVehicleState,
     val generation: Long,
     val receivedAtMs: Long,
+    val safetyEpoch: Long = 0L,
 )
 
 interface VehicleAdapter : ClusterDriver {
@@ -109,4 +120,10 @@ interface ClusterDriver {
     ): Boolean
 
     fun currentLink(): ClusterLinkSnapshot
+
+    fun currentSafetyStatus(): SafetyStatus = SafetyStatus()
+
+    fun isSafeToSend(expectedSafetyEpoch: Long): Boolean = true
+
+    fun triggerSafetyYield(reason: String) {}
 }
