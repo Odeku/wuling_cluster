@@ -7,6 +7,7 @@
 ```text
 wuling_cluster/
 ├── vehicles/                      # 车型目录（按车型细分）
+│   ├── f510c_starlight/           # 星光（F510C）
 │   └── f510s_starlight_s/         # 星光 S（F510S）
 ├── headunit_adapter/              # 仪表盘车机端适配目录（Android App / SDK / 调试工具）
 │   ├── docs/
