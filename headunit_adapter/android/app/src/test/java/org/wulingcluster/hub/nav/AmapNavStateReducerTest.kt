@@ -415,7 +415,8 @@ class AmapNavStateReducerTest {
     @Test
     fun longLivedOverviewAndManeuverClearOnTurnSwitchAndFallbackTmc() {
         val reducer = AmapNavStateReducer()
-        reducer.applyEvent(guideEvent(NavChannelSource.AIDL, 30407, "民族大道", "金湖路", 300), 1_000L)
+        val waitingGuide = guideEvent(NavChannelSource.AIDL, 30407, "民族大道", "金湖路", 300)
+        val epoch = reducer.applyEvent(waitingGuide, 1_000L).routeEpoch
 
         // 30005 携带 tmcSegments JSON 串时兜底填充 TMC，且 60s 后概览依然有效（30 分钟 TTL）
         val overviewWithTmc = AmapNavProtocolParser.parseAidlJson(
@@ -441,7 +442,10 @@ class AmapNavStateReducerTest {
             """{"protocolId":30426,"data":{"iconId":2,"aroundNum":0,"iconRoadInfoList":[{"roadType":1,"roadUsage":1,"vectorPoints":[0,0,10,10]}]}}""",
         )!!
         reducer.applyEvent(vec, 1_400L)
+        // 持续导航时只重发相同引导，不能刷新 30426 / 30005 的时间戳。
+        for (t in 11_000L..61_000L step 10_000L) reducer.applyEvent(waitingGuide, t)
         reducer.onTick(62_000L)
+        assertEquals(epoch, reducer.currentSnapshot().routeEpoch)
         assertNotNull(reducer.currentSnapshot().routeOverview)
         assertNotNull(reducer.currentSnapshot().maneuverVector)
 
@@ -459,20 +463,28 @@ class AmapNavStateReducerTest {
             """{"protocolId":30426,"data":{"iconId":4,"aroundNum":0,"iconRoadInfoList":[{"roadType":1,"roadUsage":1,"vectorPoints":[0,0,20,20]}]}}""",
         )!!
         reducer.applyEvent(prefetchVec, 64_000L)
-        reducer.applyEvent(
-            guideEvent(NavChannelSource.AIDL, 30407, "双拥路", "青山路", 220).let {
-                it.copy(guide = it.guide.copy(turnIcon = 4, newTurnIcon = 4))
-            },
-            64_200L,
-        )
+        val prefetchedGuide = guideEvent(NavChannelSource.AIDL, 30407, "双拥路", "青山路", 220).let {
+            it.copy(guide = it.guide.copy(turnIcon = 4, newTurnIcon = 4))
+        }
+        reducer.applyEvent(prefetchedGuide, 64_200L)
         assertNotNull(reducer.currentSnapshot().maneuverVector)
         assertEquals(4, reducer.currentSnapshot().maneuverVector?.iconId)
 
-        // 超过 10 分钟/30 分钟 TTL 后主动到期
-        reducer.onTick(64_000L + AmapNavStateReducer.TTL_MANEUVER_MS)
+        // 在同一条未中断的导航中验证 10/30 分钟 TTL，排除整条路线退出导致的假通过。
+        val vectorExpiry = 64_000L + AmapNavStateReducer.TTL_MANEUVER_MS
+        val overviewExpiry = 1_300L + AmapNavStateReducer.TTL_ROUTE_OVERVIEW_MS
+        for (t in 74_200L until vectorExpiry step 10_000L) reducer.applyEvent(prefetchedGuide, t)
+        reducer.onTick(vectorExpiry - 1L)
+        assertNotNull(reducer.currentSnapshot().maneuverVector)
+        reducer.onTick(vectorExpiry)
         assertNull(reducer.currentSnapshot().maneuverVector)
-        reducer.onTick(1_300L + AmapNavStateReducer.TTL_ROUTE_OVERVIEW_MS)
+        for (t in vectorExpiry until overviewExpiry step 10_000L) reducer.applyEvent(prefetchedGuide, t)
+        reducer.onTick(overviewExpiry - 1L)
+        assertNotNull(reducer.currentSnapshot().routeOverview)
+        reducer.onTick(overviewExpiry)
         assertNull(reducer.currentSnapshot().routeOverview)
+        assertEquals(epoch, reducer.currentSnapshot().routeEpoch)
+        assertEquals(NavMode.NAVIGATING, reducer.currentSnapshot().mode)
     }
 
     @Test
@@ -1882,18 +1894,21 @@ class AmapNavStateReducerTest {
     fun lanes30424Survives30SecondsButClearsImmediatelyOnExplicitDisableOrTurnSwitch() {
         val items = listOf(NavLaneItem(0, 0, advised = true), NavLaneItem(1, 2, advised = false))
 
-        // 1. 30424 在 30s 后依然有效，收到 trafficLaneEnabled=false 立即清空
-        val rDisable = AmapNavStateReducer()
-        rDisable.applyEvent(
-            guideEvent(NavChannelSource.AIDL, 30407, "东长安街", "正义路", 370).let {
+        // 等灯 30 秒：30424 仅到达一次，期间 30407 持续上报相同内容。
+        fun waitingAtJunction() = AmapNavStateReducer().apply {
+            val guide = guideEvent(NavChannelSource.AIDL, 30407, "东长安街", "正义路", 370).let {
                 it.copy(guide = it.guide.copy(turnIcon = 2, newTurnIcon = 2))
-            },
-            1_000L,
-        )
-        rDisable.applyEvent(lanesEvent(NavChannelSource.AIDL, 30424, enabled = true, items = items), 1_000L)
+            }
+            val epoch = applyEvent(guide, 1_000L).routeEpoch
+            applyEvent(lanesEvent(NavChannelSource.AIDL, 30424, enabled = true, items = items), 1_000L)
+            for (t in 11_000L..31_000L step 10_000L) applyEvent(guide, t)
+            onTick(31_000L)
+            assertEquals(epoch, currentSnapshot().routeEpoch)
+            assertEquals(1_000L, currentSnapshot().lanes?.updatedAtElapsedMs)
+        }
 
-        // 30s（t=31_000L）后依然有效，不再 8s 过早过期
-        rDisable.onTick(31_000L)
+        // 1. 30424 在 30s 后依然有效，收到 trafficLaneEnabled=false 立即清空
+        val rDisable = waitingAtJunction()
         assertTrue(rDisable.currentSnapshot().lanes?.enabled == true)
         assertEquals(items, rDisable.currentSnapshot().lanes?.items)
 
@@ -1907,15 +1922,7 @@ class AmapNavStateReducerTest {
         assertTrue(disabled.lanes == null || !disabled.lanes!!.enabled)
 
         // 2. 30s 后依然有效的车道，在 30407 转向路口切换时立即清空
-        val rTurn = AmapNavStateReducer()
-        rTurn.applyEvent(
-            guideEvent(NavChannelSource.AIDL, 30407, "东长安街", "正义路", 370).let {
-                it.copy(guide = it.guide.copy(turnIcon = 2, newTurnIcon = 2))
-            },
-            1_000L,
-        )
-        rTurn.applyEvent(lanesEvent(NavChannelSource.AIDL, 30424, enabled = true, items = items), 1_000L)
-        rTurn.onTick(31_000L)
+        val rTurn = waitingAtJunction()
         assertTrue(rTurn.currentSnapshot().lanes?.enabled == true)
 
         val afterTurn = rTurn.applyEvent(
