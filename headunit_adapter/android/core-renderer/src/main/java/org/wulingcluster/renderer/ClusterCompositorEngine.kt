@@ -1066,6 +1066,7 @@ class ClusterCompositorEngine(
                                             renderer.composeLive(
                                                 buffer.canvas, scene, state, damage, safety,
                                                 scratchOnly = scratch,
+                                                lampOnlySafety = videoManager.hasFullscreenLayer(),
                                             ) { target ->
                                                 videoManager.compositeOnto(target, snapshot, damage, end = end)
                                             }

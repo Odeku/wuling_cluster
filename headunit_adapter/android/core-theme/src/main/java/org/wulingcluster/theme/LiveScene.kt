@@ -35,6 +35,8 @@ class LiveScene(val theme: ThemePackage) {
     private val baked = BitSet()
     internal val normal = ArrayList<ThemeWidget>()
     internal val safety = ArrayList<ThemeWidget>()
+    /** Fullscreen external video (e.g. CarPlay Ultra): keep only lamp language on top of the video. */
+    internal val ultraSafety = ArrayList<ThemeWidget>()
     internal var baseDirty = true
     internal var speed = 0f
     internal var power = 0f
@@ -92,6 +94,7 @@ class LiveScene(val theme: ThemePackage) {
     private fun project(s: StandardVehicleState) {
         normal.clear()
         safety.clear()
+        ultraSafety.clear()
         blinking.clear()
         speedVisible = false
         powerVisible = false
@@ -105,7 +108,10 @@ class LiveScene(val theme: ThemePackage) {
             val i = cursor
             cursor = drawable.nextSetBit(i + 1)
             val w = nodes[i].widget
-            if (w.topSafety) safety.add(w) else normal.add(w)
+            if (w.topSafety) {
+                safety.add(w)
+                if (w.type == WidgetType.LAMP) ultraSafety.add(w)
+            } else normal.add(w)
             if (w.blinksLocally && s.hasLamp(w.lampKey)) blinking.add(i)
             if (w.binding == "speed_kmh") {
                 speedVisible = true

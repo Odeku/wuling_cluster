@@ -335,6 +335,16 @@ class ExternalVideoManager(
         } else layers[layerId]?.takeIf { it.source === source }?.let(::removeIfCurrent)
     }
 
+    /** True when a visible opaque fullscreen normal-channel layer (e.g. CarPlay Ultra) covers the theme. */
+    fun hasFullscreenLayer(): Boolean =
+        ordered.any { layer ->
+            val sp = layer.spec
+            layer.info.channel == VideoChannel.NORMAL &&
+                layer.frameCount > 0 &&
+                sp.visible && sp.alpha >= 0.99f && sp.x <= 0 && sp.y <= 0 &&
+                sp.width >= screenWidth && sp.height >= screenHeight && sp.cornerRadius <= 0.5f
+        }
+
     fun closeLayer(layerId: String, callerUid: Int? = null) {
         layers[layerId]?.takeIf { it.canManage(callerUid) }?.let(::removeIfCurrent)
     }
