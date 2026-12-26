@@ -125,7 +125,7 @@ class AmapNavStateReducerTest {
     fun activeTtlExpiryAndTrafficLightDeadlineTick() {
         val reducer = AmapNavStateReducer()
         val parsed = AmapNavProtocolParser.parseAidlJson(
-            """{"protocolId":80189,"data":{"dir":2,"trafficLightStatus":1,"redLightCountDownSeconds":10,"greenLightLastSecond":99,"waitRound":1}}""",
+            """{"protocolId":80189,"data":{"dir":4,"trafficLightStatus":1,"redLightCountDownSeconds":10,"greenLightLastSecond":99,"waitRound":1}}""",
         )!!
         val s0 = reducer.applyEvent(parsed, 1_000L)
         assertEquals(10, s0.trafficLight?.redCountDownSec)
@@ -149,7 +149,7 @@ class AmapNavStateReducerTest {
 
         // 短倒计时（3s）应早于 5s TTL 在 3s 时主动清除
         val shortLight = AmapNavProtocolParser.parseAidlJson(
-            """{"protocolId":80189,"data":{"dir":2,"trafficLightStatus":2,"redLightCountDownSeconds":50,"greenLightLastSecond":3,"waitRound":2}}""",
+            """{"protocolId":80189,"data":{"dir":4,"trafficLightStatus":4,"redLightCountDownSeconds":3,"greenLightLastSecond":0,"waitRound":2}}""",
         )!!
         val ss = reducer.applyEvent(shortLight, 10_000L)
         assertEquals(0, ss.trafficLight?.redCountDownSec)
@@ -201,31 +201,63 @@ class AmapNavStateReducerTest {
         assertEquals(0, snapRed.trafficLight?.greenLastSec)
         assertEquals(0, snapRed.effectiveLightRemainingSec(2_000L))
 
-        // 黄灯双侧为正同样清零；红灯(1/4)、绿灯(2)、灭灯(0)及未识别 status 保持既有语义
-        val yellowBoth = AmapNavProtocolParser.normalizeTrafficLight(2, 3, 4, 3, 1, NavChannelSource.AIDL)
+        // 高德 9.5 原始枚举归一：1=红；4=绿（秒数在 redLightCountDownSeconds）；0/2/3/5/6=黄灯族；0 且全零=灭灯
+        val yellowBoth = AmapNavProtocolParser.normalizeTrafficLight(4, 3, 4, 3, 1, NavChannelSource.AIDL)
+        assertEquals(3, yellowBoth.status)
         assertEquals(0, yellowBoth.redCountDownSec)
         assertEquals(0, yellowBoth.greenLastSec)
         assertEquals(0, yellowBoth.waitRound)
 
-        val redStatus1 = AmapNavProtocolParser.normalizeTrafficLight(2, 1, 12, 8, 2, NavChannelSource.AIDL)
+        val redStatus1 = AmapNavProtocolParser.normalizeTrafficLight(4, 1, 12, 8, 2, NavChannelSource.AIDL)
+        assertEquals(1, redStatus1.status)
         assertEquals(12, redStatus1.redCountDownSec)
         assertEquals(0, redStatus1.greenLastSec)
         assertEquals(2, redStatus1.waitRound)
+        assertEquals(2, redStatus1.dir)
 
-        val redStatus4 = AmapNavProtocolParser.normalizeTrafficLight(2, 4, 9, 7, 1, NavChannelSource.AIDL)
-        assertEquals(9, redStatus4.redCountDownSec)
-        assertEquals(0, redStatus4.greenLastSec)
-        assertEquals(1, redStatus4.waitRound)
+        // 真实绿灯：trafficLightStatus=4，倒计时仍写在 redLightCountDownSeconds（优先于 green 字段）
+        val greenStatus4 = AmapNavProtocolParser.normalizeTrafficLight(4, 4, 9, 7, 1, NavChannelSource.AIDL)
+        assertEquals(2, greenStatus4.status)
+        assertEquals(0, greenStatus4.redCountDownSec)
+        assertEquals(9, greenStatus4.greenLastSec)
+        assertEquals(0, greenStatus4.waitRound)
 
-        val greenStatus2 = AmapNavProtocolParser.normalizeTrafficLight(2, 2, 15, 6, 3, NavChannelSource.AIDL)
-        assertEquals(0, greenStatus2.redCountDownSec)
-        assertEquals(6, greenStatus2.greenLastSec)
-        assertEquals(0, greenStatus2.waitRound)
+        // 绿灯尾秒（red=0 且 greenLightLastSecond=1..3）归黄灯；red 缺失时 green 可兜底为绿灯读秒
+        val greenTail = AmapNavProtocolParser.normalizeTrafficLight(4, 4, 0, 3, 1, NavChannelSource.AIDL)
+        assertEquals(3, greenTail.status)
+        assertEquals(0, greenTail.greenLastSec)
+        val greenFallback = AmapNavProtocolParser.normalizeTrafficLight(4, 4, 0, 8, 0, NavChannelSource.AIDL)
+        assertEquals(2, greenFallback.status)
+        assertEquals(8, greenFallback.greenLastSec)
 
-        val offStatus0 = AmapNavProtocolParser.normalizeTrafficLight(2, 0, 5, 5, 1, NavChannelSource.AIDL)
+        // 原始 2/5/6 与带正秒数的 0 均为黄灯族
+        val yellowStatus2 = AmapNavProtocolParser.normalizeTrafficLight(4, 2, 15, 6, 3, NavChannelSource.AIDL)
+        assertEquals(3, yellowStatus2.status)
+        assertEquals(0, yellowStatus2.redCountDownSec)
+        assertEquals(0, yellowStatus2.greenLastSec)
+        assertEquals(0, yellowStatus2.waitRound)
+        for (ys in intArrayOf(5, 6)) {
+            assertEquals(3, AmapNavProtocolParser.normalizeTrafficLight(4, ys, 3, 2, 1, NavChannelSource.AIDL).status)
+        }
+        val yellowStatus0 = AmapNavProtocolParser.normalizeTrafficLight(4, 0, 5, 0, 1, NavChannelSource.AIDL)
+        assertEquals(3, yellowStatus0.status)
+        assertEquals(0, yellowStatus0.redCountDownSec)
+
+        val offStatus0 = AmapNavProtocolParser.normalizeTrafficLight(4, 0, 0, 0, 1, NavChannelSource.AIDL)
+        assertEquals(0, offStatus0.status)
         assertEquals(0, offStatus0.redCountDownSec)
         assertEquals(0, offStatus0.greenLastSec)
         assertEquals(0, offStatus0.waitRound)
+
+        // 原始方向归一：0=掉头、1=左、2/3=右、4=直行、5/6=左斜、7/8=右斜、其它未知
+        assertEquals(4, AmapNavProtocolParser.canonicalLightDir(0))
+        assertEquals(1, AmapNavProtocolParser.canonicalLightDir(1))
+        assertEquals(3, AmapNavProtocolParser.canonicalLightDir(2))
+        assertEquals(3, AmapNavProtocolParser.canonicalLightDir(3))
+        assertEquals(2, AmapNavProtocolParser.canonicalLightDir(4))
+        assertEquals(1, AmapNavProtocolParser.canonicalLightDir(5))
+        assertEquals(3, AmapNavProtocolParser.canonicalLightDir(8))
+        assertEquals(0, AmapNavProtocolParser.canonicalLightDir(999))
 
         // 未知 status(!in 0..4) 严格只接受单侧唯一正倒计时，双正一律归零（对齐 SDK 规则，不强归红灯）
         val unknownBoth = AmapNavProtocolParser.normalizeTrafficLight(2, 99, 7, 5, 1, NavChannelSource.AIDL)
@@ -464,15 +496,17 @@ class AmapNavStateReducerTest {
             MapNavExtraReader(
                 mapOf(
                     "KEY_TYPE" to 13012,
-                    "DIR" to 2,
-                    "TRAFFIC_LIGHT_STATUS" to 2,
+                    "DIR" to 4,
+                    "TRAFFIC_LIGHT_STATUS" to 4,
                     "RED_LIGHT_COUNT_DOWN_SECONDS" to 20,
                     "GREEN_LIGHT_LAST_SECOND" to 15,
                 ),
             ),
         ) as ParsedNavEvent.TrafficLightUpdate
+        assertEquals(2, bcLight.light.status)
+        assertEquals(2, bcLight.light.dir)
         assertEquals(0, bcLight.light.redCountDownSec)
-        assertEquals(15, bcLight.light.greenLastSec)
+        assertEquals(20, bcLight.light.greenLastSec)
     }
 
     @Test
@@ -796,10 +830,10 @@ class AmapNavStateReducerTest {
             MapNavExtraReader(
                 mapOf(
                     "KEY_TYPE" to 13012,
-                    "DIR" to 2,
-                    "TRAFFIC_LIGHT_STATUS" to 2,
-                    "RED_LIGHT_COUNT_DOWN_SECONDS" to 0,
-                    "GREEN_LIGHT_LAST_SECOND" to 12,
+                    "DIR" to 4,
+                    "TRAFFIC_LIGHT_STATUS" to 4,
+                    "RED_LIGHT_COUNT_DOWN_SECONDS" to 12,
+                    "GREEN_LIGHT_LAST_SECOND" to 0,
                 ),
             ),
         ) as ParsedNavEvent.TrafficLightUpdate
@@ -874,7 +908,7 @@ class AmapNavStateReducerTest {
             MapNavExtraReader(
                 mapOf(
                     "KEY_TYPE" to 13012,
-                    "STATUS" to 2,
+                    "STATUS" to 4,
                     "GREEN_LAST_SECOND" to 9,
                     "EXTRA_DRIVE_WAY" to """{"drive_way_enabled":true,"drive_way_info":[{"drive_way_number":0,"drive_way_lane_Back_icon":30}]}""",
                 ),
@@ -1144,11 +1178,11 @@ class AmapNavStateReducerTest {
         val jsonOrderA =
             """{"protocolId":80189,"data":{"trafficLightInfos":[
                 {"dir":1,"trafficLightStatus":1,"redLightCountDownSeconds":10,"greenLightLastSecond":0,"waitRound":1},
-                {"dir":2,"trafficLightStatus":1,"redLightCountDownSeconds":1,"greenLightLastSecond":0,"waitRound":0}
+                {"dir":4,"trafficLightStatus":1,"redLightCountDownSeconds":1,"greenLightLastSecond":0,"waitRound":0}
             ]}}"""
         val jsonOrderB =
             """{"protocolId":80189,"data":{"trafficLightInfos":[
-                {"dir":2,"trafficLightStatus":1,"redLightCountDownSeconds":1,"greenLightLastSecond":0,"waitRound":0},
+                {"dir":4,"trafficLightStatus":1,"redLightCountDownSeconds":1,"greenLightLastSecond":0,"waitRound":0},
                 {"dir":1,"trafficLightStatus":1,"redLightCountDownSeconds":10,"greenLightLastSecond":0,"waitRound":1}
             ]}}"""
         val evA = AmapNavProtocolParser.parseAidlJson(jsonOrderA) as ParsedNavEvent.TrafficLightUpdate
@@ -1208,11 +1242,11 @@ class AmapNavStateReducerTest {
         // 同 dir 异色冲突保留交由渲染层判定，且超 8 项按上限 8 截断
         val conflictAndCap = AmapNavProtocolParser.parseAidlJson(
             """{"protocolId":80189,"data":{"trafficLightInfos":[
-                {"dir":2,"trafficLightStatus":1,"redLightCountDownSeconds":9},
-                {"dir":2,"trafficLightStatus":2,"greenLightLastSecond":7},
+                {"dir":4,"trafficLightStatus":1,"redLightCountDownSeconds":9},
+                {"dir":4,"trafficLightStatus":4,"redLightCountDownSeconds":7},
                 {"dir":1,"trafficLightStatus":1,"redLightCountDownSeconds":12},
-                {"dir":3,"trafficLightStatus":2,"greenLightLastSecond":6},
-                {"dir":4,"trafficLightStatus":3},
+                {"dir":2,"trafficLightStatus":4,"redLightCountDownSeconds":6},
+                {"dir":0,"trafficLightStatus":3},
                 {"dir":10,"trafficLightStatus":1,"redLightCountDownSeconds":5},
                 {"dir":11,"trafficLightStatus":1,"redLightCountDownSeconds":5},
                 {"dir":12,"trafficLightStatus":1,"redLightCountDownSeconds":5},
@@ -1220,14 +1254,18 @@ class AmapNavStateReducerTest {
                 {"dir":14,"trafficLightStatus":1,"redLightCountDownSeconds":5}
             ]}}""",
         ) as ParsedNavEvent.TrafficLightUpdate
-        assertEquals(8, conflictAndCap.light.items.size)
+        // 合法方向 1/2/3/4 各归一直行/右转等，非法方向 10..14 统一归未知(0) 且同组去重
+        assertEquals(6, conflictAndCap.light.items.size)
         assertEquals(2, conflictAndCap.light.items.count { it.dir == 2 })
+        assertEquals(1, conflictAndCap.light.items.count { it.dir == 3 })
+        assertEquals(1, conflictAndCap.light.items.count { it.dir == 4 })
+        assertEquals(1, conflictAndCap.light.items.count { it.dir == 0 })
 
         // 主灯黄灯(status=3) + 次灯 2s 绿灯：次灯归零后黄灯续留至 5s 组 TTL，deadline 跳至组过期时刻
         val yellowPlusGreen = AmapNavProtocolParser.parseAidlJson(
             """{"protocolId":80189,"data":{"trafficLightInfos":[
-                {"dir":2,"trafficLightStatus":3},
-                {"dir":1,"trafficLightStatus":2,"greenLightLastSecond":2}
+                {"dir":4,"trafficLightStatus":3},
+                {"dir":1,"trafficLightStatus":4,"redLightCountDownSeconds":2}
             ]}}""",
         ) as ParsedNavEvent.TrafficLightUpdate
         val rYellow = AmapNavStateReducer()
@@ -1338,7 +1376,7 @@ class AmapNavStateReducerTest {
         // 4. CRUISE_STOP 进入 STANDBY 清空全部感知域，重进巡航不复活旧提醒
         navCruise.applyEvent(cam80105, 5_000L) // 屏障外写入电子眼
         val light80189 = AmapNavProtocolParser.parseAidlJson(
-            """{"protocolId":80189,"data":{"dir":2,"trafficLightStatus":1,"redLightCountDownSeconds":10}}""",
+            """{"protocolId":80189,"data":{"dir":4,"trafficLightStatus":1,"redLightCountDownSeconds":10}}""",
         )!!
         navCruise.applyEvent(light80189, 5_100L)
         navCruise.applyEvent(newCruiseSafety, 5_200L)
@@ -1473,8 +1511,8 @@ class AmapNavStateReducerTest {
         // 1. 同 dir=2 两个未知 status=99 分别仅红 5s 与仅绿 8s：必须按实际推导灯色分入红/绿两组并保留冲突，不得去重仅剩绿 8s
         val conflictEvent = AmapNavProtocolParser.parseAidlJson(
             """{"protocolId":80189,"data":{"trafficLightInfos":[
-                {"dir":2,"trafficLightStatus":99,"redLightCountDownSeconds":5,"greenLightLastSecond":0,"waitRound":1},
-                {"dir":2,"trafficLightStatus":99,"redLightCountDownSeconds":0,"greenLightLastSecond":8,"waitRound":0}
+                {"dir":4,"trafficLightStatus":99,"redLightCountDownSeconds":5,"greenLightLastSecond":0,"waitRound":1},
+                {"dir":4,"trafficLightStatus":99,"redLightCountDownSeconds":0,"greenLightLastSecond":8,"waitRound":0}
             ]}}""",
         ) as ParsedNavEvent.TrafficLightUpdate
         assertEquals(2, conflictEvent.light.items.size)
@@ -1484,18 +1522,18 @@ class AmapNavStateReducerTest {
         // 2. 数组中仅含未知 status 双正倒计时脏项：必须全部丢弃并返回 UnhandledPacket，不得借主字段回退复活脏项
         val dirtyArray = AmapNavProtocolParser.parseAidlJson(
             """{"protocolId":80189,"data":{"trafficLightInfos":[
-                {"dir":2,"trafficLightStatus":99,"redLightCountDownSeconds":7,"greenLightLastSecond":5,"waitRound":1}
+                {"dir":4,"trafficLightStatus":99,"redLightCountDownSeconds":7,"greenLightLastSecond":5,"waitRound":1}
             ]}}""",
         )
         assertTrue("未知 status 双正数组应判 UnhandledPacket 不复活脏项", dirtyArray is ParsedNavEvent.UnhandledPacket)
 
         // 3. 扁平 80189 未知 status 双正或双零同样判 UnhandledPacket，不复活脏项亦不误触灭灯撤销
         val dirtyFlatBoth = AmapNavProtocolParser.parseAidlJson(
-            """{"protocolId":80189,"data":{"dir":2,"trafficLightStatus":99,"redLightCountDownSeconds":7,"greenLightLastSecond":5}}""",
+            """{"protocolId":80189,"data":{"dir":4,"trafficLightStatus":99,"redLightCountDownSeconds":7,"greenLightLastSecond":5}}""",
         )
         assertTrue(dirtyFlatBoth is ParsedNavEvent.UnhandledPacket)
         val dirtyFlatZero = AmapNavProtocolParser.parseAidlJson(
-            """{"protocolId":80189,"data":{"dir":2,"trafficLightStatus":99,"redLightCountDownSeconds":0,"greenLightLastSecond":0}}""",
+            """{"protocolId":80189,"data":{"dir":4,"trafficLightStatus":99,"redLightCountDownSeconds":0,"greenLightLastSecond":0}}""",
         )
         assertTrue(dirtyFlatZero is ParsedNavEvent.UnhandledPacket)
     }
@@ -1507,15 +1545,15 @@ class AmapNavStateReducerTest {
             MapNavExtraReader(
                 mapOf(
                     "KEY_TYPE" to 13012,
-                    "DIR" to 2,
-                    "TRAFFIC_LIGHT_STATUS" to 2,
-                    "RED_LIGHT_COUNT_DOWN_SECONDS" to 0,
-                    "GREEN_LIGHT_LAST_SECOND" to 10,
+                    "DIR" to 4,
+                    "TRAFFIC_LIGHT_STATUS" to 4,
+                    "RED_LIGHT_COUNT_DOWN_SECONDS" to 10,
+                    "GREEN_LIGHT_LAST_SECOND" to 0,
                 ),
             ),
         )!!
         val aidlOff = AmapNavProtocolParser.parseAidlJson(
-            """{"protocolId":80189,"data":{"trafficLightInfos":[{"dir":2,"trafficLightStatus":0,"redLightCountDownSeconds":0,"greenLightLastSecond":0}]}}""",
+            """{"protocolId":80189,"data":{"trafficLightInfos":[{"dir":4,"trafficLightStatus":0,"redLightCountDownSeconds":0,"greenLightLastSecond":0}]}}""",
         )!!
 
         // t=1000 广播绿灯 10s 生效
@@ -1544,7 +1582,7 @@ class AmapNavStateReducerTest {
         // 再次 AIDL 灭灯后，在优先窗内收到新 AIDL 有效灯可立即重新激活
         assertNull(reducer.applyEvent(aidlOff, 4_000L).trafficLight)
         val freshAidlRed = AmapNavProtocolParser.parseAidlJson(
-            """{"protocolId":80189,"data":{"trafficLightInfos":[{"dir":2,"trafficLightStatus":1,"redLightCountDownSeconds":12,"waitRound":1}]}}""",
+            """{"protocolId":80189,"data":{"trafficLightInfos":[{"dir":4,"trafficLightStatus":1,"redLightCountDownSeconds":12,"waitRound":1}]}}""",
         )!!
         val recoveredAidl = reducer.applyEvent(freshAidlRed, 4_400L)
         assertNotNull(recoveredAidl.trafficLight)
@@ -1556,13 +1594,13 @@ class AmapNavStateReducerTest {
     fun broadcastTrafficLightExplicitOffRevokesOldAidlAfterPreferenceWindow() {
         val reducer = AmapNavStateReducer()
         val aidlGreen10 = AmapNavProtocolParser.parseAidlJson(
-            """{"protocolId":80189,"data":{"trafficLightInfos":[{"dir":2,"trafficLightStatus":2,"redLightCountDownSeconds":0,"greenLightLastSecond":10}]}}""",
+            """{"protocolId":80189,"data":{"trafficLightInfos":[{"dir":4,"trafficLightStatus":4,"redLightCountDownSeconds":10,"greenLightLastSecond":0}]}}""",
         )!!
         val bcOff = AmapNavProtocolParser.parseBroadcast(
             MapNavExtraReader(
                 mapOf(
                     "KEY_TYPE" to 13012,
-                    "DIR" to 2,
+                    "DIR" to 4,
                     "TRAFFIC_LIGHT_STATUS" to 0,
                     "RED_LIGHT_COUNT_DOWN_SECONDS" to 0,
                     "GREEN_LIGHT_LAST_SECOND" to 0,
@@ -1605,7 +1643,7 @@ class AmapNavStateReducerTest {
         assertNull(revokedAt1501!!.trafficLight)
 
         val freshAidlRed = AmapNavProtocolParser.parseAidlJson(
-            """{"protocolId":80189,"data":{"trafficLightInfos":[{"dir":2,"trafficLightStatus":1,"redLightCountDownSeconds":15,"waitRound":1}]}}""",
+            """{"protocolId":80189,"data":{"trafficLightInfos":[{"dir":4,"trafficLightStatus":1,"redLightCountDownSeconds":15,"waitRound":1}]}}""",
         )!!
         val recovered = reducer.applyEvent(freshAidlRed, 1_600L)
         assertNotNull(recovered.trafficLight)
@@ -1617,7 +1655,7 @@ class AmapNavStateReducerTest {
 
         // 黄灯（无每秒倒计时）在 500ms 收到广播灭灯时，deadline 直接指向 1500ms
         val aidlYellow = AmapNavProtocolParser.parseAidlJson(
-            """{"protocolId":80189,"data":{"trafficLightInfos":[{"dir":2,"trafficLightStatus":3}]}}""",
+            """{"protocolId":80189,"data":{"trafficLightInfos":[{"dir":4,"trafficLightStatus":3}]}}""",
         )!!
         val rYellow = AmapNavStateReducer()
         rYellow.applyEvent(aidlYellow, 0L)
@@ -1903,6 +1941,121 @@ class AmapNavStateReducerTest {
             source = source,
         ),
     )
+
+    @Test
+    fun rawAmapTrafficLightEnumDecodesToCanonicalPhasesAcrossChannels() {
+        // 高德 9.5 真实原始枚举：1=红、4=绿（秒数在 redLightCountDownSeconds）、0/2/3/5/6=黄灯族；
+        // 原始方向：0=掉头、1=左、2/3=右、4=直行。解析层必须归一为规范灯态 1/2/3 与规范方向 1..4。
+        val rawGreenAidl = AmapNavProtocolParser.parseAidlJson(
+            """{"protocolId":80189,"data":{"dir":4,"trafficLightStatus":4,"redLightCountDownSeconds":20,"greenLightLastSecond":0,"waitRound":1}}""",
+        ) as ParsedNavEvent.TrafficLightUpdate
+        assertEquals(2, rawGreenAidl.light.status)
+        assertEquals(2, rawGreenAidl.light.dir)
+        assertEquals(0, rawGreenAidl.light.redCountDownSec)
+        assertEquals(20, rawGreenAidl.light.greenLastSec)
+        assertEquals(0, rawGreenAidl.light.waitRound)
+
+        val rawGreenBroadcast = AmapNavProtocolParser.parseBroadcast(
+            MapNavExtraReader(
+                mapOf(
+                    "KEY_TYPE" to 13012,
+                    "DIR" to 4,
+                    "TRAFFIC_LIGHT_STATUS" to 4,
+                    "RED_LIGHT_COUNT_DOWN_SECONDS" to 18,
+                    "GREEN_LIGHT_LAST_SECOND" to 0,
+                ),
+            ),
+        ) as ParsedNavEvent.TrafficLightUpdate
+        assertEquals(2, rawGreenBroadcast.light.status)
+        assertEquals(2, rawGreenBroadcast.light.dir)
+        assertEquals(18, rawGreenBroadcast.light.greenLastSec)
+
+        // 红 status=1 → 规范红；黄灯族 status=2/3/5/6 与带秒数的 0 → 规范黄（无倒计时）；绿灯尾秒 → 规范黄
+        val rawRed = AmapNavProtocolParser.normalizeTrafficLight(4, 1, 15, 0, 2, NavChannelSource.AIDL)
+        assertEquals(1, rawRed.status)
+        assertEquals(15, rawRed.redCountDownSec)
+        assertEquals(2, rawRed.waitRound)
+        for (ys in intArrayOf(2, 3, 5, 6)) {
+            val yellow = AmapNavProtocolParser.normalizeTrafficLight(4, ys, 6, 2, 1, NavChannelSource.AIDL)
+            assertEquals("raw status=$ys 应为黄灯", 3, yellow.status)
+            assertEquals(0, yellow.redCountDownSec)
+            assertEquals(0, yellow.greenLastSec)
+        }
+        val rawYellowZero = AmapNavProtocolParser.normalizeTrafficLight(4, 0, 4, 0, 1, NavChannelSource.AIDL)
+        assertEquals(3, rawYellowZero.status)
+        val rawGreenTail = AmapNavProtocolParser.normalizeTrafficLight(4, 4, 0, 3, 1, NavChannelSource.AIDL)
+        assertEquals(3, rawGreenTail.status)
+
+        // 回归主症状：红灯(20s) 转 绿灯(20s) 后快照必须切到绿灯规范态并清零红灯字段，不得继续红灯读秒
+        val reducer = AmapNavStateReducer()
+        val rawRedAidl = AmapNavProtocolParser.parseAidlJson(
+            """{"protocolId":80189,"data":{"dir":4,"trafficLightStatus":1,"redLightCountDownSeconds":20,"greenLightLastSecond":0,"waitRound":1}}""",
+        )!!
+        val sRed = reducer.applyEvent(rawRedAidl, 1_000L)
+        assertEquals(1, sRed.trafficLight?.status)
+        assertEquals(20, sRed.trafficLight?.redCountDownSec)
+        assertEquals(0, sRed.trafficLight?.greenLastSec)
+
+        val sGreen = reducer.applyEvent(rawGreenAidl, 5_000L)
+        assertEquals(2, sGreen.trafficLight?.status)
+        assertEquals(0, sGreen.trafficLight?.redCountDownSec)
+        assertEquals(20, sGreen.trafficLight?.greenLastSec)
+        assertEquals(2, sGreen.trafficLight?.dir)
+        assertEquals(19, sGreen.effectiveLightRemainingSec(6_000L))
+        assertEquals(0, sGreen.trafficLight?.waitRound)
+
+        // 实车 80189 黄灯/过渡态：status=-1、dir=0、r=2/1/0，必须归为黄灯且方向未知，绝不能落回红灯
+        val rawYellowTransition = AmapNavProtocolParser.parseAidlJson(
+            """{"protocolId":80189,"data":{"dir":0,"trafficLightStatus":-1,"redLightCountDownSeconds":2,"greenLightLastSecond":0,"waitRound":0}}""",
+        ) as ParsedNavEvent.TrafficLightUpdate
+        assertEquals(3, rawYellowTransition.light.status)
+        assertEquals(0, rawYellowTransition.light.dir)
+        assertEquals(0, rawYellowTransition.light.redCountDownSec)
+        assertEquals(0, rawYellowTransition.light.greenLastSec)
+        val rawYellowTransitionZero = AmapNavProtocolParser.parseAidlJson(
+            """{"protocolId":80189,"data":{"dir":0,"trafficLightStatus":-1,"redLightCountDownSeconds":0,"greenLightLastSecond":0,"waitRound":0}}""",
+        ) as ParsedNavEvent.TrafficLightUpdate
+        assertEquals(3, rawYellowTransitionZero.light.status)
+
+        // 完整实车周期回归：绿灯(st4 r=3..1) → 归零(st4 r=0 g=3) → 黄灯(st=-1 r=2/1/0) → 红灯(st=1 r=36)
+        val rCycle = AmapNavStateReducer()
+        val cGreen = rCycle.applyEvent(
+            AmapNavProtocolParser.parseAidlJson(
+                """{"protocolId":80189,"data":{"dir":4,"trafficLightStatus":4,"redLightCountDownSeconds":3,"greenLightLastSecond":3,"waitRound":0}}""",
+            )!!,
+            0L,
+        )
+        assertEquals(2, cGreen.trafficLight?.status)
+        assertEquals(3, cGreen.trafficLight?.greenLastSec)
+        val cGreenZero = rCycle.applyEvent(
+            AmapNavProtocolParser.parseAidlJson(
+                """{"protocolId":80189,"data":{"dir":4,"trafficLightStatus":4,"redLightCountDownSeconds":0,"greenLightLastSecond":3,"waitRound":0}}""",
+            )!!,
+            1_000L,
+        )
+        assertEquals(3, cGreenZero.trafficLight?.status)
+        val cYellow2 = rCycle.applyEvent(rawYellowTransition, 2_000L)
+        assertEquals(3, cYellow2.trafficLight?.status)
+        assertEquals(0, cYellow2.trafficLight?.dir)
+        val cYellow1 = rCycle.applyEvent(
+            AmapNavProtocolParser.parseAidlJson(
+                """{"protocolId":80189,"data":{"dir":0,"trafficLightStatus":-1,"redLightCountDownSeconds":1,"greenLightLastSecond":0,"waitRound":0}}""",
+            )!!,
+            3_000L,
+        )
+        assertEquals(3, cYellow1.trafficLight?.status)
+        val cYellow0 = rCycle.applyEvent(rawYellowTransitionZero, 4_000L)
+        assertEquals(3, cYellow0.trafficLight?.status)
+        val cRed = rCycle.applyEvent(
+            AmapNavProtocolParser.parseAidlJson(
+                """{"protocolId":80189,"data":{"dir":4,"trafficLightStatus":1,"redLightCountDownSeconds":36,"greenLightLastSecond":0,"waitRound":0}}""",
+            )!!,
+            5_000L,
+        )
+        assertEquals(1, cRed.trafficLight?.status)
+        assertEquals(2, cRed.trafficLight?.dir)
+        assertEquals(36, cRed.trafficLight?.redCountDownSec)
+    }
 
     private fun guideEvent(
         source: NavChannelSource,
