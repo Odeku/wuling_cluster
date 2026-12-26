@@ -10,9 +10,18 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.os.SystemClock
+import org.wulingcluster.sdk.ClusterNavSnapshot
+import org.wulingcluster.sdk.InternalMapFrameSource
+import org.wulingcluster.sdk.L31Constants
+import org.wulingcluster.sdk.L31MusicDataSource
+import org.wulingcluster.sdk.L31VisualPrefs
+import org.wulingcluster.sdk.NavMode
 import org.wulingcluster.sdk.StandardVehicleState
-import java.io.File
+import org.wulingcluster.sdk.resolveThemeCapabilities
 import android.util.LruCache
+import java.io.File
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -59,20 +68,193 @@ class ThemeCanvasRenderer {
 
     private var smoothSpeed = 0f
     private var smoothPower = 0f
+    private var lastTargetSpeed = 0f
+    private var lastTargetPower = 0f
+    @Volatile private var iconProvider: ClusterIconProvider? = null
+    @Volatile var showAllIconsPreview: Boolean = true
+    private val l31Renderer = L31AuroraWingRenderer()
+    @Volatile private var l31VisualPrefs: L31VisualPrefs = L31VisualPrefs()
+    @Volatile private var l31MusicDataSource: L31MusicDataSource? = null
+    @Volatile private var internalMapFrameSource: InternalMapFrameSource? = null
+    @Volatile private var lastRenderKind: ActiveRenderKind = ActiveRenderKind.LEGACY
+    @Volatile private var lastNavVectorMode: Boolean = false
+    @Volatile private var lastSafetyState: StandardVehicleState? = null
+    @Volatile private var lastSafetyElapsedMs: Long = Long.MIN_VALUE
+    @Volatile private var lastFixedDateText: String? = null
+
+    internal enum class ActiveRenderKind {
+        LEGACY,
+        L31,
+        FULLSCREEN_AMAP,
+    }
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
-    fun preview(canvas: Canvas, theme: ThemePackage, state: StandardVehicleState, guides: Boolean = false, sampleVideo: Boolean = false) {
+    fun setIconProvider(provider: ClusterIconProvider?) {
+        iconProvider = provider
+    }
+
+    /** 供合成引擎判断当前活动渲染器插值是否仍在收敛中，收敛后即可降频进入 1fps 静态保活。 */
+    fun isSmoothingActive(): Boolean = resolveSmoothingActive(
+        activeKind = lastRenderKind,
+        legacySmoothing = { smoothSpeed != lastTargetSpeed || smoothPower != lastTargetPower },
+        l31Smoothing = { l31Renderer.isSmoothingActive() },
+        fullscreenSmoothing = { l31Renderer.isSmoothingActive() },
+    )
+
+    private fun switchRenderKindIfNeeded(nextKind: ActiveRenderKind, nextNavVector: Boolean = false) {
+        val prevKind = lastRenderKind
+        val prevNavVector = lastNavVectorMode
+        if (prevKind == nextKind && prevNavVector == nextNavVector) return
+        l31Renderer.resetMotionState()
+        if (nextKind == ActiveRenderKind.LEGACY) {
+            smoothSpeed = lastTargetSpeed
+            smoothPower = lastTargetPower
+        }
+        lastRenderKind = nextKind
+        lastNavVectorMode = nextNavVector
+    }
+
+    fun isFullscreenPreviewTheme(theme: ThemePackage): Boolean =
+        theme.manifest.id == BuiltInPresets.F510S_ALL_ICONS_PREVIEW_ID ||
+            theme.widgets.any { it.id == BuiltInPresets.F510S_PREVIEW_BODY_ID }
+
+    fun isL31Theme(theme: ThemePackage): Boolean = Companion.isL31Theme(theme)
+
+    fun isFullscreenAmapTheme(theme: ThemePackage): Boolean = Companion.isFullscreenAmapTheme(theme)
+
+    fun isMapPoweredTheme(theme: ThemePackage): Boolean = Companion.isMapPoweredTheme(theme)
+
+    fun isNavVectorTheme(theme: ThemePackage?): Boolean = Companion.isNavVectorTheme(theme)
+
+    fun isL31TopBarTheme(theme: ThemePackage?): Boolean = Companion.isL31TopBarTheme(theme)
+
+    fun isFlyScreenTheme(theme: ThemePackage?): Boolean = Companion.isFlyScreenTheme(theme)
+
+    fun isolatesExternalVideo(theme: ThemePackage?): Boolean = Companion.isolatesExternalVideo(theme)
+
+    /** 供合成引擎判定官方导航矢量主题是否处于需要持续道路滚动的活跃运动态（不暴露任何 internal 类型）。 */
+    fun isNavRoadAnimationActive(
+        theme: ThemePackage?,
+        state: StandardVehicleState,
+        navSnapshot: ClusterNavSnapshot,
+        allowSimSpeed: Boolean = false,
+        allowOfflineFallback: Boolean = false,
+    ): Boolean = Companion.isNavRoadAnimationActive(
+        theme = theme,
+        state = state,
+        navSnapshot = navSnapshot,
+        allowSimSpeed = allowSimSpeed,
+        allowOfflineFallback = allowOfflineFallback,
+    )
+
+    fun setL31VisualPrefs(prefs: L31VisualPrefs) {
+        l31VisualPrefs = prefs
+    }
+
+    fun getL31VisualPrefs(): L31VisualPrefs = l31VisualPrefs
+
+    fun setL31MusicDataSource(source: L31MusicDataSource?) {
+        l31MusicDataSource = source
+    }
+
+    fun setInternalMapFrameSource(source: InternalMapFrameSource?) {
+        internalMapFrameSource = source
+    }
+
+    fun isL31DynamicTickNeeded(nowElapsedMs: Long): Boolean =
+        l31Renderer.isDynamicTickNeeded(nowElapsedMs, l31MusicDataSource, internalMapFrameSource)
+
+    /**
+     * 强制渲染不可遮挡的 45 盏安全顶栏，供合成引擎在最终 Pass 调用。
+     */
+    fun renderSafetyOverlay(
+        canvas: Canvas,
+        state: StandardVehicleState,
+        elapsedMs: Long,
+        showAllIconsPreview: Boolean = this.showAllIconsPreview,
+        fixedDateText: String? = null,
+    ): SafetyRenderResult {
+        val sameFrameState = if (elapsedMs == lastSafetyElapsedMs) lastSafetyState ?: state else state
+        return when (lastRenderKind) {
+            ActiveRenderKind.L31, ActiveRenderKind.FULLSCREEN_AMAP -> {
+                // L3.1 检修态严格仅受 l31VisualPrefs.inspectAll45Lamps 控制，不被旧预览开关污染
+                l31Renderer.drawTopBar(
+                    canvas = canvas,
+                    state = sameFrameState,
+                    prefs = l31VisualPrefs,
+                    iconProvider = iconProvider,
+                    elapsedMs = elapsedMs,
+                    fixedDateText = fixedDateText ?: lastFixedDateText,
+                )
+            }
+            ActiveRenderKind.LEGACY -> {
+                F510sSafetyOverlayRenderer.drawSafetyOverlay(
+                    canvas = canvas,
+                    state = state,
+                    iconProvider = iconProvider,
+                    elapsedMs = elapsedMs,
+                    showAllIconsPreview = showAllIconsPreview,
+                )
+            }
+        }
+    }
+
+    fun preview(
+        canvas: Canvas,
+        theme: ThemePackage,
+        state: StandardVehicleState,
+        guides: Boolean = false,
+        sampleVideo: Boolean = false,
+        elapsedMs: Long = SystemClock.elapsedRealtime(),
+        navSnapshot: ClusterNavSnapshot? = null,
+        navRoadFrozenPhase: Float? = null,
+        fixedDateText: String? = null,
+    ) {
         smoothSpeed = state.speedKmh.toFloat()
         smoothPower = state.powerPct.toFloat()
+        lastTargetSpeed = smoothSpeed
+        lastTargetPower = smoothPower
         canvas.save()
         canvas.scale(canvas.width.toFloat() / theme.manifest.width, canvas.height.toFloat() / theme.manifest.height)
-        render(canvas, theme, state, false, guides)
-        if (sampleVideo) drawSlotSamples(canvas,theme,state)
-        render(canvas, theme, state, true, guides)
+        render(
+            canvas = canvas,
+            theme = theme,
+            state = state,
+            safetyPassOnly = false,
+            showVideoSlotGuides = guides,
+            frozen = true,
+            elapsedMs = elapsedMs,
+            navSnapshot = navSnapshot,
+            nowElapsedMs = elapsedMs,
+            navRoadAdvance = false,
+            navRoadFrozenPhase = navRoadFrozenPhase,
+            fixedDateText = fixedDateText,
+        )
+        // 全屏地图已在仪表下方合成，模拟视频槽若在此覆盖整屏会抹除双翼和里程。
+        val drawSample = sampleVideo && !isFullscreenAmapTheme(theme) && !isNavVectorTheme(theme)
+        if (drawSample) drawSlotSamples(canvas, theme, state)
+        render(
+            canvas,
+            theme,
+            state,
+            safetyPassOnly = true,
+            showVideoSlotGuides = guides,
+            frozen = true,
+            elapsedMs = elapsedMs,
+            protectSpeedBackdrop = drawSample,
+            navSnapshot = navSnapshot,
+            nowElapsedMs = elapsedMs,
+            navRoadAdvance = false,
+            navRoadFrozenPhase = navRoadFrozenPhase,
+            fixedDateText = fixedDateText,
+        )
+        if (isFullscreenPreviewTheme(theme) || isL31TopBarTheme(theme)) {
+            renderSafetyOverlay(canvas, state, elapsedMs, showAllIconsPreview, fixedDateText = fixedDateText)
+        }
         canvas.restore()
     }
 
@@ -106,6 +288,8 @@ class ThemeCanvasRenderer {
         // may still be referenced by Android display lists and must be left to GC.
         for (bmp in assets) bmp.recycle()
         fontCache.clear()
+        lastFixedDateText = null
+        l31Renderer.clearCache()
     }
 
     fun clearCache() {
@@ -126,6 +310,9 @@ class ThemeCanvasRenderer {
 
     /** Called only by the compositor. A published theme is immutable until replaced. */
     fun prepareLive(frame: LiveScene, state: StandardVehicleState, damage: DirtyRects, forceFull: Boolean) {
+        switchRenderKindIfNeeded(ActiveRenderKind.LEGACY, nextNavVector = false)
+        lastSafetyState = null
+        lastSafetyElapsedMs = Long.MIN_VALUE
         val theme = frame.theme
         if (live !== frame) {
             clearCache()
@@ -179,7 +366,8 @@ class ThemeCanvasRenderer {
                 }
             } else if (!toggled && previous != null && w.type == WidgetType.LAMP &&
                 w.lampKey == "ALL_STRIP") {
-                damage.badges(w, previous, state)
+                // ALL_STRIP 采用无截断自适应多行排布，整条标脏避免行/列重排漏刷
+                damage.cover(footprint(w))
             } else if (!toggled && previous != null && w.type == WidgetType.PAGE_CARD) {
                 damage.card(w, previous, state)
             } else if (!toggled && previous != null &&
@@ -363,16 +551,108 @@ class ThemeCanvasRenderer {
         showVideoSlotGuides: Boolean = false,
         selectedWidgetId: String? = null,
         frozen: Boolean = false,
+        elapsedMs: Long = SystemClock.elapsedRealtime(),
+        protectSpeedBackdrop: Boolean = false,
+        navSnapshot: ClusterNavSnapshot? = null,
+        nowElapsedMs: Long = 0L,
+        navRoadAdvance: Boolean = false,
+        navRoadFrozenPhase: Float? = null,
+        navRoadResetToken: Long = 0L,
+        fixedDateText: String? = null,
+        allowNavRoadSimSpeed: Boolean = false,
+        allowNavRoadOfflineFallback: Boolean = false,
     ) {
+        lastTargetSpeed = state.speedKmh.toFloat()
+        lastTargetPower = state.powerPct.toFloat()
         if (frozen) {
-            smoothSpeed = state.speedKmh.toFloat()
-            smoothPower = state.powerPct.toFloat()
+            smoothSpeed = lastTargetSpeed
+            smoothPower = lastTargetPower
         } else if (!safetyPassOnly) {
-            // 平滑插值（约 30fps 下 120ms 追平目标值）
-            smoothSpeed += (state.speedKmh - smoothSpeed) * 0.28f
-            smoothPower += (state.powerPct - smoothPower) * 0.28f
-            if (kotlin.math.abs(state.speedKmh - smoothSpeed) < 0.25f) smoothSpeed = state.speedKmh.toFloat()
-            if (kotlin.math.abs(state.powerPct - smoothPower) < 0.25f) smoothPower = state.powerPct.toFloat()
+            // 平滑插值（约 20fps 下快速追平目标值）
+            smoothSpeed += (state.speedKmh - smoothSpeed) * 0.32f
+            smoothPower += (state.powerPct - smoothPower) * 0.32f
+            if (kotlin.math.abs(state.speedKmh - smoothSpeed) < 0.25f) smoothSpeed = lastTargetSpeed
+            if (kotlin.math.abs(state.powerPct - smoothPower) < 0.25f) smoothPower = lastTargetPower
+        }
+
+        val caps = resolveThemeCapabilities(theme.manifest.id)
+        val fullscreenAmap = isFullscreenAmapTheme(theme)
+        val navVector = caps.usesNavProtocol
+        if (caps.usesL31SafetyTopBar) {
+            if (!safetyPassOnly) {
+                switchRenderKindIfNeeded(
+                    nextKind = if (fullscreenAmap) ActiveRenderKind.FULLSCREEN_AMAP else ActiveRenderKind.L31,
+                    nextNavVector = navVector,
+                )
+                lastSafetyState = state
+                lastSafetyElapsedMs = elapsedMs
+                lastFixedDateText = fixedDateText
+                val effectiveNowMs = if (nowElapsedMs > 0L) nowElapsedMs else elapsedMs
+                l31Renderer.renderBody(
+                    canvas = canvas,
+                    state = state,
+                    prefs = l31VisualPrefs,
+                    elapsedMs = elapsedMs,
+                    musicSource = l31MusicDataSource,
+                    mapSource = if (caps.requiresFlyScreen) internalMapFrameSource else null,
+                    frozen = frozen,
+                    fullscreenAmap = fullscreenAmap,
+                    navSnapshot = navSnapshot,
+                    nowElapsedMs = effectiveNowMs,
+                    isNavVectorMode = navVector,
+                    navRoadAdvance = navRoadAdvance,
+                    navRoadFrozenPhase = navRoadFrozenPhase,
+                    navRoadResetToken = navRoadResetToken,
+                    fixedDateText = fixedDateText,
+                    allowNavRoadSimSpeed = allowNavRoadSimSpeed,
+                    allowNavRoadOfflineFallback = allowNavRoadOfflineFallback,
+                )
+                if (showVideoSlotGuides) {
+                    for (w in theme.scene.ordered) {
+                        if (w.type == WidgetType.VIDEO_SLOT && theme.scene.shown(w, state)) {
+                            drawItem(canvas, theme, w, state, true)
+                        }
+                    }
+                }
+            } else if (protectSpeedBackdrop) {
+                val sameFrameState = if (elapsedMs == lastSafetyElapsedMs) lastSafetyState ?: state else state
+                l31Renderer.drawSpeedOverlay(canvas, sameFrameState, l31VisualPrefs, elapsedMs)
+            }
+            return
+        }
+
+        if (!safetyPassOnly) {
+            switchRenderKindIfNeeded(ActiveRenderKind.LEGACY, nextNavVector = false)
+            lastSafetyState = null
+            lastSafetyElapsedMs = Long.MIN_VALUE
+        }
+
+        if (isFullscreenPreviewTheme(theme)) {
+            if (safetyPassOnly) {
+                // 默认全屏预览主题在安全叠加 pass 仅绘不可遮挡中央车速；45 槽顶栏由 renderSafetyOverlay 单独强制合成
+                F510sSafetyOverlayRenderer.drawFullscreenPreviewSpeedOverlay(
+                    canvas = canvas,
+                    state = state,
+                    protectWithBackdrop = protectSpeedBackdrop,
+                )
+            } else {
+                smoothSpeed = lastTargetSpeed
+                smoothPower = lastTargetPower
+                F510sSafetyOverlayRenderer.drawFullscreenPreviewBody(
+                    canvas = canvas,
+                    state = state,
+                    activeLabels = F510sSafetyOverlayRenderer.activeLabels(state),
+                    showAllIconsPreview = showAllIconsPreview,
+                )
+                if (showVideoSlotGuides) {
+                    for (w in theme.scene.ordered) {
+                        if (w.type == WidgetType.VIDEO_SLOT && theme.scene.shown(w, state)) {
+                            drawItem(canvas, theme, w, state, true)
+                        }
+                    }
+                }
+            }
+            return
         }
 
         val scene = theme.scene
@@ -515,9 +795,9 @@ class ThemeCanvasRenderer {
                     return
                 }
                 textPaint.typeface = lampTypeface(theme, w)
+                // 转向灯与常驻灯 1:1 严格跟随 MCU 报文位，禁止本地墙钟二次闪烁
                 val active = state.hasLamp(w.lampKey)
-                val blinkOn = if (w.blinkMs > 0) (((live?.frameTime ?: System.currentTimeMillis()) / w.blinkMs) % 2L == 0L) else true
-                if (!active || !blinkOn) {
+                if (!active) {
                     // 转向灯熄灭态留淡色轮廓
                     if (w.lampKey == "turn_left" || w.lampKey == "turn_right") {
                         textPaint.color = if (dark) 0xFF1F2A3A.toInt() else 0xFFCBD5E1.toInt()
@@ -656,17 +936,182 @@ class ThemeCanvasRenderer {
     }
 
     private fun drawLampStrip(canvas: Canvas, w: ThemeWidget, state: StandardVehicleState) {
-        textPaint.textSize = 12f
+        val items =
+            layoutLampStripItems(
+                w.x.toFloat(),
+                w.y.toFloat(),
+                (w.x + w.width).toFloat(),
+                (w.y + w.height).toFloat(),
+                state,
+            )
+        if (items.isEmpty()) return
         textPaint.typeface = Typeface.DEFAULT_BOLD
         textPaint.textAlign = Paint.Align.CENTER
-        val badges = state.badgeKeys()
-        w.badgeSlots(badges.size) { index, x ->
-            val key = badges[index]
-            fillPaint.color = lampColor(key)
-            val r = RectF(x.toFloat(), w.y.toFloat(), x + 54f, (w.y + w.height).toFloat())
-            canvas.drawRoundRect(r, 5f, 5f, fillPaint)
+        for (item in items) {
+            fillPaint.color = item.colorArgb
+            val r = RectF(item.left, item.top, item.right, item.bottom)
+            val corner = min(4f, r.height() / 3f)
+            canvas.drawRoundRect(r, corner, corner, fillPaint)
+            textPaint.textSize = if (r.height() < 16f) 9.5f else 11.5f
+            val maxW = (r.width() - 4f).coerceAtLeast(1f)
+            val measured = textPaint.measureText(item.label).coerceAtLeast(1f)
+            if (measured > maxW) textPaint.textSize *= maxW / measured
+            val fm = textPaint.fontMetrics
+            val ty = r.centerY() - (fm.ascent + fm.descent) / 2f
             textPaint.color = Color.WHITE
-            canvas.drawText(shortLampLabel(key), r.centerX(), r.centerY() + 4f, textPaint)
+            canvas.drawText(item.label, r.centerX(), ty, textPaint)
+        }
+    }
+
+    internal data class LampStripItem(
+        val key: String,
+        val label: String,
+        val colorArgb: Int,
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float,
+    )
+
+    companion object {
+        fun isL31Theme(theme: ThemePackage): Boolean =
+            theme.manifest.id == L31Constants.THEME_ID
+
+        fun isFullscreenAmapTheme(theme: ThemePackage): Boolean =
+            theme.manifest.id == L31Constants.FULLSCREEN_NAV_THEME_ID
+
+        fun isMapPoweredTheme(theme: ThemePackage): Boolean =
+            isFlyScreenTheme(theme)
+
+        fun isNavVectorTheme(theme: ThemePackage?): Boolean =
+            resolveThemeCapabilities(theme?.manifest?.id).usesNavProtocol
+
+        fun isL31TopBarTheme(theme: ThemePackage?): Boolean =
+            resolveThemeCapabilities(theme?.manifest?.id).usesL31SafetyTopBar
+
+        fun isFlyScreenTheme(theme: ThemePackage?): Boolean =
+            resolveThemeCapabilities(theme?.manifest?.id).requiresFlyScreen
+
+        fun isolatesExternalVideo(theme: ThemePackage?): Boolean =
+            resolveThemeCapabilities(theme?.manifest?.id).isolatesExternalVideoInFullTheme
+
+        fun isNavRoadAnimationActive(
+            theme: ThemePackage?,
+            state: StandardVehicleState,
+            navSnapshot: ClusterNavSnapshot,
+            allowSimSpeed: Boolean = false,
+            allowOfflineFallback: Boolean = false,
+        ): Boolean {
+            if (!isNavVectorTheme(theme)) return false
+            return NavRoadMotionController.resolveAuthoritativeSpeedKmh(
+                snap = navSnapshot,
+                vehicleState = state,
+                allowSimSpeed = allowSimSpeed,
+                allowOfflineFallback = allowOfflineFallback,
+            ) > 0f
+        }
+
+        internal inline fun resolveSmoothingActive(
+            activeKind: ActiveRenderKind,
+            legacySmoothing: () -> Boolean,
+            l31Smoothing: () -> Boolean,
+            fullscreenSmoothing: () -> Boolean,
+        ): Boolean = when (activeKind) {
+            ActiveRenderKind.FULLSCREEN_AMAP -> fullscreenSmoothing()
+            ActiveRenderKind.L31 -> l31Smoothing()
+            ActiveRenderKind.LEGACY -> legacySmoothing()
+        }
+
+        /**
+         * 为传统主题的 ALL_STRIP 计算所有活跃灯徽章的布局矩形（零 take(12) 静默截断，自动多行排布）。
+         */
+        internal fun layoutLampStripItems(
+            left: Float,
+            top: Float,
+            right: Float,
+            bottom: Float,
+            state: StandardVehicleState,
+        ): List<LampStripItem> {
+            val show = state.activeLamps.filter { it != "turn_left" && it != "turn_right" }.distinct()
+            if (show.isEmpty()) return emptyList()
+            val width = (right - left).coerceAtLeast(1f)
+            val height = (bottom - top).coerceAtLeast(1f)
+            val gapX = 4f
+            val gapY = 2f
+            val singleRowMax = ((width + gapX) / 56f).toInt().coerceAtLeast(1)
+            val rows = if (show.size <= singleRowMax) 1 else 2
+            val perRow = (show.size + rows - 1) / rows
+            val cellW = ((width - gapX * (perRow - 1)) / perRow).coerceAtLeast(1f)
+            val cellH = ((height - gapY * (rows - 1)) / rows).coerceAtLeast(1f)
+            return show.mapIndexed { idx, key ->
+                val row = idx / perRow
+                val col = idx % perRow
+                val x0 = left + col * (cellW + gapX)
+                val y0 = top + row * (cellH + gapY)
+                LampStripItem(
+                    key = key,
+                    label = shortLampLabel(key),
+                    colorArgb = lampColor(key),
+                    left = x0,
+                    top = y0,
+                    right = x0 + cellW,
+                    bottom = y0 + cellH,
+                )
+            }
+        }
+
+        private fun shortLampLabel(key: String): String = when (key) {
+            "hv_ready" -> "READY"
+            "low_beam" -> "近光"
+            "high_beam" -> "远光"
+            "side_marker" -> "示廓"
+            "front_fog" -> "前雾"
+            "rear_fog" -> "后雾"
+            "lam_off" -> "车道"
+            "door_open" -> "车门"
+            "hood_open" -> "机盖"
+            "trunk_open" -> "尾门"
+            "antitheft" -> "防盗"
+            "seat_belt" -> "主带"
+            "seat_belt2" -> "副带"
+            "airbag" -> "气囊"
+            "epb_work" -> "P驻车"
+            "epb_fault" -> "EPB"
+            "avh_work" -> "AVH"
+            "avh_fault" -> "AV!"
+            "tire_pressure" -> "胎压"
+            "eps_fault" -> "EPS"
+            "esc_work" -> "ESC"
+            "esc_off" -> "ESCF"
+            "hdc" -> "HDC"
+            "adas_collision" -> "FCW"
+            "abs_fault" -> "ABS"
+            "brake_system" -> "制动"
+            "power_recycle" -> "回收"
+            "charging_line" -> "枪连"
+            "charging_status" -> "充电"
+            "batt_heat" -> "加热"
+            "soc_low" -> "低电"
+            "batt_12v_fault" -> "12V"
+            "thermal_runaway" -> "失控"
+            "vehicle_fault" -> "整车"
+            "insulated_fault" -> "绝缘"
+            "power_limit" -> "限功"
+            "motor_overheat" -> "电机"
+            "evp_fault" -> "EVP"
+            "water_overheat" -> "水温"
+            "trans_mlf" -> "变速"
+            "gpf_warn" -> "GPF"
+            "engine_fault" -> "发故"
+            "eng_oil_prs" -> "机油"
+            else -> key.take(4).uppercase()
+        }
+
+        private fun lampColor(key: String): Int = when (key) {
+            "hv_ready", "low_beam", "side_marker", "front_fog", "avh_work", "power_recycle", "charging_status", "hdc" -> 0xFF18A979.toInt()
+            "charging_line", "batt_heat", "high_beam" -> 0xFF2F7CF6.toInt()
+            "soc_low", "rear_fog", "epb_fault", "tire_pressure", "abs_fault", "power_limit", "engine_fault", "esc_work", "esc_off", "lam_off", "antitheft", "trans_mlf", "gpf_warn", "eps_fault", "adas_collision" -> 0xFFD97706.toInt()
+            else -> 0xFFDC2626.toInt()
         }
     }
 
@@ -891,36 +1336,5 @@ class ThemeCanvasRenderer {
         4 -> "驾驶辅助"
         5 -> "车辆信息"
         else -> "分页 $p"
-    }
-
-    private fun shortLampLabel(key: String): String = when (key) {
-        "hv_ready" -> "READY"
-        "low_beam" -> "近光"
-        "side_marker" -> "示廓"
-        "front_fog" -> "前雾"
-        "rear_fog" -> "后雾"
-        "door_open" -> "车门"
-        "hood_open" -> "机盖"
-        "trunk_open" -> "尾门"
-        "seat_belt" -> "主带"
-        "seat_belt2" -> "副带"
-        "airbag" -> "气囊"
-        "epb_work" -> "P驻车"
-        "epb_fault" -> "EPB"
-        "avh_work" -> "AVH"
-        "tire_pressure" -> "胎压"
-        "abs_fault" -> "ABS"
-        "brake_system" -> "制动"
-        "power_recycle" -> "回收"
-        "charging_status" -> "充电"
-        "engine_fault" -> "发故障"
-        else -> key.take(4).uppercase()
-    }
-
-    private fun lampColor(key: String): Int = when (key) {
-        "hv_ready", "low_beam", "side_marker", "front_fog", "avh_work", "power_recycle", "charging_status" -> 0xFF18A979.toInt()
-        "charging_line", "batt_heat" -> 0xFF2F7CF6.toInt()
-        "soc_low", "rear_fog", "epb_fault", "avh_fault", "tire_pressure", "abs_fault", "power_limit", "engine_fault", "esc_work", "esc_off" -> 0xFFD97706.toInt()
-        else -> 0xFFDC2626.toInt()
     }
 }
