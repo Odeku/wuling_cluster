@@ -1062,8 +1062,10 @@ class ClusterCompositorEngine(
                             drawn.jpeg != null ||
                             pixels == null ||
                             lastBarEnabled != barEnabled
-                    if (scene != null) renderer.prepareLive(scene, state, damage, forceFull)
-                    else damage.reset(forceFull)
+                    if (scene != null) {
+                        renderer.prepareLive(scene, state, damage, forceFull)
+                        renderer.invalidateLegacyMusicOverlay(scene.theme, damage)
+                    } else damage.reset(forceFull)
                     val snapshot =
                         if (videoRevision == revision) layers
                         else videoManager.snapshot()
