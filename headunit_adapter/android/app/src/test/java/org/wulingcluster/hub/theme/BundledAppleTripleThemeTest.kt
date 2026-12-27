@@ -31,7 +31,6 @@ class BundledAppleTripleThemeTest {
         assertEquals(1280, manifest.width)
         assertEquals(480, manifest.height)
         assertEquals(2, manifest.schemaVersion)
-        assertTrue("vehicle.traffic_light" in manifest.requiredSignals)
 
         val widgets = ThemePackage.parseWidgets(JSONObject(File(dir, "layout.json").readText()), manifest.schemaVersion)
         assertEquals(84, widgets.size)

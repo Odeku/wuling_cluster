@@ -51,7 +51,6 @@ class AppleTripleClusterThemeTest {
         val mapCard = byId.getValue("map_card")
         assertEquals("nav.card", mapCard.visual)
         assertTrue(mapCard.paramsValue.bool("showTrafficLight", false))
-        assertTrue("vehicle.traffic_light" in pkg.manifest.requiredSignals)
         assertEquals(4, mapCard.pageFilter)
         assertEquals(0, byId.getValue("tpms_car").pageFilter)
         assertTrue(byId.values.any { it.pageFilter == 0 && it.id.startsWith("tile_") })

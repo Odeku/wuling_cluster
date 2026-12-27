@@ -37,7 +37,6 @@
     "vehicle.tire_temp_1",
     "vehicle.tire_temp_2",
     "vehicle.tire_temp_3",
-    "vehicle.traffic_light",
     "vehicle.trip_km"
   ],
   "variants": {}

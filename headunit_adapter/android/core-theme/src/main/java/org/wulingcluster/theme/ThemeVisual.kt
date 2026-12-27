@@ -35,8 +35,6 @@ class ThemeVisualFrame {
     lateinit var style: F510sNavVisualStyle
     lateinit var assets: F510sNavVectorAssets
     lateinit var displayLight: NavDisplayLight
-    /** 车辆 CAN 交通信号灯码：0 未亮 / 1 红 / 2 黄 / 3 绿；导航倒计时优先于该值。 */
-    var vehicleTrafficLight: Int = 0
     var params: ThemeVisualParams = ThemeVisualParams.EMPTY
 }
 
