@@ -85,11 +85,9 @@ internal class InstrumentExtras {
             }
             ClusterComponent.MAP_FULLBLEED -> {
                 if (ThemeVisualRegistry.keyOf(widget) == "nav.card") {
-                    // 卡片式自绘地图：按节点圆角裁剪，1280×480 场景等比例 cover 缩放居中裁入卡片
-                    val r = RectF(
-                        widget.x.toFloat(), widget.y.toFloat(),
-                        (widget.x + widget.width).toFloat(), (widget.y + widget.height).toFloat(),
-                    )
+                    // 卡片式自绘地图：按节点圆角裁剪，1280×480 场景等比例 cover 缩放居中裁入卡片。
+                    // 进入本方法时画布已平移到控件左上角，这里必须用局部坐标（0..w, 0..h）。
+                    val r = RectF(0f, 0f, widget.width.toFloat(), widget.height.toFloat())
                     val saved = canvas.save()
                     try {
                         val radius = widget.cornerRadius.takeIf { it > 0f } ?: 20f
