@@ -11,7 +11,7 @@ enum class LampView(val title: String) {
 
 val ThemeWidget.isLampNode: Boolean
     get() =
-        type == WidgetType.LAMP ||
+        type == WidgetType.LAMP || component == ClusterComponent.INDICATOR ||
             (type == WidgetType.IMAGE &&
                 (lampKey.isNotBlank() ||
                     condition.startsWith("on:") ||

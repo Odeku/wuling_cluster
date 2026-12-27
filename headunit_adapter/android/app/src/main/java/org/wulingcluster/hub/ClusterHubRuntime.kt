@@ -570,7 +570,7 @@ object ClusterHubRuntime {
     /** 仅当服务运行或预览页激活且当前主题依赖导航协议时保持真实导航桥接运行。 */
     private fun computeNavBridgeDesired(): Boolean {
         val activeTheme = _activeTheme.value ?: return false
-        return (started || navPreviewActive) && resolveThemeCapabilities(activeTheme.manifest.id).usesNavProtocol
+        return (started || navPreviewActive) && (activeTheme.usesNavigationWidgets || isNavVectorTheme(activeTheme))
     }
 
     private fun reconcileNavBridge(reason: String) {
@@ -604,7 +604,7 @@ object ClusterHubRuntime {
     fun requestNavInitialSync() {
         if (!initialized) return
         val usesNav = _activeTheme.value?.let {
-            resolveThemeCapabilities(it.manifest.id).usesNavProtocol
+            it.usesNavigationWidgets || isNavVectorTheme(it)
         } == true
         if (!usesNav) {
             addLog("info", "当前主题不使用高德导航协议，跳过主动拉取")
@@ -763,7 +763,7 @@ object ClusterHubRuntime {
         val p = _l31VisualPrefs.value
         val m = musicClient.snapshotFlow.value
         val ns = _navSnapshot.value
-        val caps = resolveThemeCapabilities(_activeTheme.value?.manifest?.id)
+        val usesNav = _activeTheme.value?.let { it.usesNavigationWidgets || isNavVectorTheme(it) } == true
         return "link(10010=${l.port10010Connected},10011=${l.port10011Connected},fresh=${l.vehicleFresh}," +
             "anim=${l.animDone},allow=${l.allowDisp},disp=${l.dispMode},session=${l.sessionReady}) " +
             "vehicle(gear=${s.gear},gearValid=${s.gearValid},speed=${s.speedKmh}km/h,soc=${s.soc}%," +
@@ -773,7 +773,7 @@ object ClusterHubRuntime {
             "safetyOverlay=${_safetyOverlay.value} previewAll=${_showAllIconsPreview.value} theme=${_activeTheme.value?.manifest?.id ?: "-"} " +
             "l31(tone=${p.colorTone.name},followDayNight=${p.followVehicleDayNight},manualDay=${p.manualDayMode},subPanel=${p.subPanelMode.name}) " +
             "music(avail=${m.bridgeAvailable},reason=${m.unavailableReason.ifBlank { "-" }},hasTrack=${m.hasTrack},state=${m.playbackState},epoch=${m.sourceEpoch},track=${m.trackRevision},seq=${m.seq}) " +
-            "nav(uses=${caps.usesNavProtocol},started=$navBridgeStarted,conn=${ns.diagnostics.connectionState.name}," +
+            "nav(uses=$usesNav,started=$navBridgeStarted,conn=${ns.diagnostics.connectionState.name}," +
             "mode=${ns.mode.name},aidl=${ns.diagnostics.aidlPackets},bcast=${ns.diagnostics.broadcastPackets}," +
             "fullPreview=${_fullWidthNavPreview.value}) whitelist=${_whitelistEnabled.value} " +
             "lamps(${activeLabels.size + extraKeys.size})=[$allLampText]"

@@ -979,6 +979,24 @@ internal class F510sAmapNavVectorRenderer {
         style.clearCache()
     }
 
+    /** 自定义组件和整屏导航共用色板、转向裁决及红绿灯方向匹配。 */
+    fun prepareWidgets(palette: L31AuroraWingPalette, driveMode: String): F510sNavWidgets {
+        style.prepare(palette, driveMode)
+        return widgets
+    }
+
+    fun drawTurnPanel(canvas: Canvas, snap: ClusterNavSnapshot, nowElapsedMs: Long) {
+        if (snap.mode != NavMode.NAVIGATING || snap.guide == null) return
+        drawTurnHeader(canvas, snap, guidance(snap, nowElapsedMs), hasLight = false)
+    }
+
+    fun drawLightPanel(canvas: Canvas, snap: ClusterNavSnapshot, nowElapsedMs: Long) {
+        val visual = if (snap.mode == NavMode.NAVIGATING) guidance(snap, nowElapsedMs) else null
+        if (logic.resolveDisplayTrafficLight(snap.trafficLight, visual, snap.mode, nowElapsedMs, displayLight)) {
+            widgets.drawSignal(canvas, displayLight)
+        }
+    }
+
     fun render(
         canvas: Canvas,
         snapshot: ClusterNavSnapshot?,
@@ -991,6 +1009,7 @@ internal class F510sAmapNavVectorRenderer {
         navRoadResetToken: Long = 0L,
         allowNavRoadSimSpeed: Boolean = false,
         allowNavRoadOfflineFallback: Boolean = false,
+        roadOnly: Boolean = false,
     ) {
         val saved = canvas.save()
         try {
@@ -1012,6 +1031,12 @@ internal class F510sAmapNavVectorRenderer {
                     allowNavRoadSimSpeed = allowNavRoadSimSpeed,
                     allowNavRoadOfflineFallback = allowNavRoadOfflineFallback,
                 )
+                if (roadOnly) {
+                    if (mode != NavMode.STANDBY) {
+                        road.draw(canvas, logic.ROAD_TOP, mode == NavMode.CRUISE, visual, laneLayout, motion, snap.location)
+                    }
+                    return
+                }
                 drawModeLabel(canvas, logic.resolveModeChipText(snap))
                 if (mode == NavMode.STANDBY) {
                     displayLight.reset()

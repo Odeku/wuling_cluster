@@ -245,7 +245,7 @@ private fun MeterProperties(s: StudioState, n: ThemeWidget) {
         Num("最大", n.max, Modifier.weight(1f)) { v -> s.edit { it.copy(max = v) } }
     }
     Toggle("反向", n.reverse) { v -> s.edit { it.copy(reverse = v) } }
-    if (n.type == WidgetType.ARC_GAUGE) {
+    if (n.type == WidgetType.ARC_GAUGE || n.component in listOf(ClusterComponent.NEEDLE, ClusterComponent.TRAIL)) {
         Num("起始角度", n.arcStart, Modifier.fillMaxWidth()) { v -> s.edit { it.copy(arcStart = v) } }
         Num("弧长角度", n.arcSweep, Modifier.fillMaxWidth()) { v ->
             s.edit { it.copy(arcSweep = v.coerceIn(-360f, 360f)) }
@@ -274,6 +274,7 @@ private fun Conditions(s: StudioState, n: ThemeWidget) {
             listOf("P", "R", "N", "D").associate { "gear:$it" to "${it} 挡" } +
             profile.lamps.mapKeys { "on:${it.key}" }.mapValues { "亮 · ${it.value}" } +
             profile.lamps.mapKeys { "off:${it.key}" }.mapValues { "灭 · ${it.value}" } +
+            InstrumentSignals.conditions +
             mapOf("lt:battery.soc:20" to "数值低于阈值", "gt:vehicle.speed:80" to "数值高于阈值")
     Pick("条件", n.condition, conditions) { v -> s.edit { it.copy(condition = v) } }
     if (n.condition.startsWith("lt:") || n.condition.startsWith("gt:")) {
@@ -307,7 +308,7 @@ internal fun Inspector(s: StudioState, modifier: Modifier) {
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) panel@{
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Title("属性  /  ${typeLabels[n.type]}", Modifier.weight(1f))
+                        Title("属性  /  ${n.component?.label ?: typeLabels[n.type]}", Modifier.weight(1f))
                         if (n.isLampNode)
                             Action("放大定位", selected = true) {
                                 s.locateLamp = n.id
@@ -396,6 +397,24 @@ internal fun Inspector(s: StudioState, modifier: Modifier) {
                         s.popup = "component"
                     }
                     if (n.type == WidgetType.TEXT) TextProperties(s, n)
+                    val example = when (n.component) {
+                        ClusterComponent.CRUISE, ClusterComponent.DRIVER_ASSIST -> "巡航"
+                        ClusterComponent.ALERTS, ClusterComponent.TIRE_STATUS -> "告警"
+                        ClusterComponent.CHARGING -> "充电"
+                        ClusterComponent.CAR -> "车型、车门和车灯"
+                        else -> null
+                    }
+                    if (example != null) {
+                        Action("模拟车况 · $example", modifier = Modifier.fillMaxWidth()) {
+                            s.popup = "simulate"
+                        }
+                    }
+                    if (n.component == ClusterComponent.INDICATOR) {
+                        Pick("原厂指示灯", n.lampKey, Hub.platform.profile.lamps + ("hv" to "HV 高压上电")) { v ->
+                            s.edit { it.copy(lampKey = v) }
+                        }
+                        Text("按实车状态选择图标和闪烁频率", color = BizColors.TextSecondary)
+                    }
                     if (n.type == WidgetType.LAMP) {
                         Pick(
                             "指示灯",
@@ -445,8 +464,15 @@ internal fun Inspector(s: StudioState, modifier: Modifier) {
                                 s.edit { it.copy(lampKey = v) }
                             }
                     }
-                    if (n.type in listOf(WidgetType.ARC_GAUGE, WidgetType.PROGRESS_BAR))
-                        MeterProperties(s, n)
+                    val meter = n.type in listOf(WidgetType.ARC_GAUGE, WidgetType.PROGRESS_BAR) ||
+                        n.component?.isMeter == true
+                    if (meter) MeterProperties(s, n)
+                    val tintable = meter || n.component in listOf(ClusterComponent.POWER_RAIL,
+                        ClusterComponent.TRIP, ClusterComponent.MUSIC, ClusterComponent.TRACK,
+                        ClusterComponent.MUSIC_PROGRESS)
+                    if (tintable || n.type == WidgetType.TEXT) {
+                        Toggle("配色跟随驾驶模式", n.modeTint) { v -> s.edit { it.copy(modeTint = v) } }
+                    }
                     if (n.type == WidgetType.VIDEO_SLOT)
                         Field("槽名", n.slotName, Modifier.fillMaxWidth()) { v ->
                             s.edit { it.copy(slotName = v) }
@@ -463,7 +489,7 @@ internal fun Inspector(s: StudioState, modifier: Modifier) {
                             s.edit { it.copy(cornerRadius = v.coerceAtLeast(0f)) }
                         }
                     if (
-                        n.type in listOf(WidgetType.ARC_GAUGE, WidgetType.PROGRESS_BAR) ||
+                        tintable || n.modeTint ||
                             n.binding in listOf("gear", "gear_strip", "powertrain_mode")
                     )
                         PaintField("强调色", n.accentColor) { v ->

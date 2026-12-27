@@ -25,6 +25,34 @@ python3 -m zipfile -c /tmp/travel.wctheme.zip headunit_adapter/docs/theme-v2/exa
 - Visibility.page 为 -1 时常驻，其他取真实页号。condition 支持空字符串、day、night、gear:D、powertrain:EV、on:trunk_open、off:trunk_open、lt:battery.soc:20、gt:vehicle.speed:80 等写法。多个条件可通过父组组合。未开放脚本执行。
 - variants 按目标 ID 指向 variants/ 下含 width、height、nodes 的完整布局。选择显式变体后检查比例。同宽高比可映射至实际输出尺寸。缺少必要信号、比例不匹配、存在越界或无常显置顶车速时保留草稿并拒绝应用。不同机型须验证显示和信号，不能仅凭解析成功判断兼容。
 
+## 统一仪表组件库
+
+在主题编辑器点「＋ 新建」或「更换绘制组件」，可按分类或名称搜索。基础文字的「数据源」、数值表的「数值」和节点的「条件」共用信号字典。仪表组件沿用现有分组、分页、置顶、保存和导入导出流程。
+
+| 分类 | 可用组件 |
+| --- | --- |
+| 安全 | 巡航灯及设定速度、车辆与驾驶辅助中文提示、多状态指示灯、胎压告警、驾驶辅助、安全顶栏 |
+| 车辆 | 车型车模及门灯、动力与就绪状态、能源、综合续航、充电 |
+| 导航 | 全景、转向、车道、限速、红绿灯、电子眼与提醒、剩余行程、路况、服务区、当前道路 |
+| 音乐 | 播放卡片、封面、曲名与歌手、同步歌词、进度 |
+| 日期和行程 | 日期、行程卡片 |
+| 仪表 | 动态指针、弧形拖尾、分段电量条、双向功率条 |
+
+在「模拟车况」选择 F510C 或 F510S，切换巡航、告警、充电或单独开关车门与车灯。模拟车况、示例路线和示例媒体仅供编辑预览。实际主题读取车辆、导航桥及音乐桥提供的数据。巡航和弹窗等事件组件只在收到对应状态时出现。未收录的提示保留编号。车模根据车身字独立显示四门、尾门和灯光。纯电车只显示纯电续航，插混车的综合续航取纯电与燃油续航之和。
+
+在 V2 节点的 `components` 数组中使用 `INSTRUMENT`。以下片段展示按驾驶模式切换配色、绑定车速的指针。
+
+```json
+[
+  {"type": "INSTRUMENT", "component": "NEEDLE", "min": 0, "max": 180, "modeTint": true},
+  {"type": "Binding", "source": "vehicle.speed"}
+]
+```
+
+- 组件标识见 [layout.schema.json](layout.schema.json) 中的 `component`。原厂多状态灯 `INDICATOR` 还需指定单个 `lampKey`。使用 `hv_ready` 表示 READY，`hv` 表示高压上电。
+- 显示条件见 [signals.json](signals.json) 中的 `instrumentConditions`。条件区分大小写，`drive:E` 为经济，`drive:e` 为经济+。车身信号无效时，开和关两种条件均不成立。
+- 旧版应用无法识别 `INSTRUMENT`。交换包含此组件的主题时，接收端也需要支持本组件库。导入旧主题时保留原有节点，需要的仪表组件可自行添加。
+
 ## 验证
 
 在 headunit_adapter/android 下运行 `gradle :core-theme:testDebugUnitTest :app:assembleDebug :demo-client:assembleDebug :app:lintDebug`。常规单元测试覆盖节点和文件包逻辑。两个带外部素材的测试分别检测 local_oem_themes/f510s_oem_1to1.wctheme.zip 及环境变量 CLUSTER_TEST_EXPORT 指向的实机导出包。仅在缺少相应文件时跳过。这两项测试使用的样本分别为原车 81 节点包和由它修改后导出的 81 节点、68 资源包。

@@ -1,0 +1,400 @@
+package org.wulingcluster.theme
+
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.roundToLong
+import kotlin.math.sin
+import org.wulingcluster.sdk.ClusterNavSnapshot
+import org.wulingcluster.sdk.L31ColorTone
+import org.wulingcluster.sdk.L31MusicRenderState
+import org.wulingcluster.sdk.L31MusicSnapshot
+import org.wulingcluster.sdk.NavMode
+import org.wulingcluster.sdk.StandardVehicleState
+import org.wulingcluster.theme.F510sAmapNavVectorLogic as Nav
+import org.wulingcluster.theme.F510sNavWidgetLayout as Layout
+import org.wulingcluster.theme.L31AuroraWingLogic as Wing
+import org.wulingcluster.theme.L31AuroraWingPalette.Companion.withAlpha
+
+/** 每个绘制器独占缓存。组件收到本帧快照，在节点局部坐标中绘制，不自行订阅导航或媒体。 */
+internal class InstrumentExtras {
+    private var navRenderer: F510sAmapNavVectorRenderer? = null
+    private var albumRenderer: L31AuroraWingRenderer? = null
+    private val navigation get() = navRenderer ?: F510sAmapNavVectorRenderer().also { navRenderer = it }
+    private val labelStyle = F510sNavVisualStyle()
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val shape = Path()
+    private val oval = RectF()
+    private val elapsedLabel = DurationLabel()
+    private val totalLabel = DurationLabel()
+    private var lastTrip = Long.MIN_VALUE
+    private var tripLabel = ""
+    private var lastOdo = Long.MIN_VALUE
+    private var odoLabel = ""
+    private var lastHev = Long.MIN_VALUE
+    private var hevLabel = ""
+
+    fun clear() {
+        navRenderer?.clearCache()
+        navRenderer = null
+        albumRenderer?.clearCache()
+        albumRenderer = null
+        labelStyle.clearCache()
+    }
+
+    fun draw(
+        canvas: Canvas,
+        kind: ClusterComponent,
+        widget: ThemeWidget,
+        state: StandardVehicleState,
+        elapsedMs: Long,
+        nav: ClusterNavSnapshot,
+        music: L31MusicRenderState?,
+        accent: Int,
+        dateText: String,
+        numeric: Float? = null,
+        roadAdvance: Boolean = false,
+        allowSimSpeed: Boolean = false,
+        allowOfflineFallback: Boolean = false,
+    ) {
+        val palette = L31AuroraWingPalette.resolve(L31ColorTone.BLUE, !state.themeDark)
+        val p = palette.m5
+        val modeKey = state.driveModeDisplay.paletteKey
+        val media = music.takeIf { Wing.hasValidMedia(it) }
+        val guiding = nav.mode == NavMode.NAVIGATING
+        val active = nav.mode != NavMode.STANDBY
+        when (kind) {
+            ClusterComponent.NAVIGATION, ClusterComponent.NAV_LANES -> {
+                val lanes = kind == ClusterComponent.NAV_LANES
+                canvas.fit(widget,
+                    if (lanes) Nav.ROAD_LEFT else Nav.STAGE_LEFT,
+                    if (lanes) Nav.ROAD_TOP else Nav.STAGE_TOP,
+                    if (lanes) Nav.ROAD_RIGHT else Nav.STAGE_RIGHT,
+                    if (lanes) Nav.ROAD_BOTTOM else Nav.STAGE_BOTTOM,
+                ) {
+                    navigation.render(canvas, nav, palette, modeKey, elapsedMs, state,
+                        navRoadAdvance = roadAdvance, roadOnly = lanes,
+                        allowNavRoadSimSpeed = allowSimSpeed,
+                        allowNavRoadOfflineFallback = allowOfflineFallback,
+                    )
+                }
+            }
+            ClusterComponent.NAV_TURN -> if (guiding) {
+                canvas.fit(widget, Nav.CONTENT_LEFT, Nav.TBT_TOP, Nav.CONTENT_RIGHT, Nav.TBT_BOTTOM) {
+                    navigation.prepareWidgets(palette, modeKey)
+                    navigation.drawTurnPanel(canvas, nav, elapsedMs)
+                }
+            }
+            ClusterComponent.NAV_LIMIT -> if (active) {
+                val limit = nav.guide?.limitedSpeed ?: return
+                canvas.fit(widget, Layout.LIMIT_LEFT, Layout.LIMIT_TOP, Layout.LIMIT_RIGHT, Layout.LIMIT_BOTTOM) {
+                    navigation.prepareWidgets(palette, modeKey).drawLimit(canvas, limit)
+                }
+            }
+            ClusterComponent.NAV_LIGHT -> if (active) {
+                canvas.fit(widget, Layout.SIGNAL_LEFT, Layout.SIGNAL_TOP, Layout.SIGNAL_RIGHT, Layout.SIGNAL_BOTTOM) {
+                    navigation.prepareWidgets(palette, modeKey)
+                    navigation.drawLightPanel(canvas, nav, elapsedMs)
+                }
+            }
+            ClusterComponent.NAV_EVENTS -> if (active) {
+                canvas.fit(widget, Layout.EVENT_LEFT, Layout.EVENT_TOP, Layout.EVENT_RIGHT, Layout.EVENT_BOTTOM) {
+                    navigation.prepareWidgets(palette, modeKey).drawEvent(canvas, nav.safetyAlert, nav.camera, elapsedMs)
+                }
+            }
+            ClusterComponent.NAV_TRIP -> if (guiding && nav.guide != null) {
+                canvas.fit(widget, Nav.CONTENT_LEFT, Layout.FOOTER_TOP, Layout.FOOTER_ETA_RIGHT, Layout.FOOTER_BOTTOM) {
+                    navigation.prepareWidgets(palette, modeKey).drawTrip(canvas, nav.guide)
+                }
+            }
+            ClusterComponent.NAV_TRAFFIC -> if (guiding) {
+                canvas.fit(widget, Layout.TMC_BAR_LEFT, Layout.TMC_TICK_TOP, Layout.TMC_BAR_RIGHT, Layout.TMC_TICK_BOTTOM) {
+                    navigation.prepareWidgets(palette, modeKey).drawHorizontalTmc(canvas, nav.tmc, elapsedMs)
+                }
+            }
+            ClusterComponent.NAV_SERVICE -> if (guiding) {
+                canvas.fit(widget, Layout.SERVICE_LEFT, Layout.FOOTER_TOP, Layout.SERVICE_RIGHT, Layout.FOOTER_BOTTOM) {
+                    navigation.prepareWidgets(palette, modeKey).drawService(canvas, nav.guide)
+                }
+            }
+            ClusterComponent.NAV_ROAD -> if (active) {
+                val name = nav.guide?.curRoadName?.takeIf { it.isNotBlank() } ?: return
+                canvas.fit(widget, 0f, 0f, 264f, 44f) {
+                    label(canvas, name, 132f, 31f, 260f, 24f, p.ink, true, Paint.Align.CENTER)
+                }
+            }
+            ClusterComponent.MUSIC -> canvas.fit(widget, 0f, 0f, 460f, 196f) {
+                canvas.drawRoundRect(0f, 0f, 460f, 196f, 18f, 18f, ink(withAlpha(p.chip, .94f)))
+                cover(canvas, media, palette, 14f, 14f, 112f)
+                canvas.offset(142f, 10f) { track(canvas, media, elapsedMs, p, accent) }
+                canvas.offset(142f, 83f) { progress(canvas, media, elapsedMs, p, accent) }
+                canvas.drawRect(16f, 136f, 444f, 137f, ink(p.div))
+                val lyrics = media?.let { Wing.resolveLyricWindow(it.lyrics, it.snapshot.estimatePositionMs(elapsedMs)) }
+                label(canvas, lyrics?.current.orEmpty().ifBlank { if (media != null) "暂无歌词" else "" },
+                    230f, 161f, 422f, 19f, p.ink, true, Paint.Align.CENTER)
+                label(canvas, lyrics?.next.orEmpty(), 230f, 184f, 422f, 15f, p.sub, false, Paint.Align.CENTER)
+            }
+            ClusterComponent.COVER -> canvas.fit(widget, 0f, 0f, 152f, 152f) {
+                cover(canvas, media, palette, 0f, 0f, 152f)
+            }
+            ClusterComponent.TRACK -> canvas.fit(widget, 0f, 0f, 296f, 76f) {
+                track(canvas, media, elapsedMs, p, accent)
+            }
+            ClusterComponent.MUSIC_PROGRESS -> canvas.fit(widget, 0f, 0f, 300f, 50f) {
+                progress(canvas, media, elapsedMs, p, accent)
+            }
+            ClusterComponent.LYRICS -> if (media != null) canvas.fit(widget, 0f, 0f, 420f, 94f) {
+                val lyrics = Wing.resolveLyricWindow(media.lyrics, media.snapshot.estimatePositionMs(elapsedMs))
+                label(canvas, lyrics.prev, 210f, 20f, 416f, 16f, p.sub, false, Paint.Align.CENTER)
+                label(canvas, lyrics.current.ifBlank { "暂无歌词" }, 210f, 55f, 416f, 23f, p.ink, true, Paint.Align.CENTER)
+                label(canvas, lyrics.next, 210f, 86f, 416f, 16f, p.sub, false, Paint.Align.CENTER)
+            }
+            ClusterComponent.DATE -> canvas.fit(widget, 0f, 0f, 126f, 38f) {
+                val date = dateText.ifBlank { instrumentDate() }
+                label(canvas, date, 63f, 29f, 124f, 27f, p.ink, true, Paint.Align.CENTER)
+            }
+            ClusterComponent.TRIP -> canvas.fit(widget, 0f, 0f, 304f, 156f) {
+                trip(canvas, state, p, accent)
+            }
+            ClusterComponent.NEEDLE, ClusterComponent.TRAIL, ClusterComponent.SEGMENTS -> {
+                val value = numeric ?: Signals.number(widget.binding, state) ?: return
+                if (!value.isFinite() || widget.max <= widget.min) return
+                val fraction = widget.fraction(value)
+                if (kind == ClusterComponent.SEGMENTS) {
+                    val color = if (widget.binding == "soc" && value <= 20f) p.red else accent
+                    segments(canvas, widget, fraction, p, color)
+                } else {
+                    dial(canvas, widget, fraction, p, accent, kind == ClusterComponent.TRAIL)
+                }
+            }
+            ClusterComponent.POWER_RAIL -> canvas.fit(widget, 0f, 0f, 280f, 54f) {
+                powerRail(canvas, state, numeric.takeIf { widget.binding == "power_pct" }, p, accent)
+            }
+            else -> Unit
+        }
+    }
+
+    /** 在原坐标系直接绘制矢量内容，避免截取或缩放整帧位图。 */
+    private inline fun Canvas.fit(
+        w: ThemeWidget, left: Float, top: Float, right: Float, bottom: Float, block: () -> Unit,
+    ) {
+        val saved = save()
+        try {
+            val scale = min(w.width / (right - left), w.height / (bottom - top))
+            translate((w.width - (right + left) * scale) * .5f, (w.height - (bottom + top) * scale) * .5f)
+            this.scale(scale, scale)
+            if (clipRect(left, top, right, bottom)) block()
+        } finally {
+            restoreToCount(saved)
+        }
+    }
+
+    private inline fun Canvas.offset(x: Float, y: Float, block: () -> Unit) {
+        val saved = save()
+        try {
+            translate(x, y)
+            block()
+        } finally {
+            restoreToCount(saved)
+        }
+    }
+
+    private fun ink(color: Int): Paint {
+        fill.color = color
+        return fill
+    }
+
+    private fun label(
+        canvas: Canvas, text: String, x: Float, y: Float, width: Float, size: Float, color: Int,
+        bold: Boolean = false, align: Paint.Align = Paint.Align.LEFT,
+    ) {
+        if (text.isBlank()) return
+        val paint = labelStyle.text(size, color, bold, align)
+        canvas.drawText(labelStyle.fit(text, width), x, y, paint)
+    }
+
+    private fun cover(canvas: Canvas, media: L31MusicRenderState?, palette: L31AuroraWingPalette,
+        x: Float, y: Float, size: Float,
+    ) {
+        val renderer = albumRenderer ?: L31AuroraWingRenderer().also { albumRenderer = it }
+        canvas.offset(x, y) {
+            canvas.scale(size / 152f, size / 152f)
+            renderer.drawAlbumArt(canvas, media, palette)
+        }
+    }
+
+    private fun track(canvas: Canvas, media: L31MusicRenderState?, now: Long, p: M5Tokens, accent: Int) {
+        val snap = media?.snapshot
+        if (snap == null) {
+            label(canvas, "暂无播放", 0f, 46f, 296f, 22f, p.sub)
+            return
+        }
+        val playing = snap.playbackState == L31MusicSnapshot.PLAYBACK_PLAYING
+        label(canvas, snap.title.ifBlank { "未知曲目" }, 0f, 32f, 248f, 25f, p.ink, true)
+        label(canvas, snap.artist.ifBlank { "未知歌手" }, 0f, 63f, 288f, 18f, p.sub)
+        // 装饰性律动沿播放进度推进。暂停时改画静态暂停标识。
+        if (playing) {
+            val phase = snap.estimatePositionMs(now) / 175.0
+            repeat(5) { i ->
+                val h = 3f + 9f * abs(sin(phase + i * 1.2)).toFloat()
+                val x = 260f + i * 7f
+                canvas.drawRoundRect(x, 23f - h, x + 4f, 23f + h, 2f, 2f, ink(accent))
+            }
+        } else {
+            canvas.drawRoundRect(268f, 12f, 274f, 34f, 1f, 1f, ink(p.sub))
+            canvas.drawRoundRect(280f, 12f, 286f, 34f, 1f, 1f, ink(p.sub))
+        }
+    }
+
+    private class DurationLabel {
+        private var second = Long.MIN_VALUE
+        private var label = ""
+        operator fun invoke(ms: Long): String {
+            if (second != ms / 1000L) {
+                second = ms / 1000L
+                label = Wing.formatMmSs(ms)
+            }
+            return label
+        }
+    }
+
+    private fun progress(canvas: Canvas, media: L31MusicRenderState?, now: Long, p: M5Tokens, accent: Int) {
+        val snap = media?.snapshot ?: return
+        val fraction = Wing.computeProgressFraction(snap, now)
+        canvas.drawRoundRect(4f, 10f, 296f, 15f, 2.5f, 2.5f, ink(p.empty))
+        if (fraction != null) {
+            val end = 4f + 292f * fraction
+            canvas.drawRoundRect(4f, 10f, end, 15f, 2.5f, 2.5f, ink(accent))
+            canvas.drawCircle(end, 12.5f, 4f, ink(accent))
+        }
+        label(canvas, elapsedLabel(snap.estimatePositionMs(now)), 4f, 40f, 138f, 16f, p.sub)
+        label(canvas, if (fraction != null) totalLabel(snap.durationMs) else "--:--",
+            296f, 40f, 138f, 16f, p.sub, false, Paint.Align.RIGHT)
+    }
+
+    private fun trip(canvas: Canvas, state: StandardVehicleState, p: M5Tokens, accent: Int) {
+        val tenths = if (state.tripKm.isFinite()) (state.tripKm * 10).roundToLong() else -1L
+        if (tenths != lastTrip) {
+            lastTrip = tenths
+            tripLabel = if (tenths < 0) "—" else "${tenths / 10}.${tenths % 10}"
+        }
+        if (lastOdo != state.odoKm) {
+            lastOdo = state.odoKm
+            odoLabel = if (lastOdo < 0) "—" else lastOdo.toString()
+        }
+        if (lastHev != state.hevOdoKm) {
+            lastHev = state.hevOdoKm
+            hevLabel = if (lastHev < 0) "—" else lastHev.toString()
+        }
+        canvas.drawRoundRect(0f, 0f, 304f, 156f, 16f, 16f, ink(withAlpha(p.chip, .94f)))
+        canvas.drawRoundRect(16f, 14f, 20f, 31f, 2f, 2f, ink(accent))
+        label(canvas, "行程信息", 28f, 30f, 196f, 18f, p.ink, true)
+        label(canvas, "km", 286f, 30f, 66f, 16f, p.sub, align = Paint.Align.RIGHT)
+        canvas.drawRect(16f, 42f, 288f, 43f, ink(p.div))
+        val hybrid = state.powertrain.equals("PHEV", ignoreCase = true)
+        tripRow(canvas, "小计里程", tripLabel, if (hybrid) 72f else 84f, p, p.ink)
+        tripRow(canvas, "总里程", odoLabel, if (hybrid) 106f else 131f, p, p.ink)
+        if (hybrid) tripRow(canvas, "混动累计里程", hevLabel, 140f, p, p.fuel)
+    }
+
+    private fun tripRow(canvas: Canvas, title: String, value: String, y: Float, p: M5Tokens, color: Int) {
+        label(canvas, title, 16f, y, 110f, 16f, p.sub)
+        label(canvas, value, 286f, y, 154f, 23f, color, true, Paint.Align.RIGHT)
+    }
+
+    private fun segments(canvas: Canvas, w: ThemeWidget, fraction: Float, p: M5Tokens, color: Int) {
+        val width = w.width / 20f
+        val inset = min(width * .09f, w.height * .06f)
+        val radius = min(width * .18f, w.height * .25f)
+        val lit = fraction * 20f
+        repeat(20) { index ->
+            val x = index * width + inset
+            val right = (index + 1) * width - inset
+            val bottom = w.height.toFloat()
+            canvas.drawRoundRect(x, 0f, right, bottom, radius, radius, ink(p.empty))
+            val level = (lit - index).coerceIn(0f, 1f)
+            if (level > 0f) {
+                canvas.drawRoundRect(x, 0f, x + (right - x) * level, bottom, radius, radius, ink(color))
+            }
+        }
+    }
+
+    /** 指针和拖尾使用同一角度定义，可分别与已有弧表叠放。 */
+    private fun dial(canvas: Canvas, w: ThemeWidget, fraction: Float, p: M5Tokens, color: Int, trail: Boolean) {
+        val stroke = w.arcStroke()
+        // 与 ThemeCanvasRenderer.arcOval 的椭圆半轴一致，非正方形表盘也要对准刻度。
+        val rx = w.width * .5f - stroke
+        val ry = w.height * .5f - stroke
+        val r = min(rx, ry)
+        val sweep = w.arcSweep.coerceIn(-360f, 360f)
+        val start = w.arcStart % 360f
+        val angle = start + fraction * sweep
+        canvas.offset(w.width * .5f, w.height * .5f) {
+            if (trail) {
+                oval.set(-rx, -ry, rx, ry)
+                line.strokeWidth = stroke
+                line.color = withAlpha(p.track, .65f)
+                canvas.drawArc(oval, start, sweep, false, line)
+                val delta = (fraction - w.fraction(0f)) * sweep
+                if (delta == 0f) return@offset
+                line.color = withAlpha(color, .24f)
+                canvas.drawArc(oval, angle - delta, delta, false, line)
+                val step = delta.coerceIn(-42f, 42f) / 20f
+                repeat(20) { i ->
+                    val a = angle - (20 - i) * step
+                    line.color = withAlpha(color, (i + 1) / 20f)
+                    canvas.drawArc(oval, a, step * 1.04f, false, line)
+                }
+                val theta = Math.toRadians(angle.toDouble())
+                canvas.drawCircle(rx * kotlin.math.cos(theta).toFloat(), ry * sin(theta).toFloat(), stroke * .35f, ink(p.tip))
+            } else {
+                canvas.scale(rx / r, ry / r)
+                canvas.rotate(angle)
+                val halfWidth = min(stroke * .45f, r * .045f)
+                shape.rewind()
+                shape.moveTo(-.15f * r, -halfWidth)
+                shape.lineTo(r, -.16f * halfWidth)
+                shape.lineTo(r, .16f * halfWidth)
+                shape.lineTo(-.15f * r, halfWidth)
+                shape.close()
+                canvas.drawPath(shape, ink(color))
+                canvas.drawCircle(0f, 0f, r * .084f, ink(p.div))
+                canvas.drawCircle(0f, 0f, r * .058f, ink(color))
+                canvas.drawCircle(0f, 0f, r * .024f, ink(p.ink))
+            }
+        }
+    }
+
+    private var lastKw: Int? = null
+    private var kwLabel = ""
+    private fun powerRail(canvas: Canvas, state: StandardVehicleState, numeric: Float?, p: M5Tokens, accent: Int) {
+        val target = state.powerPct.coerceIn(-100, 100)
+        val conflict = Wing.isPowerDirectionMismatch(state.powerKw, target)
+        val value = if (conflict || target == 0) 0f else
+            numeric?.takeIf { it.isFinite() && it * target >= 0f }?.coerceIn(-100f, 100f) ?: target.toFloat()
+        val color = when {
+            value < 0 -> p.green
+            value >= 70 -> p.hot
+            else -> accent
+        }
+        if (lastKw != state.powerKw) {
+            lastKw = state.powerKw
+            kwLabel = Wing.formatPowerKw(state.powerKw) + " kW"
+        }
+        label(canvas, "回收", 4f, 23f, 56f, 15f, if (value < 0f) p.green else p.sub)
+        label(canvas, "驱动", 276f, 23f, 56f, 15f, if (value > 0f) color else p.sub, align = Paint.Align.RIGHT)
+        label(canvas, if (conflict) "—" else kwLabel, 140f, 24f, 150f, 22f, p.ink, true, Paint.Align.CENTER)
+        canvas.drawRoundRect(4f, 36f, 137f, 44f, 4f, 4f, ink(p.empty))
+        canvas.drawRoundRect(143f, 36f, 276f, 44f, 4f, 4f, ink(p.empty))
+        if (value != 0f) {
+            val base = if (value < 0f) 137f else 143f
+            val end = base + value * 1.33f
+            canvas.drawRoundRect(minOf(base, end), 36f, maxOf(base, end), 44f, 4f, 4f, ink(color))
+        }
+        canvas.drawRect(139f, 33f, 141f, 47f, ink(p.ink))
+    }
+}

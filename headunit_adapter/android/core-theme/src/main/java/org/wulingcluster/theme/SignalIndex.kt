@@ -23,11 +23,28 @@ internal enum class Input {
     CLOCK,
     TIRES,
     LAMPS,
-    CARD;
+    CARD,
+    EXTRA;
 
     val bit = 1 shl ordinal
 
     companion object {
+        // The extended vehicle fields are independent of speed, instantaneous power and time.
+        // Keep those frequent changes out of the text-formatting and condition checks.
+        val instrumentFields = EXTRA.bit or CARD.bit or MODE.bit or LAMPS.bit or TIRES.bit or
+            RANGE.bit or FUEL.bit
+
+        fun forComponent(kind: ClusterComponent): Int = when (kind.group) {
+            ComponentGroup.SAFETY -> instrumentFields or CLOCK.bit or GEAR.bit
+            ComponentGroup.VEHICLE -> instrumentFields or SOC.bit
+            ComponentGroup.NAV -> MODE.bit or CARD.bit or
+                if (kind.usesRoad) EXTRA.bit or SPEED.bit or GEAR.bit else 0
+            ComponentGroup.MEDIA -> 0
+            ComponentGroup.INFO -> if (kind == ClusterComponent.TRIP)
+                TRIP.bit or ODO.bit or MODE.bit or CARD.bit else 0
+            ComponentGroup.GAUGE -> if (kind == ClusterComponent.POWER_RAIL) KW.bit or POWER.bit else 0
+        }
+
         fun forBinding(key: String): Int =
             when (key) {
                 "speed_kmh" -> SPEED.bit
@@ -46,7 +63,11 @@ internal enum class Input {
                 "gear_strip" -> GEAR.bit
                 "powertrain_mode" -> MODE.bit
                 "clock" -> CLOCK.bit
-                else -> if (key.startsWith("tire_")) TIRES.bit else 0
+                else -> when {
+                    key in InstrumentSignals.names -> instrumentFields
+                    key.startsWith("tire_") -> TIRES.bit
+                    else -> 0
+                }
             }
 
         fun changes(a: StandardVehicleState, b: StandardVehicleState): Int {
@@ -79,6 +100,7 @@ internal enum class Input {
                     a.hevOdoKm != b.hevOdoKm
             )
                 bits = bits or CARD.bit
+            if (InstrumentSignals.changed(a, b)) bits = bits or EXTRA.bit
             return bits
         }
     }
@@ -96,7 +118,7 @@ internal class VisibilityRule(private val w: ThemeWidget) {
             "off" -> Input.LAMPS.bit
             "gear" -> Input.GEAR.bit
             "powertrain" -> Input.MODE.bit
-            else -> Input.forBinding(key)
+            else -> if (w.condition in InstrumentSignals.conditions) Input.instrumentFields else Input.forBinding(key)
         }
 
     fun matches(s: StandardVehicleState): Boolean {
@@ -115,7 +137,7 @@ internal class VisibilityRule(private val w: ThemeWidget) {
                 val limit = threshold ?: return false
                 if (op == "lt") value < limit else value > limit
             }
-            else -> false
+            else -> InstrumentSignals.matches(w.condition, s)
         }
     }
 }
@@ -133,7 +155,9 @@ internal class SignalIndex(nodes: List<BakedNode>) {
             all.set(i)
             var bits = node.inputs
             if (w.lampKey.isNotEmpty()) bits = bits or Input.LAMPS.bit
+            if (w.modeTint || w.binding == "powertrain_mode") bits = bits or Input.MODE.bit or Input.CARD.bit
             if (w.type == WidgetType.PAGE_CARD) bits = -1
+            if (w.component != null) bits = bits or Input.forComponent(w.component)
             when (w.binding) {
                 "speed_kmh" -> speed.set(i)
                 "power_pct" -> power.set(i)

@@ -131,7 +131,8 @@
             "PROGRESS_BAR",
             "LAMP",
             "PAGE_CARD",
-            "VIDEO_SLOT"
+            "VIDEO_SLOT",
+            "INSTRUMENT"
           ]
         },
         "format": {
@@ -233,11 +234,70 @@
             "fit",
             "clip"
           ]
+        },
+        "component": {
+          "type": "string",
+          "enum": [
+            "CRUISE",
+            "ALERTS",
+            "INDICATOR",
+            "TIRE_STATUS",
+            "DRIVER_ASSIST",
+            "SAFETY_BAR",
+            "CAR",
+            "POWER_STATE",
+            "ENERGY",
+            "RANGE",
+            "CHARGING",
+            "NAVIGATION",
+            "NAV_TURN",
+            "NAV_LANES",
+            "NAV_LIMIT",
+            "NAV_LIGHT",
+            "NAV_EVENTS",
+            "NAV_TRIP",
+            "NAV_TRAFFIC",
+            "NAV_SERVICE",
+            "NAV_ROAD",
+            "MUSIC",
+            "COVER",
+            "TRACK",
+            "LYRICS",
+            "MUSIC_PROGRESS",
+            "DATE",
+            "TRIP",
+            "NEEDLE",
+            "TRAIL",
+            "SEGMENTS",
+            "POWER_RAIL"
+          ]
+        },
+        "modeTint": {
+          "type": "boolean"
         }
       },
       "required": [
         "type"
-      ]
+      ],
+      "if": {
+        "properties": {
+          "type": {
+            "const": "INSTRUMENT"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "component"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "component"
+          ]
+        }
+      }
     },
     "binding": {
       "type": "object",

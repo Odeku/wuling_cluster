@@ -814,15 +814,20 @@ internal fun ThemeImage(
     state: StandardVehicleState,
     modifier: Modifier,
     sampleVideo: Boolean = false,
+    studioDemo: Boolean = false,
 ) {
     // 主题库保留固定演示车况，只在识别车型或离线手选车型变化时切换导航车模。
-    val previewState = if (Hub.isNavVectorTheme(pkg)) {
+    val previewState = if (!studioDemo && (Hub.isNavVectorTheme(pkg) || pkg.components.any { it.usesCar })) {
         val link by Hub.link.collectAsState()
         val selection by Hub.targetSelection.collectAsState()
         val modelId by remember {
             derivedStateOf { if (link.vehicleFresh) link.deviceInfo.modelId else selection }
         }
-        remember(state, modelId) { state.copy(modelId = modelId) }
+        remember(state, modelId) {
+            val selected = modelId.takeIf { it == "F510C" || it == "F510S" }
+                ?: pkg.manifest.modelId.takeIf { it == "F510C" || it == "F510S" } ?: state.modelId
+            state.copy(modelId = selected)
+        }
     } else state
     val assets = LocalContext.current.applicationContext.assets
     val icons = remember(assets) { AssetClusterIconProvider(assets) }
@@ -834,10 +839,13 @@ internal fun ThemeImage(
                             val m = pkg.manifest
                             val bmp =
                                 Bitmap.createBitmap(m.width, m.height, Bitmap.Config.ARGB_8888)
+                            val now = android.os.SystemClock.elapsedRealtime()
                             ThemeCanvasRenderer().apply {
                                 setIconProvider(icons)
+                                if (pkg.usesMusicWidgets) setL31MusicDataSource(ComponentSamples.music)
                                 showAllIconsPreview = false
-                            }.preview(Canvas(bmp), pkg, previewState, sampleVideo = sampleVideo)
+                            }.preview(Canvas(bmp), pkg, previewState, sampleVideo = sampleVideo,
+                                elapsedMs = now, navSnapshot = if (pkg.usesNavigationWidgets) ComponentSamples.nav(now) else null)
                             bmp
                         }
                         .getOrNull()

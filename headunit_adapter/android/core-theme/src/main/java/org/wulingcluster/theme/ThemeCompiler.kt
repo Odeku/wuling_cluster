@@ -18,7 +18,7 @@ internal class BakedNode(
 ) {
     val inputs = rules.fold(0) { mask, rule -> mask or rule.inputs }
     val dynamic =
-        widget.lampKey.isNotBlank() ||
+        widget.component != null || widget.modeTint || widget.lampKey.isNotBlank() ||
             rules.any { it.op.isNotEmpty() && it.op != "day" && it.op != "night" }
     val still =
         !dynamic &&

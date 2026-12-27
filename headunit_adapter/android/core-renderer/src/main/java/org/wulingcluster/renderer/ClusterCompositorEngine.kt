@@ -742,7 +742,10 @@ class ClusterCompositorEngine(
             val barEnabled = showSafetyOverlay
             val active = theme
             val full = active?.takeIf { currentMode == ClusterOutputMode.FULL_THEME }
-            val caps = resolveThemeCapabilities(active?.manifest?.id)
+            // Custom navigation nodes need the data bridge but retain the V2 compositor.
+            val baseCaps = resolveThemeCapabilities(active?.manifest?.id)
+            val caps = if (full?.usesNavigationWidgets == true && !baseCaps.usesNavProtocol)
+                baseCaps.copy(usesNavProtocol = true) else baseCaps
             val assetsInvalidated = syncRendererConfig(caps)
             val procedural = full != null && isProceduralTheme(full, caps)
             val state = sample?.state ?: placeholder
@@ -752,7 +755,8 @@ class ClusterCompositorEngine(
 
             val samplePresent = sample != null
             val samplePresenceChanged = lastSamplePresent != null && samplePresent != lastSamplePresent
-            val blinkDeadlineMs = lastBlinkDeadlineMs
+            val blinkDeadlineMs = minOf(lastBlinkDeadlineMs ?: Long.MAX_VALUE,
+                live?.nextBlink ?: Long.MAX_VALUE).takeIf { it != Long.MAX_VALUE }
             val blinkDue = blinkDeadlineMs != null && now >= blinkDeadlineMs
             val reset =
                 assetsInvalidated ||
@@ -993,7 +997,15 @@ class ClusterCompositorEngine(
                     lastSamplePresent = samplePresent
                 }
             } else {
-                val changed = scene?.update(state, now, reset) == true
+                if (navRoadTickDue) nextNavRoadTickMs =
+                    advanceNavRoadTickDeadline(nextNavRoadTickMs, now, navRoadIntervalMs)
+                if (navDeadlineDue) lastTriggeredNavDeadlineMs = navDeadlineMs
+                val changed = scene?.update(
+                    state, now, reset, frameNavSnapshot,
+                    if (full?.usesMusicWidgets == true) l31MusicDataSourceRef.get()?.snapshotMusic() else null,
+                    advanceRoad = navRoadTickDue && !reset, navDue = navDeadlineDue,
+                    allowSimSpeed = allowSimSpeed, allowOfflineFallback = allowOfflineFallback,
+                ) == true
                 val safetyEnabled = scene != null && barEnabled
                 val safetyTopBarKey =
                     if (safetyEnabled) {
@@ -1006,7 +1018,9 @@ class ClusterCompositorEngine(
                         null
                     }
                 val safetyTopBarChanged = safetyEnabled && safetyTopBarKey != lastSafetyTopBarKey
-                val safetyTopBarDirty = safetyEnabled && (safetyTopBarChanged || blinkDue)
+                // A date or playback poll may wake this scene without changing any pixels.
+                val barBlinkDue = lastBlinkDeadlineMs?.let { now >= it } == true
+                val safetyTopBarDirty = safetyEnabled && (safetyTopBarChanged || barBlinkDue)
                 val needDraw =
                     changed ||
                         reset ||

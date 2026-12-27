@@ -1172,6 +1172,13 @@ class L31AuroraWingRenderer {
         drawFittedText(canvas, lyrics.next, 936f, baselines[1], 304f, Paint.Align.LEFT, 17f, p.sub, false)
     }
 
+    /** 与 S2 大封面共用防眩分级、位图缓存和无封面时的唱片图案。 */
+    internal fun drawAlbumArt(canvas: Canvas, music: L31MusicRenderState?, palette: L31AuroraWingPalette) {
+        synchronized(renderLock) {
+            drawCoverLocked(canvas, music, 0f, 0f, 152, 10f, palette)
+        }
+    }
+
     private fun drawCoverLocked(
         canvas: Canvas, music: L31MusicRenderState?, x: Float, y: Float, size: Int, radius: Float, p: L31AuroraWingPalette,
     ) {

@@ -8,21 +8,50 @@ internal fun StandardVehicleState.driveStatusText(): String = when {
     else -> "待机中"
 }
 
+// 高于 16 位车身字的两位只用于卡片刷新比较，补足前舱盖和未区分门位的旧数据。
+private const val CARD_HOOD = 1 shl 16
+private const val CARD_GENERIC_DOOR = 1 shl 17
+
+internal fun StandardVehicleState.pageDoors(): Int = with(NavCarSignals) {
+    val side = LEFT_FRONT or RIGHT_FRONT or LEFT_REAR or RIGHT_REAR
+    var doors = visibleWord(modelId, carBodyWord) and (side or TAIL)
+    if (doors and side == 0 && hasLamp("door_open")) doors = doors or CARD_GENERIC_DOOR
+    if (hasLamp("hood_open")) doors = doors or CARD_HOOD
+    if (hasLamp("trunk_open")) doors = doors or TAIL
+    doors
+}
+
+internal fun StandardVehicleState.pageDoorWarning(): String? = with(NavCarSignals) {
+    val doors = pageDoors()
+    if (doors == 0) return@with null
+    buildList {
+        if (doors and LEFT_FRONT != 0) add("左前门")
+        if (doors and RIGHT_FRONT != 0) add("右前门")
+        if (doors and LEFT_REAR != 0) add("左后门")
+        if (doors and RIGHT_REAR != 0) add("右后门")
+        if (doors and CARD_GENERIC_DOOR != 0) add("车门")
+        if (doors and CARD_HOOD != 0) add("前舱盖")
+        if (doors and TAIL != 0) add("尾门")
+    }.joinToString("、", postfix = "未关")
+}
+
 /** The card backdrop and page title stay fixed until the page or theme changes. */
 internal fun DirtyRects.card(w: ThemeWidget, a: StandardVehicleState, b: StandardVehicleState) {
     val cx = w.x + w.width / 2
     val cy = w.y + w.height / 2
     val bottom = w.y + w.height
-    if (a.faultPopupId != b.faultPopupId) {
-        val half = maxOf(200, w.width / 2)
-        add(cx - half, bottom - 56, cx + half, bottom - 8)
+    val modelChanged = a.modelId != b.modelId
+    if (a.faultPopupId != b.faultPopupId || modelChanged && b.faultPopupId > 0) {
+        // 提示出现或消失时，门盖和行程文字也会换行。
+        val top = if (b.curPage == 0 || b.curPage == 1) bottom - 84 else bottom - 56
+        add(w.x, top, w.x + w.width, bottom - 8)
     }
     when (b.curPage) {
         0 -> {
             if (a.driveStatusText() != b.driveStatusText())
                 add(cx - 112, cy - 24, cx + 112, cy + 18)
-            if (a.hasLamp("door_open") != b.hasLamp("door_open"))
-                add(cx - 150, bottom - 50, cx + 150, bottom - 12)
+            if (a.pageDoors() != b.pageDoors())
+                add(w.x, bottom - 84, w.x + w.width, bottom - 12)
         }
         1 -> {
             val dx = (w.width * .22f).toInt()
@@ -30,7 +59,7 @@ internal fun DirtyRects.card(w: ThemeWidget, a: StandardVehicleState, b: Standar
             if (a.fuelRangeKm != b.fuelRangeKm || a.powertrain != b.powertrain)
                 add(cx + dx - 176, cy - 56, cx + dx + 176, cy + 16)
             if (a.tripKm != b.tripKm || a.powerKw != b.powerKw)
-                add(cx - 256, bottom - 56, cx + 256, bottom - 14)
+                add(w.x, bottom - 84, w.x + w.width, bottom - 14)
         }
         2 -> {
             for (i in 0..3) {
@@ -45,7 +74,8 @@ internal fun DirtyRects.card(w: ThemeWidget, a: StandardVehicleState, b: Standar
                 add(x - 104, y - 38, x + 104, y + 36)
             }
         }
-        4 -> if (a.adasPopupId != b.adasPopupId) add(cx - 200, cy - 30, cx + 200, cy + 24)
+        4 -> if (a.adasPopupId != b.adasPopupId || modelChanged && b.adasPopupId > 0)
+            add(w.x, cy - 30, w.x + w.width, cy + 24)
         else -> {
             // Version and model strings are supplied by the adapter and can overflow the card.
             fun row(y: Int) = add(w.x + 20, w.y + y - 26, Int.MAX_VALUE, w.y + y + 12)

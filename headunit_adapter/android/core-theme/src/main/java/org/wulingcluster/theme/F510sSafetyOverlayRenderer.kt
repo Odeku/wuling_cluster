@@ -167,6 +167,36 @@ object F510sSafetyOverlayRenderer {
 
     private fun lookupSlot(key: String): SafetyIconSlot? = if (key == "hv") hvSlot else slotByKey[key]
 
+    /** 独立灯只显示所绑信号。顶栏的 READY/HV 共位策略不能用于两个分开摆放的灯。 */
+    internal fun standaloneSlot(key: String, state: StandardVehicleState, elapsedMs: Long): SafetyIconSlot? {
+        val slot = lookupSlot(key) ?: return null
+        val on = if (key == "hv_ready") state.hasLamp(key) else isSlotActive(key, state)
+        if (!on) return null
+        val half = blinkHalfPeriodMs(key, state)
+        return slot.takeIf { half == null || isBlinkVisible(half, elapsedMs) }
+    }
+
+    internal fun drawStandalone(
+        canvas: Canvas,
+        slot: SafetyIconSlot,
+        state: StandardVehicleState,
+        provider: ClusterIconProvider?,
+        width: Int,
+        height: Int,
+    ) {
+        val bitmap = runCatching { provider?.loadIcon(resolveIconFileName(slot, state)) }.getOrNull()
+        val scale = min(width.toFloat() / slot.width, height.toFloat() / slot.height)
+        val saved = canvas.save()
+        try {
+            canvas.translate((width - slot.width * scale) / 2f, (height - slot.height * scale) / 2f)
+            canvas.scale(scale, scale)
+            canvas.translate(-slot.x.toFloat(), -slot.y.toFloat())
+            drawSlot(canvas, slot, bitmap, true, resolveSemanticColor(slot, state), scratchLocal.get() ?: RenderScratch())
+        } finally {
+            canvas.restoreToCount(saved)
+        }
+    }
+
     private class RenderScratch {
         val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }

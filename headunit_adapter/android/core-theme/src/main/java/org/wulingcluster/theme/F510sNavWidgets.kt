@@ -643,39 +643,42 @@ internal class F510sNavWidgets(
         val saved = canvas.save()
         try {
             canvas.clipRect(Logic.CONTENT_LEFT, Layout.FOOTER_TOP, Logic.CONTENT_RIGHT, Layout.FOOTER_BOTTOM)
-            val guide = snap.guide
-            val p = style.p.m5
-            val y = Layout.FOOTER_BASELINE
-            drawWithin(
-                canvas, remainDistance(guide?.routeRemainDis ?: 0), Layout.FOOTER_DIST_LEFT, y,
-                Layout.FOOTER_DIST_RIGHT - Layout.FOOTER_DIST_LEFT,
-                style.text(NavMaterial.BOTTOM_DIST, p.ink, true, tabular = true),
-            )
-            val seconds = guide?.routeRemainTime ?: 0
-            val minutes = if (seconds > 0) (seconds - 1) / 60 + 1 else 0
-            val metaPaint = style.text(NavMaterial.BOTTOM_META, p.sub, tabular = true)
-            drawWithin(
-                canvas, remainMinutes(minutes), Layout.FOOTER_TIME_LEFT, y,
-                Layout.FOOTER_TIME_RIGHT - Layout.FOOTER_TIME_LEFT, metaPaint,
-            )
-
-            // ETA 只在来源变化时提取，超宽时保留跨日提示和完整分钟。
-            val rawEta = guide?.etaText.orEmpty()
-            if (etaSource != rawEta) {
-                etaSource = rawEta
-                etaText = Layout.compactEta(rawEta)
-            }
-            if (etaText.isNotEmpty()) {
-                drawWithin(canvas, etaText, Layout.FOOTER_ETA_LEFT, y, Layout.FOOTER_ETA_RIGHT - Layout.FOOTER_ETA_LEFT, metaPaint)
-            }
+            drawTrip(canvas, snap.guide)
             drawHorizontalTmc(canvas, snap.tmc, nowElapsedMs)
-            if (guide != null && Layout.hasVisibleService(guide)) drawServiceSlot(canvas, guide)
+            drawService(canvas, snap.guide)
         } finally {
             canvas.restoreToCount(saved)
         }
     }
 
-    private fun drawHorizontalTmc(canvas: Canvas, tmc: NavTmcData?, nowElapsedMs: Long) {
+    fun drawTrip(canvas: Canvas, guide: NavGuideData?) {
+        val p = style.p.m5
+        val y = Layout.FOOTER_BASELINE
+        drawWithin(
+            canvas, remainDistance(guide?.routeRemainDis ?: 0), Layout.FOOTER_DIST_LEFT, y,
+            Layout.FOOTER_DIST_RIGHT - Layout.FOOTER_DIST_LEFT,
+            style.text(NavMaterial.BOTTOM_DIST, p.ink, true, tabular = true),
+        )
+        val seconds = guide?.routeRemainTime ?: 0
+        val minutes = if (seconds > 0) (seconds - 1) / 60 + 1 else 0
+        val metaPaint = style.text(NavMaterial.BOTTOM_META, p.sub, tabular = true)
+        drawWithin(
+            canvas, remainMinutes(minutes), Layout.FOOTER_TIME_LEFT, y,
+            Layout.FOOTER_TIME_RIGHT - Layout.FOOTER_TIME_LEFT, metaPaint,
+        )
+
+        // ETA 只在来源变化时提取，超宽时保留跨日提示和完整分钟。
+        val rawEta = guide?.etaText.orEmpty()
+        if (etaSource != rawEta) {
+            etaSource = rawEta
+            etaText = Layout.compactEta(rawEta)
+        }
+        if (etaText.isNotEmpty()) {
+            drawWithin(canvas, etaText, Layout.FOOTER_ETA_LEFT, y, Layout.FOOTER_ETA_RIGHT - Layout.FOOTER_ETA_LEFT, metaPaint)
+        }
+    }
+
+    fun drawHorizontalTmc(canvas: Canvas, tmc: NavTmcData?, nowElapsedMs: Long) {
         if (tmc == null || !tmc.enabled || tmc.items.isEmpty()) return
         if (tmc.expiresAtElapsedMs > 0L && nowElapsedMs >= tmc.expiresAtElapsedMs) return
         if (tmc !== tmcSource) {
@@ -718,7 +721,8 @@ internal class F510sNavWidgets(
         }
     }
 
-    private fun drawServiceSlot(canvas: Canvas, guide: NavGuideData) {
+    fun drawService(canvas: Canvas, guide: NavGuideData?) {
+        if (guide == null || !Layout.hasVisibleService(guide)) return
         val p = style.p
         val serviceColor = NavMaterial.serviceAccent(p)
         assets.drawServiceIcon(

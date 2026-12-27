@@ -124,6 +124,266 @@
       "id": "vehicle.tire_temp_3",
       "legacy": "tire_temp_3",
       "title": "右后胎温"
+    },
+    {
+      "id": "vehicle.front_collision",
+      "legacy": "front_collision",
+      "title": "前碰撞预警"
+    },
+    {
+      "id": "vehicle.rear_collision",
+      "legacy": "rear_collision",
+      "title": "后碰撞预警"
+    },
+    {
+      "id": "vehicle.takeover",
+      "legacy": "takeover",
+      "title": "接管提醒"
+    },
+    {
+      "id": "vehicle.lane_departure",
+      "legacy": "lane_departure",
+      "title": "车道偏离"
+    },
+    {
+      "id": "vehicle.left_line",
+      "legacy": "left_line",
+      "title": "左车道线"
+    },
+    {
+      "id": "vehicle.right_line",
+      "legacy": "right_line",
+      "title": "右车道线"
+    },
+    {
+      "id": "vehicle.lane_change",
+      "legacy": "lane_change",
+      "title": "变道指示"
+    },
+    {
+      "id": "vehicle.front_target",
+      "legacy": "front_target",
+      "title": "前方目标"
+    },
+    {
+      "id": "vehicle.speed_sign",
+      "legacy": "speed_sign",
+      "title": "仪表限速"
+    },
+    {
+      "id": "vehicle.traffic_light",
+      "legacy": "traffic_light",
+      "title": "交通信号灯"
+    },
+    {
+      "id": "vehicle.memory_driving",
+      "legacy": "memory_driving",
+      "title": "记忆领航"
+    },
+    {
+      "id": "vehicle.charging_page",
+      "legacy": "charging_page",
+      "title": "下电充电画面"
+    },
+    {
+      "id": "vehicle.brake_system",
+      "legacy": "brake_system",
+      "title": "制动系统"
+    },
+    {
+      "id": "vehicle.auto_high_beam",
+      "legacy": "auto_high_beam",
+      "title": "自动远光"
+    },
+    {
+      "id": "vehicle.hdc",
+      "legacy": "hdc",
+      "title": "陡坡缓降"
+    },
+    {
+      "id": "vehicle.fuel_indicator",
+      "legacy": "fuel_indicator",
+      "title": "燃油图标"
+    },
+    {
+      "id": "vehicle.hybrid_mode",
+      "legacy": "hybrid_mode",
+      "title": "混动模式"
+    },
+    {
+      "id": "vehicle.hv",
+      "legacy": "hv",
+      "title": "HV 指示"
+    },
+    {
+      "id": "vehicle.rear_sound",
+      "legacy": "rear_sound",
+      "title": "后方音效请求"
+    },
+    {
+      "id": "vehicle.parking_assist",
+      "legacy": "parking_assist",
+      "title": "泊车辅助"
+    },
+    {
+      "id": "vehicle.body_front_left",
+      "legacy": "body_front_left",
+      "title": "车模 · 左前门"
+    },
+    {
+      "id": "vehicle.body_front_right",
+      "legacy": "body_front_right",
+      "title": "车模 · 右前门"
+    },
+    {
+      "id": "vehicle.body_rear_left",
+      "legacy": "body_rear_left",
+      "title": "车模 · 左后门"
+    },
+    {
+      "id": "vehicle.body_rear_right",
+      "legacy": "body_rear_right",
+      "title": "车模 · 右后门"
+    },
+    {
+      "id": "vehicle.body_tail",
+      "legacy": "body_tail",
+      "title": "车模 · 尾门"
+    },
+    {
+      "id": "vehicle.body_low_beam",
+      "legacy": "body_low_beam",
+      "title": "车模 · 近光灯"
+    },
+    {
+      "id": "vehicle.body_high_beam",
+      "legacy": "body_high_beam",
+      "title": "车模 · 远光灯"
+    },
+    {
+      "id": "vehicle.body_turn_left",
+      "legacy": "body_turn_left",
+      "title": "车模 · 左转向"
+    },
+    {
+      "id": "vehicle.body_turn_right",
+      "legacy": "body_turn_right",
+      "title": "车模 · 右转向"
+    },
+    {
+      "id": "vehicle.body_position",
+      "legacy": "body_position",
+      "title": "车模 · 示宽灯"
+    },
+    {
+      "id": "vehicle.body_rear_fog",
+      "legacy": "body_rear_fog",
+      "title": "车模 · 后雾灯"
+    },
+    {
+      "id": "vehicle.body_brake",
+      "legacy": "body_brake",
+      "title": "车模 · 刹车灯"
+    },
+    {
+      "id": "vehicle.body_reverse",
+      "legacy": "body_reverse",
+      "title": "车模 · 倒车灯"
+    },
+    {
+      "id": "vehicle.combined_range",
+      "legacy": "combined_range",
+      "title": "综合续航"
+    },
+    {
+      "id": "vehicle.hev_odo_km",
+      "legacy": "hev_odo_km",
+      "title": "混动累计里程"
+    },
+    {
+      "id": "vehicle.cruise_speed",
+      "legacy": "cruise_speed",
+      "title": "巡航设定速度"
+    },
+    {
+      "id": "vehicle.following_gap",
+      "legacy": "following_gap",
+      "title": "跟车间距档位"
+    },
+    {
+      "id": "vehicle.speed_limit",
+      "legacy": "speed_limit",
+      "title": "仪表限速值"
+    },
+    {
+      "id": "vehicle.model_id",
+      "legacy": "model_id",
+      "title": "车型标识"
+    },
+    {
+      "id": "vehicle.sw_version",
+      "legacy": "sw_version",
+      "title": "仪表软件版本"
+    },
+    {
+      "id": "vehicle.powertrain",
+      "legacy": "powertrain",
+      "title": "动力类型"
+    },
+    {
+      "id": "vehicle.drive_mode",
+      "legacy": "drive_mode",
+      "title": "驾驶模式名称"
+    },
+    {
+      "id": "vehicle.power_state",
+      "legacy": "power_state",
+      "title": "行驶就绪状态"
+    },
+    {
+      "id": "vehicle.hv_ready",
+      "legacy": "hv_ready",
+      "title": "READY 就绪"
+    },
+    {
+      "id": "vehicle.fault_popup",
+      "legacy": "fault_popup",
+      "title": "车辆提示文字"
+    },
+    {
+      "id": "vehicle.adas_popup",
+      "legacy": "adas_popup",
+      "title": "驾驶辅助提示文字"
+    },
+    {
+      "id": "vehicle.cruise_indicator",
+      "legacy": "cruise_indicator",
+      "title": "巡航工作灯"
+    },
+    {
+      "id": "vehicle.speed_ring",
+      "legacy": "speed_ring",
+      "title": "巡航速度环"
+    },
+    {
+      "id": "vehicle.tire_alert_0",
+      "legacy": "tire_alert_0",
+      "title": "左前轮胎告警"
+    },
+    {
+      "id": "vehicle.tire_alert_1",
+      "legacy": "tire_alert_1",
+      "title": "右前轮胎告警"
+    },
+    {
+      "id": "vehicle.tire_alert_2",
+      "legacy": "tire_alert_2",
+      "title": "左后轮胎告警"
+    },
+    {
+      "id": "vehicle.tire_alert_3",
+      "legacy": "tire_alert_3",
+      "title": "右后轮胎告警"
     }
   ],
   "lamps": {
@@ -164,7 +424,7 @@
     "lam_off": "车道辅助关闭",
     "esc_work": "ESC介入",
     "esc_off": "ESC关闭",
-    "hv_ready": "READY高压就绪",
+    "hv_ready": "READY 就绪",
     "engine_fault": "发动机故障",
     "eng_oil_prs": "机油压力异常",
     "water_overheat": "冷却液过热",
@@ -179,5 +439,88 @@
     2,
     4,
     5
-  ]
+  ],
+  "instrumentConditions": {
+    "model:F510C": "车型 · F510C",
+    "model:F510S": "车型 · F510S",
+    "drive:N": "驾驶模式 · 标准",
+    "drive:E": "驾驶模式 · 经济",
+    "drive:e": "驾驶模式 · 经济+",
+    "drive:S": "驾驶模式 · 运动",
+    "drive:P": "驾驶模式 · 个性化",
+    "state:hv": "HV 高压指示亮",
+    "state:hv_only": "HV 上电且未就绪",
+    "state:hybrid_ev": "混动指示 · EV",
+    "state:hybrid_hev": "混动指示 · HEV",
+    "state:hybrid_ev_blue": "混动指示 · 蓝色 EV",
+    "state:fuel_amber": "燃油图标 · 黄色",
+    "state:fault_popup": "有车辆提示",
+    "state:adas_popup": "有驾驶辅助提示",
+    "state:parking_assist": "有泊车辅助提示",
+    "state:rear_sound": "后方音效请求",
+    "state:critical": "紧急整车故障",
+    "state:alert": "紧急故障或胎压告警",
+    "state:brake_red": "制动系统 · 红灯",
+    "state:brake_yellow": "制动系统 · 黄灯",
+    "state:auto_high_beam": "自动远光 · 蓝灯",
+    "state:hdc_red": "陡坡缓降 · 红灯",
+    "state:hdc_green": "陡坡缓降 · 绿灯",
+    "state:collision_red": "前碰撞预警 · 红灯",
+    "state:collision_yellow": "前碰撞预警 · 黄灯",
+    "state:collision_off": "前碰撞预警 · 灰色 OFF",
+    "state:cruise_indicator": "巡航工作灯显示",
+    "state:cruise_speed": "巡航设定速度有效",
+    "state:following_gap": "跟车间距档位有效",
+    "state:speed_limit": "仪表限速值有效",
+    "state:speed_limit_flash": "仪表限速闪烁",
+    "state:rear_collision": "后碰撞预警亮",
+    "state:takeover": "接管提醒亮",
+    "state:lane_departure": "车道偏离提醒亮",
+    "state:lane_left": "变道指示 · 左",
+    "state:lane_right": "变道指示 · 右",
+    "state:left_line": "左车道线显示",
+    "state:right_line": "右车道线显示",
+    "state:front_target": "有前方目标图标",
+    "state:memory_driving": "记忆领航图标显示",
+    "state:traffic_red": "仪表信号灯 · 红",
+    "state:traffic_yellow": "仪表信号灯 · 黄",
+    "state:traffic_green": "仪表信号灯 · 绿",
+    "state:charge_plugged": "下电充电画面 · 已接线",
+    "state:charging": "下电充电画面 · 充电中",
+    "state:charge_full": "下电充电画面 · 已充满",
+    "state:tire_alert_0": "左前轮胎异常",
+    "state:tire_flag_0": "左前轮原车告警位有效",
+    "state:tire_alert_1": "右前轮胎异常",
+    "state:tire_flag_1": "右前轮原车告警位有效",
+    "state:tire_alert_2": "左后轮胎异常",
+    "state:tire_flag_2": "左后轮原车告警位有效",
+    "state:tire_alert_3": "右后轮胎异常",
+    "state:tire_flag_3": "右后轮原车告警位有效",
+    "body:front_left": "车模 · 左前门打开",
+    "body_off:front_left": "车模 · 左前门关闭",
+    "body:front_right": "车模 · 右前门打开",
+    "body_off:front_right": "车模 · 右前门关闭",
+    "body:rear_left": "车模 · 左后门打开",
+    "body_off:rear_left": "车模 · 左后门关闭",
+    "body:rear_right": "车模 · 右后门打开",
+    "body_off:rear_right": "车模 · 右后门关闭",
+    "body:tail": "车模 · 尾门打开",
+    "body_off:tail": "车模 · 尾门关闭",
+    "body:low_beam": "车模 · 近光灯亮",
+    "body_off:low_beam": "车模 · 近光灯灭",
+    "body:high_beam": "车模 · 远光灯亮",
+    "body_off:high_beam": "车模 · 远光灯灭",
+    "body:turn_left": "车模 · 左转向亮",
+    "body_off:turn_left": "车模 · 左转向灭",
+    "body:turn_right": "车模 · 右转向亮",
+    "body_off:turn_right": "车模 · 右转向灭",
+    "body:position": "车模 · 示宽灯亮",
+    "body_off:position": "车模 · 示宽灯灭",
+    "body:rear_fog": "车模 · 后雾灯亮",
+    "body_off:rear_fog": "车模 · 后雾灯灭",
+    "body:brake": "车模 · 刹车灯亮",
+    "body_off:brake": "车模 · 刹车灯灭",
+    "body:reverse": "车模 · 倒车灯亮",
+    "body_off:reverse": "车模 · 倒车灯灭"
+  }
 }
