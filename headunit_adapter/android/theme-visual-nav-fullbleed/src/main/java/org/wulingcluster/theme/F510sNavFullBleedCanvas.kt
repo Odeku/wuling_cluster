@@ -122,9 +122,15 @@ class F510sNavFullBleedCanvas(
             drawEgo(canvas, skin)
             val lightGuidance = if (mode == NavMode.NAVIGATING) visual else null
             val hasLight = if (showTrafficLight && mode != NavMode.STANDBY) {
-                F510sAmapNavVectorLogic.resolveDisplayTrafficLight(
+                val fromNav = F510sAmapNavVectorLogic.resolveDisplayTrafficLight(
                     snap.trafficLight, lightGuidance, mode, nowMs, displayLight,
                 )
+                if (fromNav) {
+                    true
+                } else {
+                    // 导航未下发倒计时时，回退车辆 CAN 交通信号灯（1 红 / 2 黄 / 3 绿）
+                    F510sAmapNavVectorLogic.resolveVehicleTrafficLight(frame.vehicleTrafficLight, displayLight)
+                }
             } else {
                 displayLight.reset()
                 false
@@ -637,8 +643,8 @@ class F510sNavFullBleedCanvas(
     }
 
     private fun lightText(): String = when (displayLight.phase) {
-        NavSignalPhase.RED -> "${displayLight.remainingSec}s"
-        NavSignalPhase.GREEN -> "${displayLight.remainingSec}s"
+        NavSignalPhase.RED -> if (displayLight.fromVehicle) "红灯" else "${displayLight.remainingSec}s"
+        NavSignalPhase.GREEN -> if (displayLight.fromVehicle) "绿灯" else "${displayLight.remainingSec}s"
         NavSignalPhase.YELLOW -> "黄灯"
         NavSignalPhase.NONE -> ""
     }

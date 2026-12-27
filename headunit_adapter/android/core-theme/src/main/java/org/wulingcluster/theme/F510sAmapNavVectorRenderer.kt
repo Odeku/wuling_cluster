@@ -67,6 +67,8 @@ class NavDisplayLight {
     var dir: Int = 0
     var showDirection: Boolean = false
     var directionTrusted: Boolean = false
+    /** 来自车辆 CAN 信号灯而非导航倒计时（此时不显示秒数）。 */
+    var fromVehicle: Boolean = false
 
     fun reset() {
         phase = NavSignalPhase.NONE
@@ -75,6 +77,7 @@ class NavDisplayLight {
         dir = 0
         showDirection = false
         directionTrusted = false
+        fromVehicle = false
     }
 }
 
@@ -164,6 +167,20 @@ object F510sAmapNavVectorLogic {
 
     fun resolveSafetyLabel(facilityType: Int): String =
         F510sNavWidgetLayout.resolveSafetyLabel(facilityType)
+
+    /** 车辆 CAN 交通信号灯码（0 未亮 / 1 红 / 2 黄 / 3 绿）→ 无倒计时展示态。 */
+    fun resolveVehicleTrafficLight(code: Int, out: NavDisplayLight): Boolean {
+        out.reset()
+        val phase = when (code) {
+            1 -> NavSignalPhase.RED
+            2 -> NavSignalPhase.YELLOW
+            3 -> NavSignalPhase.GREEN
+            else -> NavSignalPhase.NONE
+        }
+        out.phase = phase
+        out.fromVehicle = phase != NavSignalPhase.NONE
+        return out.fromVehicle
+    }
 
     // 舞台硬裁剪 [380, 104, 900, 418)
     const val STAGE_LEFT = L31Constants.NAV_STAGE_LEFT.toFloat()       // 380f
@@ -1080,6 +1097,7 @@ internal class F510sAmapNavVectorRenderer {
                             this.style = this@F510sAmapNavVectorRenderer.style
                             this.assets = this@F510sAmapNavVectorRenderer.assets
                             this.displayLight = this@F510sAmapNavVectorRenderer.displayLight
+                            this.vehicleTrafficLight = vehicleState?.driverAssist?.trafficLight ?: 0
                             this.params = visualParams
                         }
                         visualImpl.draw(canvas, visualFrame)

@@ -11,6 +11,8 @@ import android.graphics.Canvas
  */
 object NavFullBleedVisual : ThemeVisual {
     const val KEY = "nav.fullbleed"
+    /** 卡片式自绘地图（Apple 三栏仪表右侧）：复用同一视觉实现，由布局层做圆角裁剪与等比 Cover 缩放。 */
+    const val KEY_CARD = "nav.card"
 
     private var impl: F510sNavFullBleedCanvas? = null
     private var implStyle: F510sNavVisualStyle? = null
@@ -19,6 +21,7 @@ object NavFullBleedVisual : ThemeVisual {
     /** app 启动时调用一次。 */
     fun register() {
         ThemeVisualRegistry.register(KEY, this)
+        ThemeVisualRegistry.register(KEY_CARD, this)
     }
 
     override fun draw(canvas: Canvas, frame: ThemeVisualFrame) {

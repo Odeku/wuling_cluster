@@ -216,8 +216,12 @@ object BuiltInPresets {
     const val MAP_FULLBLEED_THEME_ID = "nav_fullbleed_hud"
     /** 整屏音乐 · 流动玻璃：动态封面 + 封面派生氛围底图 + 实时歌词。 */
     const val MUSIC_FULLSCREEN_THEME_ID = "music_fullscreen_stage"
+    /** Apple 三栏仪表：左侧时速、中间封面歌词、右侧方向盘分页（含自绘地图与红绿灯信号）。 */
+    const val APPLE_TRIPLE_THEME_ID = "apple_triple_cluster"
     /** 含图片素材、需从 APK assets 解出的内置主题 ID（不含在纯内存 [all] 列表里）。 */
-    val BUNDLED_THEME_IDS: List<String> = listOf(MAP_FULLBLEED_THEME_ID, MUSIC_FULLSCREEN_THEME_ID)
+    val BUNDLED_THEME_IDS: List<String> = listOf(
+        MAP_FULLBLEED_THEME_ID, MUSIC_FULLSCREEN_THEME_ID, APPLE_TRIPLE_THEME_ID,
+    )
     /** 所有内置主题 ID（纯内存 + assets 打包），外部导入同名 ID 必须重命名以免遮蔽。 */
     val reservedIds: Set<String> get() = all().map { it.manifest.id }.toSet() + BUNDLED_THEME_IDS
 
