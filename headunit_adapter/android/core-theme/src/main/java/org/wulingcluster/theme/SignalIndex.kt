@@ -61,10 +61,15 @@ internal enum class Input {
                 "odo_trip" -> TRIP.bit or ODO.bit
                 "gear",
                 "gear_strip" -> GEAR.bit
-                "powertrain_mode" -> MODE.bit
+                "powertrain_mode",
+                "drive_mode" -> MODE.bit
+                "lamp_primary" -> LAMPS.bit or MODE.bit
+                "fault_codes", "fault_active" -> LAMPS.bit
                 "clock" -> CLOCK.bit
+                // 音乐内容由版本号触发整帧重建；这里挂到 CLOCK 位只作低速兜底复查
                 else -> when {
                     key in InstrumentSignals.names -> instrumentFields
+                    key.startsWith("media_") -> CLOCK.bit
                     key.startsWith("tire_") -> TIRES.bit
                     else -> 0
                 }
@@ -90,6 +95,7 @@ internal enum class Input {
             )
                 bits = bits or TIRES.bit
             if (a.lampStripChanged(b)) bits = bits or LAMPS.bit
+            if (a.lampWord1 != b.lampWord1 || a.lampWord2 != b.lampWord2) bits = bits or LAMPS.bit
             if (
                 a.faultPopupId != b.faultPopupId ||
                     a.adasPopupId != b.adasPopupId ||
@@ -133,7 +139,9 @@ internal class VisibilityRule(private val w: ThemeWidget) {
             "night" -> s.themeDark
             "lt",
             "gt" -> {
-                val value = Signals.number(key, s) ?: return false
+                val value =
+                    if (key.startsWith("media_")) ThemeMediaState.number(key) ?: return false
+                    else Signals.number(key, s) ?: return false
                 val limit = threshold ?: return false
                 if (op == "lt") value < limit else value > limit
             }

@@ -596,6 +596,7 @@ class ClusterCompositorEngine(
         private var lastAssetInvalidationSeq = assetInvalidationSeq.get()
         private var lastBoundIconProvider: ClusterIconProvider? = null
         private var lastBoundMusicSource: L31MusicDataSource? = null
+        private var lastMusicSignalVersion = Long.MIN_VALUE
         private var lastBoundL31Prefs: L31VisualPrefs? = null
 
         private var lastFingerprint: VisibleFingerprint? = null
@@ -646,7 +647,7 @@ class ClusterCompositorEngine(
                 lastBoundIconProvider = desiredIcon
                 renderer.setIconProvider(desiredIcon)
             }
-            val desiredMusic = if (caps.supportsL31VisualPrefs) l31MusicDataSourceRef.get() else null
+            val desiredMusic = l31MusicDataSourceRef.get()
             if (desiredMusic !== lastBoundMusicSource) {
                 lastBoundMusicSource = desiredMusic
                 renderer.setL31MusicDataSource(desiredMusic)
@@ -857,6 +858,20 @@ class ClusterCompositorEngine(
             var didWorkThisTick = false
             val scene = live
 
+            // 路线 A：通用 V2 主题的 media.* 信号。音乐桥接版本变化时强制重建一帧（含歌词/歌名/暂停遮罩），
+            // 并在歌曲播放期间按 MUSIC_SIGNAL_POLL_MS 轮询，保证进度切歌与歌词换行能及时刷新。
+            val liveMusicSource = l31MusicDataSourceRef.get()
+            val liveMusicVersion = liveMusicSource?.musicStateVersion() ?: Long.MIN_VALUE
+            val musicSignalTheme = !procedural && full != null && full.manifest.requiredSignals.any { it.startsWith("media.") }
+            val musicSignalsActive = musicSignalTheme && liveMusicSource != null
+            val musicSignalsDirty =
+                if (musicSignalsActive) {
+                    val visualChanged = renderer.syncMusicSignals(now)
+                    val versionChanged = liveMusicVersion != lastMusicSignalVersion
+                    lastMusicSignalVersion = liveMusicVersion
+                    visualChanged || versionChanged
+                } else false
+
             if (procedural && full != null) {
                 val fingerprint =
                     buildFingerprint(
@@ -1001,9 +1016,9 @@ class ClusterCompositorEngine(
                     advanceNavRoadTickDeadline(nextNavRoadTickMs, now, navRoadIntervalMs)
                 if (navDeadlineDue) lastTriggeredNavDeadlineMs = navDeadlineMs
                 val changed = scene?.update(
-                    state, now, reset, frameNavSnapshot,
+                    state, now, reset || musicSignalsDirty, frameNavSnapshot,
                     if (full?.usesMusicWidgets == true) l31MusicDataSourceRef.get()?.snapshotMusic() else null,
-                    advanceRoad = navRoadTickDue && !reset, navDue = navDeadlineDue,
+                    advanceRoad = navRoadTickDue && !(reset || musicSignalsDirty), navDue = navDeadlineDue,
                     allowSimSpeed = allowSimSpeed, allowOfflineFallback = allowOfflineFallback,
                 ) == true
                 val safetyEnabled = scene != null && barEnabled
@@ -1023,6 +1038,7 @@ class ClusterCompositorEngine(
                 val safetyTopBarDirty = safetyEnabled && (safetyTopBarChanged || barBlinkDue)
                 val needDraw =
                     changed ||
+                        musicSignalsDirty ||
                         reset ||
                         restorePreview ||
                         lastSafety != safety ||
@@ -1159,6 +1175,7 @@ class ClusterCompositorEngine(
 
             var next = scene?.nextBlink ?: Long.MAX_VALUE
             if (scene?.moving == true) next = minOf(next, now + interval)
+            if (musicSignalsActive) next = minOf(next, now + MUSIC_SIGNAL_POLL_MS)
             if (procedural && full != null && !renderer.isFullscreenPreviewTheme(full) && renderer.isSmoothingActive()) {
                 next = minOf(next, now + interval)
             }
@@ -1470,6 +1487,7 @@ class ClusterCompositorEngine(
         private const val MIN_DYNAMIC_INTERVAL_MS = 1000L / MAX_DYNAMIC_FPS
         private const val SAFETY_OVERLAY_DIRTY_HEIGHT = F510sSafetyOverlayRenderer.BODY_TOP
         const val L31_DYNAMIC_TICK_INTERVAL_MS = 250L
+        const val MUSIC_SIGNAL_POLL_MS = 200L
         const val NAV_ROAD_TICK_INTERVAL_MS = 100L
         const val NAV_ROAD_DEGRADED_INTERVAL_MS = 125L
         const val NAV_STRICT_MAX_JPEG_BYTES_EXCLUSIVE = 384_000

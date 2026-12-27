@@ -26,7 +26,7 @@ internal enum class LaneArrowDetail {
  * - 严格保持协议原始数组顺序（不按 laneNo 翻转）；
  * - 统一采用 `now >= expiresAt` 过期边界，无数据/禁用/过期时回退 3 条中性示意车道。
  */
-internal class NavLaneLayout {
+class NavLaneLayout {
     var hasProtocolData: Boolean = false
         private set
     var totalCount: Int = 0

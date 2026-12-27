@@ -23,6 +23,7 @@ enum class ClusterComponent(
     RANGE(ComponentGroup.VEHICLE, "综合续航", 220, 66),
     CHARGING(ComponentGroup.VEHICLE, "充电状态", 260, 76),
     NAVIGATION(ComponentGroup.NAV, "官方导航全景", 520, 314),
+    MAP_FULLBLEED(ComponentGroup.NAV, "全幅自绘地图", 1280, 480),
     NAV_TURN(ComponentGroup.NAV, "路口转向与出口", 496, 100),
     NAV_LANES(ComponentGroup.NAV, "道路与车道引导", 496, 126),
     NAV_LIMIT(ComponentGroup.NAV, "导航限速牌", 56, 56),
@@ -45,7 +46,14 @@ enum class ClusterComponent(
     POWER_RAIL(ComponentGroup.GAUGE, "驱动与回收双向功率条", 280, 54);
 
     val isMeter get() = this == NEEDLE || this == TRAIL || this == SEGMENTS
-    val usesRoad get() = this == NAVIGATION || this == NAV_LANES
+    val usesRoad get() = this == NAVIGATION || this == NAV_LANES || this == MAP_FULLBLEED
+
+    /** 自绘视觉默认注册 key（布局未显式写 `visual` 时回退；旧主题包兼容）。 */
+    val defaultVisualKey: String
+        get() = when (this) {
+            MAP_FULLBLEED -> "nav.fullbleed"
+            else -> ""
+        }
     val usesCar get() = this == CAR || usesRoad
 
     fun create(id: String, canvasWidth: Int, canvasHeight: Int): ThemeWidget {
@@ -92,7 +100,7 @@ internal fun ClusterComponent.changed(a: StandardVehicleState, b: StandardVehicl
     if (a.modelId != b.modelId) return true
     if (group == ComponentGroup.NAV && a.driveModeDisplay.paletteKey != b.driveModeDisplay.paletteKey) return true
     return when (this) {
-        CAR, NAVIGATION, NAV_LANES ->
+        CAR, NAVIGATION, NAV_LANES, MAP_FULLBLEED ->
             NavCarSignals.visibleWord(a.modelId, a.carBodyWord) != NavCarSignals.visibleWord(b.modelId, b.carBodyWord) ||
                 (usesRoad && (a.speedKmh != b.speedKmh || a.gear != b.gear || a.gearValid != b.gearValid))
         CRUISE -> a.driverAssist != b.driverAssist
