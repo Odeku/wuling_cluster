@@ -45,10 +45,10 @@ internal fun effectiveArrowWidthPx(
     laneIndex: Int,
     laneCount: Int,
     lanes: NavLaneLayout,
+    y: Float = F510sNavRoadCanvas.ARROW_CENTER_Y,
 ): Float {
     if (laneCount !in 1..F510sNavRoadCanvas.MAX_LANES || laneIndex !in 0 until laneCount) return 0f
     val idx = lanes.roadStart + laneIndex
-    val y = F510sNavRoadCanvas.ARROW_CENTER_Y
     val width = road.laneWidthAtY(y, laneCount)
     if (!width.isFinite() || width <= 0f) return 0f
     val t = ((y - road.top) / (road.bottom - road.top).coerceAtLeast(1f)).coerceIn(0f, 1f)
@@ -73,7 +73,7 @@ internal fun effectiveArrowWidthPx(
     return (width - left - right).coerceAtLeast(0f)
 }
 
-/** 短标以 y=268 的车道中心定位，字墨中心在 267；仅在超宽时横向收窄。 */
+/** 短标沿所在车道中心定位，随消息让位；仅在超宽时横向收窄。 */
 internal class SpecialBadgePlacement {
     var centerX = 0f
         private set
@@ -87,17 +87,40 @@ internal class SpecialBadgePlacement {
     @Suppress("UNUSED_PARAMETER")
     fun fit(
         road: NavRoadGeometry, slot: Int, count: Int, inkWidth: Float, inkHeight: Float, compact: Boolean,
+        offsetY: Float = 0f,
     ): Boolean {
         if (count !in 1..F510sNavRoadCanvas.MAX_LANES || slot !in 0 until count ||
             !inkWidth.isFinite() || !inkHeight.isFinite() || inkWidth <= 0f || inkHeight <= 0f
         ) return false
-        val available = road.laneWidthAtY(F510sNavRoadCanvas.SPECIAL_BADGE_TOP_Y, count) - 5f
+        val available = road.laneWidthAtY(F510sNavRoadCanvas.SPECIAL_BADGE_TOP_Y + offsetY, count) - 5f
         if (available <= 0f) return false
-        centerX = road.projectXAtY((2f * slot + 1f) / count - 1f, F510sNavRoadCanvas.SPECIAL_BADGE_CENTER_Y)
-        centerY = 267f
+        centerX = road.projectXAtY((2f * slot + 1f) / count - 1f, F510sNavRoadCanvas.SPECIAL_BADGE_CENTER_Y + offsetY)
+        centerY = 267f + offsetY
         scaleX = minOf(1f, available / inkWidth)
         scaleY = 1f
         return true
+    }
+}
+
+/** 优先使用原短标的空位。仅在双路提示或特殊车道挤占箭头时等比缩小车身，后轮锚点不动。 */
+internal class RoadMarkingLayout {
+    var messageBottom = ROAD_TOP
+        private set
+    var badgeOffset = 0f
+        private set
+    var arrowTop = NavLaneGeometry.DEFAULT_ARROW_TOP_Y
+        private set
+    var arrowBottom = NavLaneGeometry.DEFAULT_ARROW_BOTTOM_Y
+        private set
+    val arrowCenter get() = (arrowTop + arrowBottom) / 2f
+    val carHeight get() = NavCarPose.GROUND_Y - arrowBottom - 4f
+
+    fun update(bottom: Float, special: Boolean) {
+        messageBottom = bottom
+        val reserve = if (special) 17f else 3f
+        badgeOffset = if (special) (bottom - ROAD_TOP - 2f).coerceAtLeast(0f) else 0f
+        arrowTop = maxOf(NavLaneGeometry.DEFAULT_ARROW_TOP_Y, bottom + reserve)
+        arrowBottom = maxOf(NavLaneGeometry.DEFAULT_ARROW_BOTTOM_Y, arrowTop + 20f)
     }
 }
 
@@ -117,6 +140,7 @@ internal class F510sNavRoadCanvas(
     }
     private val badgeBounds = Rect()
     private val badgePlacement = SpecialBadgePlacement()
+    private val layout = RoadMarkingLayout()
     private val pavement = Path()
     private val wash = Path()
     private val rim = Path()
@@ -153,7 +177,7 @@ internal class F510sNavRoadCanvas(
     ) {
         if (!top.isFinite() || top >= BOTTOM) return
         val protocol = !cruise && lanes.hasProtocolData && lanes.roadCount in 1..MAX_LANES
-        updatePlan(if (protocol) lanes else null)
+        updatePlan(if (protocol) lanes else null, if (protocol) warningBottomY else TOP)
         val mat = materials[style.p.id.ordinal]
         val save = canvas.save()
         try {
@@ -168,9 +192,11 @@ internal class F510sNavRoadCanvas(
             drawPath(canvas, specialEdges, mat.special)
             updateDashes(motion.phase)
             drawPath(canvas, dashes, mat.dash)
-            glow(canvas, mat.nose, road.cx, NavCarPose.NOSE_Y - 2f, 55f, 42f)
+            val height = layout.carHeight
+            glow(canvas, mat.nose, road.cx, NavCarPose.GROUND_Y - height - 2f, 55f, 42f)
             fill.shader = null
-            assets.drawCar(canvas, NavCarPose.CX, NavCarPose.GROUND_Y, NavCarPose.WIDTH, NavCarPose.HEIGHT)
+            assets.drawCar(canvas, NavCarPose.CX, NavCarPose.GROUND_Y,
+                NavCarPose.WIDTH * height / NavCarPose.HEIGHT, height)
             // 导向箭头和特殊车道文字始终在光束上方。
             if (protocol) drawMarkings(canvas, lanes, mat)
         } finally {
@@ -179,7 +205,7 @@ internal class F510sNavRoadCanvas(
         }
     }
 
-    private fun updatePlan(lanes: NavLaneLayout?) {
+    private fun updatePlan(lanes: NavLaneLayout?, messageBottom: Float) {
         val n = lanes?.roadCount ?: FALLBACK_LANE_COUNT
         var advised = 0
         var special = 0
@@ -193,7 +219,8 @@ internal class F510sNavRoadCanvas(
                 if (lanes.types[i] in 1..SPECIAL_LANE_TYPE_COUNT) special = special or (1 shl i)
             }
         }
-        if (!changed && advisedMask == advised && specialMask == special) return
+        if (!changed && advisedMask == advised && specialMask == special && layout.messageBottom == messageBottom) return
+        layout.update(messageBottom, special != 0)
         count = n
         advisedMask = advised
         specialMask = special
@@ -233,11 +260,11 @@ internal class F510sNavRoadCanvas(
             }
             arrows[i].rewind()
             if (lanes == null || !isKnownLaneIcon(icons[i])) continue
-            val width = effectiveArrowWidthPx(road, i, n, lanes)
+            val width = effectiveArrowWidthPx(road, i, n, lanes, layout.arrowCenter)
             val detail = laneGeo.detailForLaneWidthPx(width)
             if (detail == LaneArrowDetail.HIDDEN) continue
             strokeWidths[i] = NavLaneGeometry.outlineWidth(detail)
-            laneGeo.appendLaneArrow(road, i, n, icons[i], ARROW_TOP_Y, ARROW_BOTTOM_Y, detail, marked, arrows[i])
+            laneGeo.appendLaneArrow(road, i, n, icons[i], layout.arrowTop, layout.arrowBottom, detail, marked, arrows[i])
         }
     }
 
@@ -290,7 +317,7 @@ internal class F510sNavRoadCanvas(
     }
 
     private fun drawMarkings(canvas: Canvas, lanes: NavLaneLayout, mat: Materials) {
-        val compact = road.laneWidthAtY(SPECIAL_BADGE_TOP_Y, count) - 5f < 25f
+        val compact = road.laneWidthAtY(SPECIAL_BADGE_TOP_Y + layout.badgeOffset, count) - 5f < 25f
         outline.color = mat.outline
         for (i in 0 until count) {
             val label = specialLaneLabel(lanes.types[i])
@@ -298,7 +325,7 @@ internal class F510sNavRoadCanvas(
                 val text = style.text(if (compact) 11f else 12f, mat.badge, bold = true)
                 text.getTextBounds(label, 0, label.length, badgeBounds)
                 val pos = badgePlacement
-                if (pos.fit(road, i, count, text.measureText(label), badgeBounds.height().toFloat(), compact)) {
+                if (pos.fit(road, i, count, text.measureText(label), badgeBounds.height().toFloat(), compact, layout.badgeOffset)) {
                     val save = canvas.save()
                     try {
                         canvas.translate(pos.centerX, pos.centerY)

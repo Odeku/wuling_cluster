@@ -13,7 +13,6 @@ import org.wulingcluster.sdk.L31LyricLine
 import org.wulingcluster.sdk.L31MusicDataSource
 import org.wulingcluster.sdk.L31MusicRenderState
 import org.wulingcluster.sdk.L31MusicSnapshot
-import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -26,6 +25,7 @@ data class OnlineMusicStatus(
     val phase: OnlineMusicPhase = OnlineMusicPhase.IDLE,
     val provider: String = "",
     val message: String = "",
+    val usingVendor: Boolean = false,
 )
 
 /**
@@ -65,9 +65,9 @@ class OnlineMusicDataSource(
     private var standardState: StandardMediaState? = null
     private var vendorState: VendorMediaState? = null
     private var accessGranted = false
+    private var lastPublished: StandardMediaState? = null
     private var selectedKind = SelectedKind.NONE
-    private var selectedStandardKey = ""
-    private var selectedVendorKey = ""
+    private var selectedKey = ""
     private var currentLyrics: List<L31LyricLine> = emptyList()
     private var currentCover: Bitmap? = null
     private var vendorCoverRequestKey = ""
@@ -84,11 +84,11 @@ class OnlineMusicDataSource(
         started = true
         sourceEpoch = SystemClock.elapsedRealtime().takeIf { it > 0L } ?: 1L
         selectedKind = SelectedKind.NONE
-        selectedStandardKey = ""
-        selectedVendorKey = ""
+        selectedKey = ""
         standardState = null
         vendorState = null
         accessGranted = false
+        lastPublished = null
         currentLyrics = emptyList()
         currentCover = null
         vendorCoverRequestKey = ""
@@ -108,7 +108,7 @@ class OnlineMusicDataSource(
         h.post { if (started) evaluateSelection() }
     }
 
-    /** Called when runtime starts again, on notification changes and on the reconnect button. */
+    /** Refresh after listener connect/disconnect or an explicit user request. */
     fun refreshNow() {
         if (!started) return
         monitor.refreshNow()
@@ -141,6 +141,9 @@ class OnlineMusicDataSource(
         vendorState = null
         vendorCoverRequestKey = ""
         vendorCoverLoadedUrl = ""
+        cached = L31MusicRenderState(stateVersion = ++ownVersion)
+        _snapshotFlow.value = cached.snapshot
+        updateStatus(OnlineMusicStatus())
         if (cover != null && !cover.isRecycled) cover.recycle()
     }
 
@@ -149,6 +152,7 @@ class OnlineMusicDataSource(
             if (!started) return@post
             accessGranted = granted
             if (!granted) standardState = null
+            updateStatus(_status.value.copy(permissionGranted = granted))
             evaluateSelection()
         }
     }
@@ -156,7 +160,7 @@ class OnlineMusicDataSource(
     private fun onStandardState(state: StandardMediaState?) {
         handler?.post {
             if (!started) return@post
-            standardState = state
+            standardState = state.takeIf { accessGranted }
             evaluateSelection()
         }
     }
@@ -165,23 +169,7 @@ class OnlineMusicDataSource(
         handler?.post {
             if (!started) return@post
             vendorState = state
-            if (selectedKind == SelectedKind.VENDOR) {
-                val v = state
-                if (v == null || !v.isActive || vendorKey(v) != selectedVendorKey) {
-                    evaluateSelection()
-                } else {
-                    if (currentLyrics.isEmpty()) lyricsRevision++
-                    publishActive(vendorToState(v), sameTrack = true)
-                    if (v.coverUrl.isNotBlank()) {
-                        requestVendorArtwork(v.coverUrl, selectedVendorKey, generation)
-                    }
-                    if (_status.value.phase == OnlineMusicPhase.NOT_FOUND && v.lyricLine.isNotBlank()) {
-                        updateStatus(OnlineMusicStatus(true, true, OnlineMusicPhase.READY, "原厂歌词"))
-                    }
-                }
-            } else {
-                evaluateSelection()
-            }
+            evaluateSelection()
         }
     }
 
@@ -210,26 +198,27 @@ class OnlineMusicDataSource(
     }
 
     private fun evaluateSelection() {
-        val s = standardState
-        val v = vendorState?.takeIf { it.isActive }
-        val standardPlaysThirdParty = s != null && s.playbackState == L31MusicSnapshot.PLAYBACK_PLAYING &&
-            !s.packageName.startsWith("org.wulingcluster.vendor.") &&
-            s.packageName != "com.sgmw.local.media" && s.packageName != "com.android.bluetooth"
-        val active: StandardMediaState?
-        val wantsVendor: Boolean
-        when {
-            standardPlaysThirdParty -> { active = s; wantsVendor = false }
-            v != null -> { active = vendorToState(v); wantsVendor = true }
-            s != null -> { active = s; wantsVendor = false }
-            else -> { publishIdle(); return }
+        val s = standardState.takeIf { accessGranted }
+        val v = vendorState?.takeIf { preferVendor(s, it) }
+        val active = v?.let(::vendorToState) ?: s ?: return publishIdle()
+        val kind = if (v != null) SelectedKind.VENDOR else SelectedKind.STANDARD
+        val key = when {
+            selectedKind == kind && lastPublished?.sameMetadata(active) == true -> selectedKey
+            v != null -> vendorKey(v)
+            else -> standardKey(active)
         }
-        val key = if (wantsVendor) vendorKey(v!!) else standardKey(active!!)
-        val kind = if (wantsVendor) SelectedKind.VENDOR else SelectedKind.STANDARD
-        if (selectedKind != kind || selectedStandardKey != key) {
-            adoptActive(active!!, key, kind)
-        } else {
-            if (wantsVendor && currentLyrics.isEmpty()) lyricsRevision++
-            publishActive(active!!, sameTrack = true)
+        if (selectedKind != kind || selectedKey != key) {
+            adoptActive(active, key, kind)
+            return
+        }
+        publishActive(active, sameTrack = true)
+        if (v != null) {
+            if (v.coverUrl != vendorCoverLoadedUrl && v.coverUrl.isNotBlank()) {
+                requestVendorArtwork(v.coverUrl, key, generation)
+            } else vendorCoverRequestKey = ""
+            if (_status.value.phase == OnlineMusicPhase.NOT_FOUND && v.lyricLine.isNotBlank()) {
+                updateStatus(activeStatus(OnlineMusicPhase.READY, "原厂歌词"))
+            }
         }
     }
 
@@ -250,8 +239,7 @@ class OnlineMusicDataSource(
             vendorCoverLoadedUrl = ""
         }
         selectedKind = SelectedKind.NONE
-        selectedStandardKey = ""
-        selectedVendorKey = ""
+        selectedKey = ""
         ownVersion++
         val idle = L31MusicRenderState(snapshot = L31MusicSnapshot(hasTrack = false), stateVersion = ownVersion)
         cached = idle
@@ -271,15 +259,10 @@ class OnlineMusicDataSource(
         vendorCoverLoadedUrl = ""
         currentLyrics = emptyList()
         selectedKind = kind
-        selectedStandardKey = key
-        selectedVendorKey = if (kind == SelectedKind.VENDOR) key else ""
+        selectedKey = key
         trackRevision++
         seq = 0L
-        updateStatus(OnlineMusicStatus(
-            permissionGranted = accessGranted,
-            usingStandard = true,
-            phase = OnlineMusicPhase.LOADING,
-        ))
+        updateStatus(activeStatus(OnlineMusicPhase.LOADING))
         publishActive(s, sameTrack = false)
         val myGeneration = generation
         if (kind == SelectedKind.VENDOR) {
@@ -300,7 +283,7 @@ class OnlineMusicDataSource(
             val outcome = engine.lookup(track)
             handler?.post {
                 if (!started || generation != myGeneration || selectedKind == SelectedKind.NONE ||
-                    selectedStandardKey != key) return@post
+                    selectedKey != key) return@post
                 applyLookupOutcome(outcome, myGeneration)
             }
         }
@@ -321,7 +304,8 @@ class OnlineMusicDataSource(
             val bytes = engine.fetchArtwork(coverUrl)
             handler?.post {
                 if (!started || generation != forGeneration || selectedKind != SelectedKind.VENDOR ||
-                    selectedStandardKey != key) return@post
+                    selectedKey != key || vendorCoverRequestKey != requestKey ||
+                    vendorState?.coverUrl != coverUrl) return@post
                 val bitmap = decodeCover(bytes) ?: return@post
                 val v = vendorState?.takeIf { it.isActive } ?: run {
                     if (!bitmap.isRecycled) bitmap.recycle()
@@ -338,9 +322,14 @@ class OnlineMusicDataSource(
     }
 
     private fun publishActive(s: StandardMediaState, sameTrack: Boolean) {
-        if (!sameTrack) {
-            // trackRevision already advanced in adoptActive.
+        val vendorLine = if (selectedKind == SelectedKind.VENDOR && currentLyrics.isEmpty())
+            vendorState?.lyricLine.orEmpty().trim() else ""
+        val previousLine = if (sameTrack && currentLyrics.isEmpty()) cached.lyrics.singleOrNull()?.text.orEmpty() else ""
+        if (vendorLine != previousLine) {
+            lyricsRevision++
         }
+        if (sameTrack && !shouldPublishMusic(lastPublished, s, cached.snapshot, lyricsRevision, coverRevision)) return
+        lastPublished = s
         seq++
         ownVersion++
         val snapshot = L31MusicSnapshot(
@@ -361,7 +350,6 @@ class OnlineMusicDataSource(
             bridgeAvailable = true,
             unavailableReason = "",
         )
-        val vendorLine = if (selectedKind == SelectedKind.VENDOR) vendorState?.lyricLine.orEmpty().trim() else ""
         val fallbackLyrics = if (currentLyrics.isEmpty() && vendorLine.isNotEmpty()) listOf(L31LyricLine(0L, vendorLine)) else emptyList()
         val render = L31MusicRenderState(
             snapshot = snapshot,
@@ -396,20 +384,13 @@ class OnlineMusicDataSource(
                     }
                 }
                 publishActive(s, sameTrack = true)
-                updateStatus(OnlineMusicStatus(
-                    permissionGranted = if (selectedKind == SelectedKind.VENDOR) true else accessGranted,
-                    usingStandard = true,
-                    phase = OnlineMusicPhase.READY,
-                    provider = result.provider,
-                ))
+                updateStatus(activeStatus(OnlineMusicPhase.READY, result.provider))
                 onLog("ok", "音乐：${result.provider} 已匹配歌词“${result.matchedTitle}” ${currentLyrics.size} 行" +
                     if (outcome.fromCache) "（缓存）" else "")
             }
             LyricsLookupOutcome.NotFound -> {
                 val hasVendorLine = selectedKind == SelectedKind.VENDOR && !vendorState?.lyricLine.isNullOrBlank()
-                updateStatus(OnlineMusicStatus(
-                    permissionGranted = if (selectedKind == SelectedKind.VENDOR) true else accessGranted,
-                    usingStandard = true,
+                updateStatus(activeStatus(
                     phase = if (hasVendorLine) OnlineMusicPhase.READY else OnlineMusicPhase.NOT_FOUND,
                     provider = if (hasVendorLine) "原厂歌词" else "",
                     message = "未找到匹配歌词",
@@ -418,9 +399,7 @@ class OnlineMusicDataSource(
             }
             is LyricsLookupOutcome.Failed -> {
                 val detail = outcome.reasons.joinToString("；").take(120)
-                updateStatus(OnlineMusicStatus(
-                    permissionGranted = if (selectedKind == SelectedKind.VENDOR) true else accessGranted,
-                    usingStandard = true,
+                updateStatus(activeStatus(
                     phase = OnlineMusicPhase.ERROR,
                     message = "歌词服务暂不可用",
                 ))
@@ -428,6 +407,17 @@ class OnlineMusicDataSource(
             }
         }
     }
+
+    private fun activeStatus(
+        phase: OnlineMusicPhase, provider: String = "", message: String = "",
+    ) = OnlineMusicStatus(
+        permissionGranted = accessGranted,
+        usingStandard = selectedKind == SelectedKind.STANDARD,
+        usingVendor = selectedKind == SelectedKind.VENDOR,
+        phase = phase,
+        provider = provider,
+        message = message,
+    )
 
     private fun updateStatus(status: OnlineMusicStatus) {
         if (_status.value != status) _status.value = status

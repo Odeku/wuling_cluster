@@ -118,6 +118,8 @@ class ThemeCanvasRenderer {
         l31Smoothing = { l31Renderer.isSmoothingActive() },
     )
 
+    fun l31MotionRegion(): Int = l31Renderer.motionRegion()
+
     private fun switchRenderKindIfNeeded(nextKind: ActiveRenderKind, nextNavVector: Boolean = false) {
         val prevKind = lastRenderKind
         val prevNavVector = lastNavVectorMode

@@ -15,6 +15,7 @@ import org.wulingcluster.protocol.ClusterOutputMode
 import org.wulingcluster.protocol.RestartSupport
 import org.wulingcluster.protocol.VehicleAdapter
 import org.wulingcluster.protocol.VehicleSample
+import org.wulingcluster.protocol.VideoReceipt
 import org.wulingcluster.protocol.VideoWindow
 import org.wulingcluster.sdk.ClusterNavDataSource
 import org.wulingcluster.sdk.ClusterNavSnapshot
@@ -36,6 +37,7 @@ import org.wulingcluster.theme.F510sSafetyOverlayRenderer
 import org.wulingcluster.theme.LiveScene
 import org.wulingcluster.theme.NavCarSignals
 import org.wulingcluster.theme.NavDriverAssist
+import org.wulingcluster.theme.NavRoadMessages
 import org.wulingcluster.theme.SafetyRenderResult
 import org.wulingcluster.theme.ThemeCanvasRenderer
 import org.wulingcluster.theme.ThemeMediaState
@@ -197,6 +199,16 @@ class ClusterCompositorEngine(
 
     /** 导航状态变更时唤醒合成线程重绘（不会触发线程中断退出）。 */
     fun notifyNavStateChanged() {
+        wake()
+    }
+
+    fun notifyNavStateChanged(previous: ClusterNavSnapshot, next: ClusterNavSnapshot) {
+        val caps = themePages?.capabilities
+        if (!previewVisible && mode == ClusterOutputMode.FULL_THEME &&
+            caps?.usesL31SafetyTopBar == true && caps.usesNavProtocol &&
+            adapter.currentLink().sessionReady && !allowSimulationNavOnCluster &&
+            sameRoadDisplay(previous, next)
+        ) return
         wake()
     }
 
@@ -444,6 +456,7 @@ class ClusterCompositorEngine(
         val navSafetyAlertHash: Int = 0,
         val navTrafficLightItemsHash: Int = 0,
         val navCarModelId: String = "",
+        val navChargingFallbackId: Int = 0,
         val driveLabel: String = "",
         val navCarBodyWord: Int = 0,
         val navWorkingIndicator: Int = 0,
@@ -526,6 +539,7 @@ class ClusterCompositorEngine(
         val safety: Boolean,
         val bar: Boolean,
         val prefs: L31VisualPrefs,
+        val receipt: VideoReceipt?,
     )
 
     private inner class Worker {
@@ -606,12 +620,14 @@ class ClusterCompositorEngine(
         private val damage = DirtyRects(width, height)
         private val renderer = ThemeCanvasRenderer()
         private val stats = Performance(inputs, SystemClock.elapsedRealtime())
+        private var previousConfirmed = adapter.confirmationSnapshot().total
         private val delivery = FrameSchedule()
         private val deliveredJpeg = DeliveredJpeg()
         private var writer: LatestFrameWriter<FrameTicket>? = null
         private var submitted: FrameTicket? = null
         @Volatile private var outputEpoch = 0L
         private val load = AdaptiveRenderLoad()
+        private val pacing = ReceiverPacing()
         private var lastEvaluated: VehicleSample? = null
         private var earliestFrame = 0L
         private var nextMotion = 0L
@@ -716,7 +732,15 @@ class ClusterCompositorEngine(
                 while (worker === thread) {
                     val now = SystemClock.elapsedRealtime()
                     if (now >= stats.deadline) {
-                        val window = stats.sample(now).copy(delivery = adapter.latencySnapshot())
+                        val measured = stats.sample(now)
+                        val confirmation = adapter.confirmationSnapshot()
+                        val confirmed = (confirmation.total - previousConfirmed).coerceAtLeast(0L)
+                        previousConfirmed = confirmation.total
+                        val window = measured.copy(
+                            delivery = adapter.latencySnapshot(), confirmation = confirmation,
+                            frameLimit = pacing.fps(targetFps), qualityLimit = pacing.quality(jpegQuality),
+                            confirmedHz = confirmed * 1000f / measured.windowMs.coerceAtLeast(1),
+                        )
                         stats.loadTier = load.observe(window)
                         onStats(window.copy(loadTier = stats.loadTier))
                     }
@@ -757,6 +781,8 @@ class ClusterCompositorEngine(
                 renderer.trimMemory()
                 pixels?.encoder?.releaseCompression()
             }
+            if (!sending || !link.sessionReady || mode != ClusterOutputMode.FULL_THEME)
+                pacing.bind(null)
             if (!sending) {
                 invalidateOutput()
                 nextRetryAllowedMs = 0L
@@ -801,6 +827,14 @@ class ClusterCompositorEngine(
             val pages = themePages
             val active = pages?.theme
             val full = active?.takeIf { currentMode == ClusterOutputMode.FULL_THEME }
+            // A paced writer retains the actual transmitted pixels until ACK. Never prepare a
+            // second image while waiting. The next tick samples live data, including lamp edges.
+            if (sending && submitted?.receipt != null && writer?.busy == true) {
+                if (full != null && link.sessionReady) return Long.MAX_VALUE
+                invalidateOutput()
+                if (link.sessionReady) adapter.stopSession()
+                return now + MIN_DYNAMIC_INTERVAL_MS
+            }
             // Custom navigation nodes need the data bridge but retain the V2 compositor.
             val baseCaps = pages?.capabilities ?: resolveThemeCapabilities(null)
             val caps = if (full?.usesNavigationWidgets == true && !baseCaps.usesNavProtocol)
@@ -831,7 +865,7 @@ class ClusterCompositorEngine(
                     (full != null && !procedural && live?.theme !== full)
 
             val admission = if (full != null && sending)
-                CriticalFrames.admission(now, nextFrame, earliestFrame, lastEvaluated, sample)
+                CriticalFrames.admission(now, nextFrame, earliestFrame, lastEvaluated, sample, caps)
             else nextFrame
             if (now < admission && !blinkDue && !samplePresenceChanged && !reset) {
                 val earlyBlink = blinkDeadlineMs?.takeIf { it > now } ?: Long.MAX_VALUE
@@ -926,7 +960,7 @@ class ClusterCompositorEngine(
             val videoChanged = videoRevision != revision
             val interval =
                 if (sending) {
-                    (1000L / targetFps.coerceIn(5, MAX_DYNAMIC_FPS)).coerceAtLeast(MIN_DYNAMIC_INTERVAL_MS)
+                    (1000L / pacing.fps(targetFps)).coerceAtLeast(MIN_DYNAMIC_INTERVAL_MS)
                 } else {
                     100L
                 }
@@ -1016,6 +1050,7 @@ class ClusterCompositorEngine(
                         lastFingerprint, fingerprint, caps.usesNavProtocol,
                         road = navRoadTickDue || navDeadlineDue, blink = blinkDue,
                         motion = renderer.isSmoothingActive(), musicTick = l31TickDue,
+                        motionRegion = renderer.l31MotionRegion(),
                     ) else L31Regions.ALL
                     L31Regions.addDamage(regions, damage)
                     if (!damage.full) stats.partial++
@@ -1481,17 +1516,26 @@ class ClusterCompositorEngine(
                 !link.vehicleFresh || !link.port10010Connected || !link.allowDisp || !link.animDone ||
                 !link.sessionReady || link.deviceInfo.screenWidth != width || link.deviceInfo.screenHeight != height ||
                 (ticket.layers.top != null && !videoManager.stillActive(ticket.layers)) ||
-                !CriticalFrames.current(ticket.sample, latest)
+                !CriticalFrames.current(ticket.sample, latest, ticket.pages.capabilities)
             ) return LatestFrameWriter.Result.STALE
-            val ok = adapter.sendVideoFrame(
+            val ok = if (ticket.receipt != null) adapter.sendConfirmedFrame(
+                ticket.session, ticket.sample, bytes, length, ticket.restart, ticket.receipt,
+            ) else adapter.sendVideoFrame(
                 ticket.session, ticket.sample, bytes, wantAck = sentFrames.getAndIncrement() % 90L == 0L,
                 length = length, restart = ticket.restart,
             )
-            return if (ok) LatestFrameWriter.Result.SENT else LatestFrameWriter.Result.FAILED
+            return when {
+                ok -> LatestFrameWriter.Result.SENT
+                !CriticalFrames.current(ticket.sample, adapter.currentSample(), ticket.pages.capabilities) ->
+                    LatestFrameWriter.Result.STALE
+                else -> LatestFrameWriter.Result.FAILED
+            }
         }
 
         private fun collectWrite(now: Long) {
-            val done = writer?.poll() ?: return
+            val done = writer?.pollWhenSent {
+                it.receipt?.state != VideoReceipt.State.WAITING
+            } ?: return
             val ticket = done.ticket
             val latest = submitted === ticket
             if (latest) submitted = null
@@ -1499,8 +1543,18 @@ class ClusterCompositorEngine(
                 stats.write(done.nanos, done.result == LatestFrameWriter.Result.SENT)
             }
             if (ticket.epoch != outputEpoch) return
+            if (done.result == LatestFrameWriter.Result.SENT &&
+                ticket.receipt?.state == VideoReceipt.State.FAILED
+            ) {
+                // STOP or disconnect already cleared the adapter. Repaint on the next session.
+                invalidateOutput()
+                lastMode = null
+                nextFrame = 0L
+                return
+            }
             when (done.result) {
                 LatestFrameWriter.Result.SENT -> {
+                    ticket.receipt?.let { pacing.confirmed(ticket.session, it.elapsedMs) }
                     val finished = now - ((System.nanoTime() - done.finishedNs).coerceAtLeast(0L) / 1_000_000L)
                     val current = delivery.completeFrame(
                         ticket.revision, latest, ticket.session, ticket.quality, finished,
@@ -1539,11 +1593,15 @@ class ClusterCompositorEngine(
             if (!sourceValid(window, active) || themePages !== pages) return now + 33L
             val fullOutput = window.mode == ClusterOutputMode.FULL_THEME && pages != null && drawn.jpeg == null
             val busy = writer?.busy == true
+            val paced = fullOutput && adapter.supportsFrameConfirmation(sample)
+            if (busy && paced) return Long.MAX_VALUE
             if (busy && !fullOutput) {
                 invalidateOutput()
                 return now + MIN_DYNAMIC_INTERVAL_MS
             }
-            if (window.mode == ClusterOutputMode.FULL_THEME && !CriticalFrames.current(sample, adapter.currentSample())) {
+            if (window.mode == ClusterOutputMode.FULL_THEME &&
+                !CriticalFrames.current(sample, adapter.currentSample(), caps)
+            ) {
                 return resample()
             }
             val session = adapter.prepareSession(window, sample)
@@ -1551,8 +1609,10 @@ class ClusterCompositorEngine(
                 invalidateOutput()
                 return now + 100L // ACK normally wakes us earlier
             }
+            pacing.bind(if (paced) session else null)
             val requestedQuality = jpegQuality
-            jpegBudgetController.syncBaseQuality(requestedQuality)
+            val targetQuality = pacing.quality(requestedQuality)
+            jpegBudgetController.syncBaseQuality(targetQuality)
             val scheduleQuality = jpegBudgetController.currentEffectiveQuality()
             var deliveredQuality = scheduleQuality
             var action = delivery.action(session, scheduleQuality, now)
@@ -1574,7 +1634,7 @@ class ClusterCompositorEngine(
                 var convertFailed = false
                 val encodeOutcome =
                     jpegBudgetController.encodeWithLength(
-                        targetQuality = requestedQuality,
+                        targetQuality = targetQuality,
                         elapsedMsProvider = { (System.nanoTime() - frameStartNs) / 1_000_000L },
                         maxBytesExclusive = maxJpegBytesExclusive,
                         encodeOnce = { q ->
@@ -1604,7 +1664,7 @@ class ClusterCompositorEngine(
                     invalidateOutput()
                     return SystemClock.elapsedRealtime() + 100L
                 }
-                // Compare with an actual successful write. JNI may have encoded a frame we superseded.
+                // Compare with confirmed pixels on paced receivers, never with a speculative encode.
                 val identical = !busy && fullOutput &&
                     deliveredJpeg.matches(session, deliveredQuality, encoder.bytes, encoder.length)
                 if (identical && delivery.reuse(session, deliveredQuality)) {
@@ -1624,18 +1684,19 @@ class ClusterCompositorEngine(
                 return SystemClock.elapsedRealtime() + MIN_DYNAMIC_INTERVAL_MS
             }
 
-            if (action == FrameSchedule.Action.FRAME && window.mode == ClusterOutputMode.FULL_THEME &&
-                !CriticalFrames.current(sample, adapter.currentSample())
+            if (action != FrameSchedule.Action.WAIT && window.mode == ClusterOutputMode.FULL_THEME &&
+                !CriticalFrames.current(sample, adapter.currentSample(), caps)
             ) return resample()
             if (action == FrameSchedule.Action.FRAME && fullOutput && pages != null) {
                 val encoder = checkNotNull(pixels?.encoder)
-                // A capability probe must stay synchronous until the receiver accepts that encoding.
+                // Paced probes already serialize through ACK, including the initial parked F510S probe.
                 val probe = encoder.restart && adapter.currentLink().restartSupport != RestartSupport.ACCEPTED
-                if (!probe) {
+                if (paced || !probe) {
                     val ticket = FrameTicket(
                         delivery.revision, outputEpoch, session, deliveredQuality, requestedQuality, sample, pages,
                         page, encoder.restart, drawn, lastAssetInvalidationSeq, lastSafety, barEnabled,
                         checkNotNull(lastBoundL31Prefs),
+                        if (paced) VideoReceipt { LockSupport.unpark(thread) } else null,
                     )
                     val queue = writer ?: LatestFrameWriter(::writeLatest) { LockSupport.unpark(thread) }
                         .also { writer = it }
@@ -1653,6 +1714,9 @@ class ClusterCompositorEngine(
                     FrameSchedule.Action.FRAME -> sendFrame(window, sample, active, session)
                 }
             if (!ok) {
+                if (window.mode == ClusterOutputMode.FULL_THEME &&
+                    !CriticalFrames.current(sample, adapter.currentSample(), caps)
+                ) return resample()
                 invalidateOutput()
                 nextRetryAllowedMs = SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
                 return nextRetryAllowedMs
@@ -1951,6 +2015,8 @@ class ClusterCompositorEngine(
                 navTrafficLightItemsHash =
                     if (useNav) computeTrafficLightItemsHash(navSnapshot.trafficLight, nowMs) else 0,
                 navCarModelId = navCarModelId,
+                navChargingFallbackId = if (mode == ClusterOutputMode.FULL_THEME && caps.usesRoadMessages)
+                    NavRoadMessages.chargingFallbackId(state) else 0,
                 driveLabel = if (caps.usesL31SafetyTopBar) L31AuroraWingLogic.driveLabel(state) else "",
                 navCarBodyWord = NavCarSignals.visibleWord(navCarModelId, state.carBodyWord),
                 navWorkingIndicator = NavDriverAssist.visibleIndicator(assist),

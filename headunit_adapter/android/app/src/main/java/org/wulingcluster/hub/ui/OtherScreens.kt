@@ -314,6 +314,7 @@ private fun RenderDiagnostics() {
     val d = stats.delivery
     fun latency(count: Long, p95: Long, p99: Long) = if (count == 0L) "—" else "$p95/$p99 ms"
     val ack = if (d.ackSamples == 0L) "—" else "${d.ackP95Ms} ms"
+    val confirmed = stats.confirmation
     val tier = when (stats.loadTier) { 0 -> "正常"; 1 -> "减载"; else -> "保留关键动态" }
     Text(
         "车况变化至写出  P95/P99（最近 128 次）  ·  $tier\n" +
@@ -322,6 +323,18 @@ private fun RenderDiagnostics() {
             "视频确认 P95 $ack    发送失败 ${d.sendFailures} 次    输入最大间隔 ${d.inputGapPeakMs} ms",
         color = BizColors.TextPrimary, fontSize = 14.sp,
     )
+    if (confirmed.paced || confirmed.timeouts > 0 || confirmed.rejects > 0) {
+        Text(
+            "接收至仪表确认 P95/P99    转向 ${latency(confirmed.turnSamples, confirmed.turnP95Ms, confirmed.turnP99Ms)}    " +
+                "关键车况 ${latency(confirmed.criticalSamples, confirmed.criticalP95Ms, confirmed.criticalP99Ms)}\n" +
+                "逐帧确认 ${if (confirmed.paced) "开启" else "暂停"}    未确认 ${confirmed.outstanding} 帧    " +
+                "已等 ${confirmed.waitingMs} ms    上帧 ${confirmed.lastBytes} B    " +
+                "超时 ${confirmed.timeouts} 次    拒绝 ${confirmed.rejects} 次\n" +
+                "确认 ${"%.1f".format(java.util.Locale.ROOT, stats.confirmedHz)} fps    " +
+                "普通帧上限 ${stats.frameLimit} fps    质量上限 ${stats.qualityLimit}    本秒编码 ${stats.encodes} 次",
+            color = BizColors.TextPrimary, fontSize = 14.sp,
+        )
+    }
     Text(
         "采样 ${stats.windowMs} ms    合成处理 P95/最大 ${stats.frameP95Ms}/${stats.framePeakMs} ms    " +
             "预览峰值 ${stats.previewPeakMs} ms    Java 堆 ${stats.heapMiB} MiB\n" +

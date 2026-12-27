@@ -60,7 +60,7 @@ class F510sNavVisualGeometryTest {
     fun missingUnknownAndConflictingGuidesDoNotInventDirections() {
         for (guide in listOf(
             null, NavGuideData(), NavGuideData(turnIcon = 999), NavGuideData(exitNameInfo = "12B"),
-            NavGuideData(newTurnIcon = 999, turnIcon = 3), NavGuideData(newTurnIcon = 3, turnIcon = 2),
+            NavGuideData(newTurnIcon = 3, turnIcon = 2),
             NavGuideData(turnIcon = 3, roundAboutNum = 2),
             NavGuideData(turnIcon = 8, roundAboutNum = 2),
             NavGuideData(turnIcon = 19, roundAboutNum = 1),
@@ -160,9 +160,16 @@ class F510sNavVisualGeometryTest {
     }
 
     @Test
-    fun ambiguousInvalidOrContradictoryRoadsSuppressAllDirectionCues() {
+    fun oppositeMainRoadStillWinsButUndrawableVectorsKeepTheVerifiedIcon() {
         for (id in listOf(2, 6, 8, 9, 11, 15)) assertEquals(neutral, resolve(id, vector(right)))
         for (id in listOf(3, 7, 9, 11, 15, 19)) assertEquals(neutral, resolve(id, vector(left)))
+        // 非法或同侧支路不能掩盖另一条明确反向的有效主路。
+        val broken = NormalizedManeuverRoad(true, 3, floatArrayOf(0.5f, 1f))
+        assertEquals(neutral, resolve(3, vector(broken, right, left)))
+        assertEquals(neutral, resolve(2, vector(left, left, right)))
+        assertEquals(neutral, resolve(3, vector(uTurnLeftRoad)))
+        assertEquals(neutral, resolve(2, vector(uTurnRightRoad)))
+        val fallback = NavVisualGuidance(NavTurnGlyph.RIGHT, null, -1, 1f)
         for (set in listOf(
             vector(), vector(straight), vector(right, right),
             vector(NormalizedManeuverRoad(false, 3, right.coords)),
@@ -173,7 +180,7 @@ class F510sNavVisualGeometryTest {
             vector(road(0.5f, 1f, 0.5f, 0.5f, 1f, 0.5f, 0.8f, 0.5f)),
             vector(road(0.5f, 1f, 0.5f, 0.5f, 0.8f, 0.5f, 0.8f, 1f)),
             vector(road(0.5f, 1f, 0.5f, 0.3f, 0.7f, 0.3f, 0.9f, 0.7f)),
-        )) assertEquals(neutral, resolve(3, set))
+        )) assertEquals(fallback, resolve(3, set))
     }
 
     @Test
@@ -222,9 +229,18 @@ class F510sNavVisualGeometryTest {
     @Test
     fun straightFallbackRequiresUnambiguousIcons() {
         val ambiguous = vector(straight, straight)
+        // 未知编号没有方向含义。同一帧的另一已知编号仍可使用，但所有已知冲突均中性。
+        for (guide in listOf(
+            NavGuideData(turnIcon = 9, newTurnIcon = 999), NavGuideData(turnIcon = 999, newTurnIcon = 20),
+        )) {
+            assertEquals(NavTurnGlyph.STRAIGHT, geometry.resolveVisualGuidance(guide, ambiguous).glyph)
+            assertEquals(neutral, geometry.resolveVisualGuidance(guide, vector(right)))
+        }
+        val legacy = NavGuideData(turnIcon = 3, newTurnIcon = 999)
+        assertEquals(NavTurnGlyph.RIGHT, geometry.resolveVisualGuidance(legacy, null).glyph)
+        assertEquals(neutral, geometry.resolveVisualGuidance(legacy, vector(left)))
         for (guide in listOf(
             null, NavGuideData(), NavGuideData(turnIcon = 999),
-            NavGuideData(turnIcon = 9, newTurnIcon = 999), NavGuideData(turnIcon = 999, newTurnIcon = 20),
             NavGuideData(turnIcon = 3, newTurnIcon = 9), NavGuideData(turnIcon = 20, newTurnIcon = 8),
             NavGuideData(turnIcon = 9, roundAboutNum = 1),
         )) {

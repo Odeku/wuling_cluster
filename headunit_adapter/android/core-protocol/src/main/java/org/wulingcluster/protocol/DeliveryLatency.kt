@@ -106,6 +106,7 @@ internal class DeliveryMonitor {
         val seq: Int,
         val critical: Edge?,
         val turn: Edge?,
+        val issuedAt: Long,
     ) {
         val requestAck get() = critical != null || turn != null
     }
@@ -115,7 +116,18 @@ internal class DeliveryMonitor {
     private var critical = Channel<CriticalKey>()
     private var turns = Channel<Long>()
     private var ack = Window()
-    private val awaiting = LinkedHashMap<Int, Long>()
+    private val awaiting = LinkedHashMap<Int, Write>()
+    private var criticalConfirmed = Window()
+    private var turnConfirmed = Window()
+    private var lastAckMs = 0L
+    private var ackAt = 0L
+    private var confirmed = 0L
+
+    fun confirmation() = ConfirmationStats(
+        criticalConfirmed.sorted().percentile(95), criticalConfirmed.sorted().percentile(99),
+        turnConfirmed.sorted().percentile(95), turnConfirmed.sorted().percentile(99),
+        criticalConfirmed.count, turnConfirmed.count, lastAckMs, ackAt, confirmed,
+    )
     private var failures = 0L
     private var previousInput: Long? = null
     private var gapPeak = 0L
@@ -126,6 +138,10 @@ internal class DeliveryMonitor {
         critical = Channel()
         turns = Channel()
         ack = Window()
+        criticalConfirmed = Window()
+        turnConfirmed = Window()
+        lastAckMs = 0L
+        ackAt = 0L
         awaiting.clear()
         previousInput = null
         gapPeak = 0
@@ -151,10 +167,11 @@ internal class DeliveryMonitor {
             session, sample.generation, seq,
             if (valid) critical.claim(sample.criticalKey, tick) else null,
             if (valid) turns.claim(sample.state.lampWord1 and TURN_BITS, tick) else null,
+            now,
         )
         if (valid && (wantAck || write.requestAck)) {
             if (awaiting.size >= 64) awaiting.remove(awaiting.keys.first())
-            awaiting[seq] = now
+            awaiting[seq] = write
         }
         return write
     }
@@ -170,7 +187,13 @@ internal class DeliveryMonitor {
     fun acknowledge(session: Int, seq: Int, ok: Boolean, now: Long) {
         if (this.session != session) return
         val sent = awaiting.remove(seq) ?: return
-        if (ok) ack.record(now - sent)
+        if (!ok) return
+        confirmed++
+        ackAt = now
+        lastAckMs = (now - sent.issuedAt).coerceAtLeast(0L)
+        ack.record(lastAckMs)
+        sent.critical?.let { criticalConfirmed.record((now - it.since).coerceAtLeast(0L)) }
+        sent.turn?.let { turnConfirmed.record((now - it.since).coerceAtLeast(0L)) }
     }
 
     private fun LongArray.percentile(p: Int) = if (isEmpty()) 0L else this[(size * p - 1) / 100]

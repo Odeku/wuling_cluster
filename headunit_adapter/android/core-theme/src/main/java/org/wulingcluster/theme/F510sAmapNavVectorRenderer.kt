@@ -466,7 +466,6 @@ object F510sAmapNavVectorLogic {
 
         val offsetX = (span - spanX) * 0.5f
         val offsetY = (span - spanY) * 0.5f
-        val hasAnyMain = (0 until roadLimit).any { idx -> data.roads[idx].roadUsage != 0 }
         val normalized = ArrayList<NormalizedManeuverRoad>(validRoadCount)
         for (i in 0 until roadLimit) {
             val road: NavManeuverRoad = data.roads[i]
@@ -480,7 +479,8 @@ object F510sAmapNavVectorLogic {
             }
             normalized.add(
                 NormalizedManeuverRoad(
-                    isMain = if (hasAnyMain) road.roadUsage != 0 else true,
+                    // 未标主路时，不能把所有支路都当作与当前转向相冲突的主路。
+                    isMain = road.roadUsage != 0,
                     pointCount = pairCount,
                     coords = coords,
                 ),
@@ -930,7 +930,7 @@ internal class NavRoadMotionController {
  * - 硬裁剪 `[380, 104, 900, 418)` 且所有内部自绘组件硬锁定在 `y <= 406`（留 12px 呼吸带 0 侵入）；
  * - 主指令与信号灯 + 随后、限速与事件 + 全宽 496px 道路与居中车模 + 单行底栏。
  */
-internal class F510sAmapNavVectorRenderer {
+internal class F510sAmapNavVectorRenderer(showRoadMessages: Boolean = false) {
     private companion object {
         const val FULLBLEED_WIDTH = 1280f
         const val FULLBLEED_HEIGHT = 480f
@@ -944,6 +944,8 @@ internal class F510sAmapNavVectorRenderer {
     private val style = F510sNavVisualStyle()
     private val assets = F510sNavVectorAssets(style)
     private val road = F510sNavRoadCanvas(style, assets)
+    // 仅官方导航开启；独立车道、导航组件和自绘主题继续由编辑器自由组合弹窗组件。
+    private val messages = if (showRoadMessages) NavRoadMessageCanvas() else null
     private val visualFrame = ThemeVisualFrame()
     private val widgets = F510sNavWidgets(style, assets)
     private val motionController = NavRoadMotionController()
@@ -968,13 +970,7 @@ internal class F510sAmapNavVectorRenderer {
         }
     }
 
-    private var lastVector: NavManeuverVectorData? = null
-    private var normalized: NormalizedManeuverSet? = null
-    private var lastIcon = -1
-    private var lastLegacy = -1
-    private var lastRound = -1
-    private var lastExit = false
-    private var decision: NavVisualGuidance? = null
+    private val directions = NavDirectionResolver()
     private var lastDistance = Int.MIN_VALUE
     private var distance = logic.formatDistance(0)
 
@@ -985,13 +981,7 @@ internal class F510sAmapNavVectorRenderer {
     }
 
     fun clearCache() {
-        lastVector = null
-        normalized = null
-        decision = null
-        lastIcon = -1
-        lastLegacy = -1
-        lastRound = -1
-        lastExit = false
+        directions.clear()
         lastDistance = Int.MIN_VALUE
         motionController.reset()
         laneLayout.reset()
@@ -1048,6 +1038,7 @@ internal class F510sAmapNavVectorRenderer {
                 canvas.clipRect(logic.STAGE_LEFT, logic.STAGE_TOP, logic.STAGE_RIGHT, logic.STAGE_BOTTOM)
                 canvas.clipRect(logic.STAGE_LEFT, logic.STAGE_TOP, logic.STAGE_RIGHT, logic.SAFE_BOTTOM)
             }
+            val notice = messages?.takeIf { vehicleState != null && !roadOnly && !fullBleed }
             val stage = canvas.save()
             try {
                 style.prepare(palette, driveMode)
@@ -1092,13 +1083,16 @@ internal class F510sAmapNavVectorRenderer {
                     }
                     return
                 }
+                val messageBottom = if (notice != null && vehicleState != null)
+                    notice.prepare(vehicleState, laneLayout.hasProtocolData) else logic.ROAD_TOP
                 drawModeLabel(canvas, logic.resolveModeChipText(snap))
                 if (mode == NavMode.STANDBY) {
                     displayLight.reset()
                     drawStandby(canvas, snap)
                 } else {
                     val hasLight = logic.resolveDisplayTrafficLight(snap.trafficLight, visual, mode, nowElapsedMs, displayLight)
-                    road.draw(canvas, logic.ROAD_TOP, mode == NavMode.CRUISE, visual, laneLayout, motion, snap.location)
+                    road.draw(canvas, logic.ROAD_TOP, mode == NavMode.CRUISE, visual, laneLayout, motion,
+                        snap.location, warningBottomY = messageBottom)
                     if (visual != null) {
                         drawTurnHeader(canvas, snap, visual, hasLight)
                         widgets.drawFooter(canvas, snap, nowElapsedMs)
@@ -1114,10 +1108,13 @@ internal class F510sAmapNavVectorRenderer {
                 canvas.restoreToCount(stage)
                 paint.style = Paint.Style.FILL
                 paint.color = palette.m5.chip
-                rect.set(464f, 226f, 816f, 286f)
+                // 高德数据异常也要保留独立的原车提示，不能沿用上一帧。
+                if (notice != null && vehicleState != null) notice.prepare(vehicleState, lanes = false)
+                rect.set(464f, 172f, 816f, 232f)
                 canvas.drawRoundRect(rect, 30f, 30f, paint)
-                canvas.drawText("导航数据暂不可用", 640f, 262f, style.text(18f, palette.m5.ink, true, Paint.Align.CENTER))
+                canvas.drawText("导航数据暂不可用", 640f, 208f, style.text(18f, palette.m5.ink, true, Paint.Align.CENTER))
             }
+            notice?.draw(canvas, palette.m5)
         } finally {
             canvas.restoreToCount(saved)
         }
@@ -1176,33 +1173,8 @@ internal class F510sAmapNavVectorRenderer {
         canvas.drawText(style.fit(snap.guide?.curRoadName.orEmpty(), width), x, logic.CRUISE_ROAD_BASELINE, title)
     }
 
-    /** 只在拓扑或指令变化时做一次方向裁决；距离、倒计时刷新不重建 30426。 */
-    private fun guidance(snap: ClusterNavSnapshot, now: Long): NavVisualGuidance {
-        val guide = snap.guide
-        val vector = snap.maneuverVector?.takeIf {
-            (it.routeEpoch == 0L || snap.routeEpoch == 0L || it.routeEpoch == snap.routeEpoch) &&
-                (it.expiresAtElapsedMs <= 0L || now < it.expiresAtElapsedMs)
-        }
-        val old = lastVector
-        val changed = !F510sNavVisualGeometry.isSameManeuverCache(old, vector)
-        if (changed) {
-            normalized = logic.normalizeManeuverVector(vector)
-            lastVector = vector
-        }
-        val icon = guide?.newTurnIcon ?: -1
-        val legacy = guide?.turnIcon ?: -1
-        val round = guide?.roundAboutNum ?: 0
-        val exit = !guide?.exitNameInfo.isNullOrBlank()
-        val cached = decision
-        if (!changed && cached != null && lastIcon == icon && lastLegacy == legacy &&
-            lastRound == round && lastExit == exit
-        ) return cached
-        lastIcon = icon
-        lastLegacy = legacy
-        lastRound = round
-        lastExit = exit
-        return F510sNavVisualGeometry.resolveVisualGuidance(guide, normalized).also { decision = it }
-    }
+    private fun guidance(snap: ClusterNavSnapshot, now: Long): NavVisualGuidance =
+        directions.resolve(snap, now)
 
     private fun drawTurnHeader(
         canvas: Canvas,

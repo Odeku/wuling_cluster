@@ -66,8 +66,13 @@ internal class LatestFrameWriter<T : Any>(
     }
 
     /** The returned payload is valid until the next offer, even if a new write starts now. */
-    fun poll(): Completion<T>? = lock.withLock {
+    fun poll(): Completion<T>? = pollWhenSent { true }
+
+    /** Leave a successful write and its borrowed bytes reserved until the receiver responds.
+     * The predicate can only inspect local flags. Failures must always be drained. */
+    fun pollWhenSent(readyToRelease: (T) -> Boolean): Completion<T>? = lock.withLock {
         val done = completed ?: return null
+        if (done.result == Result.SENT && !readyToRelease(done.ticket)) return null
         if (done.result == Result.FAILED) pending = null
         completed = null
         ready.signal()

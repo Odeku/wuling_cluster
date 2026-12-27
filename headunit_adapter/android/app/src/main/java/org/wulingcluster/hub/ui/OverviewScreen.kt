@@ -36,17 +36,22 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.roundToInt
 import kotlinx.coroutines.*
 import org.wulingcluster.hub.ClusterHubRuntime as Hub
 import org.wulingcluster.hub.AssetClusterIconProvider
 import org.wulingcluster.hub.NavPreview
 import org.wulingcluster.hub.music.online.OnlineMusicPhase
+import org.wulingcluster.protocol.ClusterLinkSnapshot
 import org.wulingcluster.protocol.ClusterOutputMode
 import org.wulingcluster.protocol.Xg10Protocol
 import java.util.Locale
 import org.wulingcluster.sdk.L31ColorTone
 import org.wulingcluster.sdk.L31Constants
+import org.wulingcluster.sdk.L31MusicSnapshot
 import org.wulingcluster.sdk.L31SubPanelMode
 import org.wulingcluster.sdk.NavConnectionState
 import org.wulingcluster.sdk.NavMode
@@ -208,7 +213,7 @@ fun HubRootShell() {
                 OverviewScreen({ route = "library" }, { route = "settings" }) { open(it, false) }
             "library" -> ThemeLibrary({ route = "home" }, ::open)
             "studio" -> {
-                val list by Hub.themes.collectAsState()
+                val list by Hub.themes.collectWhileStarted()
                 val initial = list.find { it.manifest.id == project }
                 if (initial != null && !repo.protected(project))
                     key(project) {
@@ -259,55 +264,46 @@ internal fun CompactChip(
     }
 }
 
+/** Only collect while visible. High-rate feeds can compare just the fields drawn by this control. */
 @Composable
-private fun OverviewScreen(
-    library: () -> Unit,
-    settings: () -> Unit,
-    edit: (ThemePackage) -> Unit,
-) {
-    val active by Hub.activeTheme.collectAsState()
-    val link by Hub.link.collectAsState()
-    val vehicle by Hub.vehicle.collectAsState()
-    val mode by Hub.outputMode.collectAsState()
-    val layers by Hub.videoLayers.collectAsState()
-    val navSnapshot by Hub.navSnapshot.collectAsState()
-    val fullWidthNavPreview by Hub.fullWidthNavPreview.collectAsState()
-    val showAllIconsPreview by Hub.showAllIconsPreview.collectAsState()
-    val l31Prefs by Hub.l31VisualPrefs.collectAsState()
-    val music by Hub.musicSnapshot.collectAsState()
-    val onlineMusic by Hub.onlineMusicStatus.collectAsState()
-    val context = LocalContext.current
-    val isNavVector = active?.let { Hub.isNavVectorTheme(it) } == true
-    val showL31Panel = active?.let { Hub.supportsL31VisualPrefs(it) } == true
-    var nowElapsedMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    BackHandler(fullWidthNavPreview) { Hub.setFullWidthNavPreview(false) }
-    DisposableEffect(Unit) {
-        Hub.setPreviewListenerActive(true)
-        onDispose {
-            Hub.setFullWidthNavPreview(false)
-            Hub.setPreviewListenerActive(false)
+internal fun <T> StateFlow<T>.collectWhileStarted(
+    equivalent: ((T, T) -> Boolean)? = null,
+): State<T> {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val source = this
+    // Seed once per source. repeatOnLifecycle below is the only ongoing subscription.
+    val initial = remember(source) { source.value }
+    return produceState(initial, source, lifecycle, equivalent) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val updates = if (equivalent == null) source else source.distinctUntilChanged(equivalent)
+            updates.collect { value = it }
         }
     }
-    val owner = LocalLifecycleOwner.current
-    DisposableEffect(owner) {
-        val observer = LifecycleEventObserver { source, _ ->
-            Hub.compositor.setPreviewVisible(
-                source.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-            )
-        }
-        owner.lifecycle.addObserver(observer)
-        onDispose {
-            owner.lifecycle.removeObserver(observer)
-            Hub.compositor.setPreviewVisible(false)
-        }
+}
+
+internal fun sameOverviewLink(a: ClusterLinkSnapshot, b: ClusterLinkSnapshot) =
+    a.port10010Connected == b.port10010Connected && a.animDone == b.animDone &&
+        a.vehicleFresh == b.vehicleFresh && a.allowDisp == b.allowDisp && a.dispMode == b.dispMode &&
+        a.deviceInfo.modelId == b.deviceInfo.modelId && a.deviceInfo.displayName == b.deviceInfo.displayName
+
+internal fun sameOverviewLamps(a: StandardVehicleState, b: StandardVehicleState) =
+    a.modelId == b.modelId && a.activeLamps == b.activeLamps &&
+        a.adasCollisionState == b.adasCollisionState && a.hdcState == b.hdcState &&
+        a.brakeRedActive == b.brakeRedActive &&
+        a.driverAssist?.workingIndicator == b.driverAssist?.workingIndicator &&
+        a.driverAssist?.setSpeedKmh == b.driverAssist?.setSpeedKmh
+
+internal fun sameOverviewMusic(a: L31MusicSnapshot, b: L31MusicSnapshot) =
+    a.bridgeAvailable == b.bridgeAvailable && a.hasTrack == b.hasTrack &&
+        a.title == b.title && a.unavailableReason == b.unavailableReason
+
+@Composable
+private fun OverviewLamps(link: ClusterLinkSnapshot) {
+    if (!link.vehicleFresh) {
+        Text("等待实时车况", color = BizColors.TextSecondary, fontSize = 14.sp)
+        return
     }
-    LaunchedEffect(fullWidthNavPreview, navSnapshot.trafficLight) {
-        if (!fullWidthNavPreview || navSnapshot.trafficLight == null) return@LaunchedEffect
-        while (isActive) {
-            nowElapsedMs = SystemClock.elapsedRealtime()
-            delay(1000L)
-        }
-    }
+    val vehicle by Hub.vehicle.collectWhileStarted(::sameOverviewLamps)
     val live = link.matches(vehicle)
     val activeLampEntries = remember(
         live, vehicle.activeLamps, vehicle.adasCollisionState, vehicle.hdcState,
@@ -331,6 +327,98 @@ private fun OverviewScreen(
             }
         }
     }
+    val info = when {
+        !live -> "等待实时车况"
+        activeLampEntries.isEmpty() -> "当前无点亮信号"
+        else -> "实时信号  ${activeLampEntries.size}"
+    }
+    Text(info, color = BizColors.TextSecondary, fontSize = 14.sp)
+    activeLampEntries.forEach { (label, tint) -> IndicatorPill(label, tint) }
+}
+
+@Composable
+private fun OverviewMusic() {
+    val music by Hub.musicSnapshot.collectWhileStarted(::sameOverviewMusic)
+    val musicLabel = when {
+        music.bridgeAvailable && music.hasTrack -> music.title.ifBlank { "已连接" }
+        music.bridgeAvailable -> "已连接 · 无曲目"
+        music.unavailableReason == "signature_mismatch" -> "签名不匹配"
+        music.unavailableReason == "protocol_mismatch" -> "协议不匹配"
+        music.unavailableReason == "permission_denied" -> "权限被拒"
+        else -> "未连接"
+    }
+    val musicFg = when {
+        music.bridgeAvailable -> BizColors.Ok
+        music.unavailableReason == "signature_mismatch" ||
+            music.unavailableReason == "permission_denied" -> BizColors.Danger
+        else -> BizColors.TextSecondary
+    }
+    val musicBg = when {
+        music.bridgeAvailable -> BizColors.OkSoft
+        music.unavailableReason == "signature_mismatch" ||
+            music.unavailableReason == "permission_denied" -> BizColors.DangerSoft
+        else -> BizColors.CardSub
+    }
+    Text("音乐桥", color = BizColors.TextSecondary, fontSize = 13.sp)
+    BizPill(musicLabel, fg = musicFg, bg = musicBg, border = musicFg)
+    if (!music.bridgeAvailable) {
+        CompactChip("重连音乐") {
+            Hub.reconnectMusicBridgeNow()
+        }
+    }
+}
+
+@Composable
+private fun OverviewFps() {
+    val link by Hub.link.collectWhileStarted { a, b -> a.outputFps == b.outputFps }
+    Text("输出 %.1f FPS".format(Locale.US, link.outputFps), color = BizColors.TextSecondary, fontSize = 13.sp)
+}
+
+@Composable
+private fun OverviewScreen(
+    library: () -> Unit,
+    settings: () -> Unit,
+    edit: (ThemePackage) -> Unit,
+) {
+    val active by Hub.activeTheme.collectWhileStarted()
+    val link by Hub.link.collectWhileStarted(::sameOverviewLink)
+    val mode by Hub.outputMode.collectWhileStarted()
+    val waitingExternalVideo = if (mode == ClusterOutputMode.FULL_THEME) false else {
+        val layers by Hub.videoLayers.collectWhileStarted { a, b ->
+            a.any { it.spec.visible && it.spec.alpha > 0 } == b.any { it.spec.visible && it.spec.alpha > 0 }
+        }
+        layers.none { it.spec.visible && it.spec.alpha > 0 }
+    }
+    val fullWidthNavPreview by Hub.fullWidthNavPreview.collectWhileStarted()
+    val context = LocalContext.current
+    val isNavVector = active?.let { Hub.isNavVectorTheme(it) } == true
+    val showL31Panel = active?.let { Hub.supportsL31VisualPrefs(it) } == true
+    BackHandler(fullWidthNavPreview) { Hub.setFullWidthNavPreview(false) }
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        var visible = false
+        var restoreFullWidth = false
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    visible = true
+                    Hub.setPreviewListenerActive(true)
+                    if (restoreFullWidth) Hub.setFullWidthNavPreview(true)
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    visible = false
+                    restoreFullWidth = Hub.fullWidthNavPreview.value
+                    Hub.setPreviewListenerActive(false)
+                }
+                else -> Unit
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            if (visible) Hub.setPreviewListenerActive(false)
+        }
+    }
     val scope = rememberCoroutineScope()
     val notice = rememberNotice()
     val profile = Hub.platform.profile
@@ -339,7 +427,7 @@ private fun OverviewScreen(
             !link.port10010Connected -> "等待仪表"
             !link.animDone -> "仪表启动中"
             !link.vehicleFresh -> "车况失效 · 已暂停投屏"
-            mode != ClusterOutputMode.FULL_THEME && layers.none { it.spec.visible && it.spec.alpha > 0 } ->
+            waitingExternalVideo ->
                 "等待视频 · 原车仪表"
             link.dispMode == 1 -> "欢迎画面"
             link.dispMode in 2..4 -> "投屏中"
@@ -373,12 +461,8 @@ private fun OverviewScreen(
             FullWidthNavPreviewContent(
                 previewWidth = profile.width,
                 previewHeight = profile.height,
-                navSnapshot = navSnapshot,
-                nowElapsedMs = nowElapsedMs,
                 linkVehicleBlocked = link.port10010Connected && !link.vehicleFresh,
-                waitingExternalVideo =
-                    mode != ClusterOutputMode.FULL_THEME &&
-                        layers.none { it.spec.visible && it.spec.alpha > 0 },
+                waitingExternalVideo = waitingExternalVideo,
                 onRequestSync = {
                     Hub.requestNavInitialSync()
                     notice("已请求主动拉取官方高德 9.5 协议")
@@ -398,6 +482,8 @@ private fun OverviewScreen(
             )
             return@Column
         }
+        val showAllIconsPreview by Hub.showAllIconsPreview.collectWhileStarted()
+        val onlineMusic by Hub.onlineMusicStatus.collectWhileStarted()
         Column(
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 36.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -426,21 +512,15 @@ private fun OverviewScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        val info = when {
-                            !live -> "等待实时车况"
-                            activeLampEntries.isEmpty() -> "当前无点亮信号"
-                            else -> "实时信号  ${activeLampEntries.size}"
-                        }
-                        Text(info, color = BizColors.TextSecondary, fontSize = 14.sp)
-                        activeLampEntries.forEach { (label, tint) -> IndicatorPill(label, tint) }
+                        OverviewLamps(link)
                         Spacer(Modifier.width(2.dp))
-                        when {
-                            !onlineMusic.permissionGranted -> {
-                                CompactChip("开启第三方歌词") {
-                                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                                }
+                        if (!onlineMusic.permissionGranted) {
+                            CompactChip("开启第三方歌词") {
+                                context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                             }
-                            onlineMusic.usingStandard -> {
+                        }
+                        when {
+                            onlineMusic.usingStandard || onlineMusic.usingVendor -> {
                                 when (onlineMusic.phase) {
                                     OnlineMusicPhase.LOADING -> BizPill("歌词匹配中", fg = BizColors.TextSecondary, bg = BizColors.CardSub, border = BizColors.CardSub)
                                     OnlineMusicPhase.READY -> BizPill("在线歌词 · ${onlineMusic.provider}", fg = BizColors.Ok, bg = BizColors.OkSoft, border = BizColors.Ok)
@@ -449,7 +529,7 @@ private fun OverviewScreen(
                                     OnlineMusicPhase.IDLE -> Unit
                                 }
                             }
-                            else -> BizPill("第三方歌词已授权", fg = BizColors.TextSecondary, bg = BizColors.CardSub, border = BizColors.CardSub)
+                            onlineMusic.permissionGranted -> BizPill("第三方歌词已授权", fg = BizColors.TextSecondary, bg = BizColors.CardSub, border = BizColors.CardSub)
                         }
                     }
                     Row(
@@ -470,6 +550,7 @@ private fun OverviewScreen(
                 }
             }
             if (showL31Panel) {
+                val l31Prefs by Hub.l31VisualPrefs.collectWhileStarted()
                 BizCard(Modifier.fillMaxWidth()) {
                     Column(
                         Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
@@ -519,7 +600,7 @@ private fun OverviewScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("输出 %.1f FPS".format(Locale.US, link.outputFps), color = BizColors.TextSecondary, fontSize = 13.sp)
+                            OverviewFps()
                             CompactChip("存原图") {
                                 val captureName =
                                     when {
@@ -542,48 +623,18 @@ private fun OverviewScreen(
                                 }
                             }
                             Spacer(Modifier.width(6.dp))
-                            val musicLabel = when {
-                                music.bridgeAvailable && music.hasTrack -> music.title.ifBlank { "已连接" }
-                                music.bridgeAvailable -> "已连接 · 无曲目"
-                                music.unavailableReason == "signature_mismatch" -> "签名不匹配"
-                                music.unavailableReason == "protocol_mismatch" -> "协议不匹配"
-                                music.unavailableReason == "permission_denied" -> "权限被拒"
-                                else -> "未连接"
-                            }
-                            val musicFg = when {
-                                music.bridgeAvailable -> BizColors.Ok
-                                music.unavailableReason == "signature_mismatch" ||
-                                    music.unavailableReason == "permission_denied" -> BizColors.Danger
-                                else -> BizColors.TextSecondary
-                            }
-                            val musicBg = when {
-                                music.bridgeAvailable -> BizColors.OkSoft
-                                music.unavailableReason == "signature_mismatch" ||
-                                    music.unavailableReason == "permission_denied" -> BizColors.DangerSoft
-                                else -> BizColors.CardSub
-                            }
-                            Text("音乐桥", color = BizColors.TextSecondary, fontSize = 13.sp)
-                            BizPill(musicLabel, fg = musicFg, bg = musicBg, border = musicFg)
-                            if (!music.bridgeAvailable) {
-                                CompactChip("重连音乐") {
-                                    Hub.reconnectMusicBridgeNow()
-                                }
-                            }
+                            OverviewMusic()
                         }
                     }
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 if (link.port10010Connected && !link.vehicleFresh) Title("等待新车况，仪表暂停投屏")
-                else if (
-                    mode != ClusterOutputMode.FULL_THEME &&
-                        layers.none { it.spec.visible && it.spec.alpha > 0 }
-                )
-                    Title("等待外部视频，收到新画面后自动恢复")
+                else if (waitingExternalVideo) Title("等待外部视频，收到新画面后自动恢复")
                 else {
-                    // 用原始分辨率显示细小灯位。图标全览层只叠加在本机 Surface。
-                    key(isNavVector || showAllIconsPreview) {
-                        LivePreview(profile.width, profile.height, fullResolution = isNavVector || showAllIconsPreview)
+                    // Only the icon inspection layer and the 1:1 view need native resolution.
+                    key(profile.width, profile.height, showAllIconsPreview) {
+                        LivePreview(profile.width, profile.height, fullResolution = showAllIconsPreview)
                     }
                 }
             }
@@ -597,7 +648,7 @@ private fun OverviewScreen(
                         listOf("全屏主题", "局部开窗", "HUD 叠加")[option.ordinal],
                         selected = mode == option,
                     ) {
-                        if (option != ClusterOutputMode.FULL_THEME && layers.none { it.spec.visible })
+                        if (option != ClusterOutputMode.FULL_THEME && Hub.videoLayers.value.none { it.spec.visible })
                             notice("请先在「设置 · 外部应用」接入视频")
                         else scope.launch(Dispatchers.IO) { Hub.setOutputMode(option) }
                     }
@@ -716,36 +767,12 @@ private fun NavPanelDialog(initial: NavPanelSettings, close: () -> Unit) {
 private fun FullWidthNavPreviewContent(
     previewWidth: Int,
     previewHeight: Int,
-    navSnapshot: org.wulingcluster.sdk.ClusterNavSnapshot,
-    nowElapsedMs: Long,
     linkVehicleBlocked: Boolean,
     waitingExternalVideo: Boolean,
     onRequestSync: () -> Unit,
     onDumpPng: () -> Unit,
     onExit: () -> Unit,
 ) {
-    val diag = navSnapshot.diagnostics
-    val (connFg, connBg) = when (diag.connectionState) {
-        NavConnectionState.READY -> BizColors.Ok to BizColors.OkSoft
-        NavConnectionState.BINDING, NavConnectionState.REGISTERING -> BizColors.Accent to BizColors.AccentSoft
-        NavConnectionState.BACKOFF -> BizColors.Warn to BizColors.WarnSoft
-        NavConnectionState.STOPPED -> BizColors.TextSecondary to BizColors.CardSub
-    }
-    val guide = navSnapshot.guide
-    val roadText = guide?.curRoadName?.ifBlank { "-" } ?: "-"
-    val nextDistText = formatNavDistance(guide?.segRemainDis ?: 0)
-    val laneCount = if (navSnapshot.lanes?.enabled == true) navSnapshot.lanes?.items?.size ?: 0 else 0
-    val lightText = formatTrafficLightSummary(navSnapshot.trafficLight, nowElapsedMs)
-    val safetyText = navSnapshot.safetyAlert?.takeIf { it.isValidAt(nowElapsedMs) }?.let {
-        formatNavDistance(it.distanceMeters)
-    }
-    val modeText = when (navSnapshot.mode) {
-        NavMode.NAVIGATING -> "NAVIGATING"
-        NavMode.CRUISE -> "CRUISE"
-        NavMode.STANDBY -> "STANDBY"
-    }
-    val protoSummaryText = formatCoreProtocolSummary(diag.seenProtocolIds)
-
     Column(
         Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -779,23 +806,7 @@ private fun FullWidthNavPreviewContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("官方高德 9.5", color = BizColors.TextSecondary, fontSize = 13.sp)
-                    BizPill("AIDL ${diag.connectionState.name}", fg = connFg, bg = connBg, border = connFg)
-                    BizPill("AIDL ${diag.aidlPackets} / 广播 ${diag.broadcastPackets}")
-                    BizPill(protoSummaryText)
-                    BizPill(
-                        if (navSnapshot.isSimulation) "$modeText · 模拟" else modeText,
-                        fg = if (navSnapshot.mode == NavMode.NAVIGATING) BizColors.Accent else BizColors.TextPrimary,
-                        bg = if (navSnapshot.mode == NavMode.NAVIGATING) BizColors.AccentSoft else BizColors.CardSub,
-                        border = if (navSnapshot.mode == NavMode.NAVIGATING) BizColors.Accent else BizColors.Border,
-                    )
-                    Text("路名 $roadText", color = BizColors.TextPrimary, fontSize = 13.sp, maxLines = 1)
-                    Text("下转 $nextDistText", color = BizColors.TextPrimary, fontSize = 13.sp, maxLines = 1)
-                    Text("车道 $laneCount", color = BizColors.TextPrimary, fontSize = 13.sp, maxLines = 1)
-                    Text("红绿灯 $lightText", color = BizColors.TextPrimary, fontSize = 13.sp, maxLines = 1)
-                    if (safetyText != null) {
-                        Text("设施 $safetyText", color = BizColors.Warn, fontSize = 13.sp, maxLines = 1)
-                    }
+                    FullWidthNavSummary()
                 }
                 Row(
                     Modifier.fillMaxWidth(),
@@ -815,6 +826,63 @@ private fun FullWidthNavPreviewContent(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FullWidthNavSummary() {
+    val navSnapshot by Hub.navSnapshot.collectWhileStarted()
+    val light = navSnapshot.trafficLight
+    val safety = navSnapshot.safetyAlert
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val nowElapsedMs by produceState(SystemClock.elapsedRealtime(), lifecycle, light, safety) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                val now = SystemClock.elapsedRealtime()
+                value = now
+                if (light?.hasAnyActiveItem(now) != true && safety?.isValidAt(now) != true) break
+                delay(1000L)
+            }
+        }
+    }
+    val diag = navSnapshot.diagnostics
+    val (connFg, connBg) = when (diag.connectionState) {
+        NavConnectionState.READY -> BizColors.Ok to BizColors.OkSoft
+        NavConnectionState.BINDING, NavConnectionState.REGISTERING -> BizColors.Accent to BizColors.AccentSoft
+        NavConnectionState.BACKOFF -> BizColors.Warn to BizColors.WarnSoft
+        NavConnectionState.STOPPED -> BizColors.TextSecondary to BizColors.CardSub
+    }
+    val guide = navSnapshot.guide
+    val roadText = guide?.curRoadName?.ifBlank { "-" } ?: "-"
+    val nextDistText = formatNavDistance(guide?.segRemainDis ?: 0)
+    val laneCount = if (navSnapshot.lanes?.enabled == true) navSnapshot.lanes?.items?.size ?: 0 else 0
+    val lightText = formatTrafficLightSummary(navSnapshot.trafficLight, nowElapsedMs)
+    val safetyText = navSnapshot.safetyAlert?.takeIf { it.isValidAt(nowElapsedMs) }?.let {
+        formatNavDistance(it.distanceMeters)
+    }
+    val modeText = when (navSnapshot.mode) {
+        NavMode.NAVIGATING -> "NAVIGATING"
+        NavMode.CRUISE -> "CRUISE"
+        NavMode.STANDBY -> "STANDBY"
+    }
+    val protoSummaryText = formatCoreProtocolSummary(diag.seenProtocolIds)
+
+    Text("官方高德 9.5", color = BizColors.TextSecondary, fontSize = 13.sp)
+    BizPill("AIDL ${diag.connectionState.name}", fg = connFg, bg = connBg, border = connFg)
+    BizPill("AIDL ${diag.aidlPackets} / 广播 ${diag.broadcastPackets}")
+    BizPill(protoSummaryText)
+    BizPill(
+        if (navSnapshot.isSimulation) "$modeText · 模拟" else modeText,
+        fg = if (navSnapshot.mode == NavMode.NAVIGATING) BizColors.Accent else BizColors.TextPrimary,
+        bg = if (navSnapshot.mode == NavMode.NAVIGATING) BizColors.AccentSoft else BizColors.CardSub,
+        border = if (navSnapshot.mode == NavMode.NAVIGATING) BizColors.Accent else BizColors.Border,
+    )
+    Text("路名 $roadText", color = BizColors.TextPrimary, fontSize = 13.sp, maxLines = 1)
+    Text("下转 $nextDistText", color = BizColors.TextPrimary, fontSize = 13.sp, maxLines = 1)
+    Text("车道 $laneCount", color = BizColors.TextPrimary, fontSize = 13.sp, maxLines = 1)
+    Text("红绿灯 $lightText", color = BizColors.TextPrimary, fontSize = 13.sp, maxLines = 1)
+    if (safetyText != null) {
+        Text("设施 $safetyText", color = BizColors.Warn, fontSize = 13.sp, maxLines = 1)
     }
 }
 
@@ -866,10 +934,18 @@ private fun formatNavDistance(meters: Int): String = when {
     else -> "${meters}m"
 }
 
+internal fun previewBufferSize(
+    width: Int, height: Int, viewWidth: Int, viewHeight: Int, fullResolution: Boolean,
+): Pair<Int, Int> {
+    if (fullResolution) return width to height
+    val scale = minOf(1.0, viewWidth.toDouble() / width, viewHeight.toDouble() / height)
+    return (width * scale).roundToInt().coerceAtLeast(1) to (height * scale).roundToInt().coerceAtLeast(1)
+}
+
 @Composable
-private fun LivePreview(width: Int, height: Int, fullResolution: Boolean = false) {
-    val bufferWidth = if (fullResolution) width else width / 2
-    val bufferHeight = if (fullResolution) height else height / 2
+private fun LivePreview(width: Int, height: Int, fullResolution: Boolean) {
+    val nativeWidth = width
+    val nativeHeight = height
     AndroidView(
         modifier =
             Modifier.aspectRatio(width.toFloat() / height)
@@ -880,16 +956,23 @@ private fun LivePreview(width: Int, height: Int, fullResolution: Boolean = false
                 surfaceTextureListener =
                     object : TextureView.SurfaceTextureListener {
                         private var output: OutputSurface? = null
+                        private var bufferSize: Pair<Int, Int>? = null
+
+                        private fun resize(texture: SurfaceTexture, w: Int, h: Int) {
+                            val size = previewBufferSize(nativeWidth, nativeHeight, w, h, fullResolution)
+                            texture.setDefaultBufferSize(size.first, size.second)
+                            if (output != null && size == bufferSize) return
+                            // Reattach on a real buffer change so a static scene gets posted again.
+                            output?.let { Hub.compositor.detachPreview(it) }
+                            bufferSize = size
+                            output = OutputSurface(texture).also { Hub.compositor.attachPreview(it) }
+                        }
 
                         override fun onSurfaceTextureAvailable(
                             texture: SurfaceTexture,
                             w: Int,
                             h: Int,
-                        ) {
-                            texture.setDefaultBufferSize(bufferWidth, bufferHeight)
-                            output =
-                                OutputSurface(texture).also { Hub.compositor.attachPreview(it) }
-                        }
+                        ) = resize(texture, w, h)
 
                         override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
                             output?.let { Hub.compositor.detachPreview(it) }
@@ -901,9 +984,7 @@ private fun LivePreview(width: Int, height: Int, fullResolution: Boolean = false
                             texture: SurfaceTexture,
                             w: Int,
                             h: Int,
-                        ) {
-                            texture.setDefaultBufferSize(bufferWidth, bufferHeight)
-                        }
+                        ) = resize(texture, w, h)
 
                         override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
                     }
@@ -922,8 +1003,10 @@ internal fun ThemeImage(
 ) {
     // 主题库保留固定演示车况，只在识别车型或离线手选车型变化时切换导航车模。
     val previewState = if (!studioDemo && (Hub.isNavVectorTheme(pkg) || pkg.components.any { it.usesCar })) {
-        val link by Hub.link.collectAsState()
-        val selection by Hub.targetSelection.collectAsState()
+        val link by Hub.link.collectWhileStarted { a, b ->
+            a.vehicleFresh == b.vehicleFresh && a.deviceInfo.modelId == b.deviceInfo.modelId
+        }
+        val selection by Hub.targetSelection.collectWhileStarted()
         val modelId by remember {
             derivedStateOf { if (link.vehicleFresh) link.deviceInfo.modelId else selection }
         }
@@ -962,9 +1045,9 @@ internal fun ThemeImage(
 
 @Composable
 private fun ThemeLibrary(back: () -> Unit, open: (ThemePackage, Boolean) -> Unit) {
-    val themes by Hub.themes.collectAsState()
-    val previous by Hub.previousThemeId.collectAsState()
-    val active by Hub.activeTheme.collectAsState()
+    val themes by Hub.themes.collectWhileStarted()
+    val previous by Hub.previousThemeId.collectWhileStarted()
+    val active by Hub.activeTheme.collectWhileStarted()
     var chosen by remember { mutableStateOf<ThemePackage?>(null) }
     var inspecting by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf("") }
@@ -1118,10 +1201,10 @@ private fun ThemeLibrary(back: () -> Unit, open: (ThemePackage, Boolean) -> Unit
 @Composable
 private fun SettingsHub(back: () -> Unit, top: Int, onTop: (Int) -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    val persist by Hub.persistEnabled.collectAsState()
-    val splash by Hub.restoreSplash.collectAsState()
-    val safetyOverlay by Hub.safetyOverlay.collectAsState()
-    val aboveNormal by Hub.widgetsAboveVideo.collectAsState()
+    val persist by Hub.persistEnabled.collectWhileStarted()
+    val splash by Hub.restoreSplash.collectWhileStarted()
+    val safetyOverlay by Hub.safetyOverlay.collectWhileStarted()
+    val aboveNormal by Hub.widgetsAboveVideo.collectWhileStarted()
     Column {
         Bar {
             Action("‹ 首页", click = back)

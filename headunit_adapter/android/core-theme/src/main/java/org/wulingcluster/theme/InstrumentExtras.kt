@@ -27,8 +27,12 @@ internal class InstrumentExtras {
     private val labelStyle = F510sNavVisualStyle()
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val shape = Path()
+    private val cardClip = Path()
+    private val needle = Path()
+    private var needleRadius = Float.NaN
+    private var needleHalfWidth = Float.NaN
     private val oval = RectF()
+    private val trailAlpha = IntArray(20) { withAlpha(0, (it + 1) / 20f) }
     private val elapsedLabel = DurationLabel()
     private val totalLabel = DurationLabel()
     private var lastTrip = Long.MIN_VALUE
@@ -87,13 +91,14 @@ internal class InstrumentExtras {
                 if (ThemeVisualRegistry.keyOf(widget) == "nav.card") {
                     // 卡片式自绘地图：按节点圆角裁剪，1280×480 场景等比例 cover 缩放居中裁入卡片。
                     // 进入本方法时画布已平移到控件左上角，这里必须用局部坐标（0..w, 0..h）。
-                    val r = RectF(0f, 0f, widget.width.toFloat(), widget.height.toFloat())
+                    val r = oval
+                    r.set(0f, 0f, widget.width.toFloat(), widget.height.toFloat())
                     val saved = canvas.save()
                     try {
                         val radius = widget.cornerRadius.takeIf { it > 0f } ?: 20f
-                        shape.reset()
-                        shape.addRoundRect(r, radius, radius, Path.Direction.CW)
-                        canvas.clipPath(shape)
+                        cardClip.rewind()
+                        cardClip.addRoundRect(r, radius, radius, Path.Direction.CW)
+                        canvas.clipPath(cardClip)
                         val scale = maxOf(r.width() / 1280f, r.height() / 480f)
                         val ox = r.left + (r.width() - 1280f * scale) / 2f
                         val oy = r.top + (r.height() - 480f * scale) / 2f
@@ -384,10 +389,12 @@ internal class InstrumentExtras {
                 line.color = withAlpha(color, .24f)
                 canvas.drawArc(oval, angle - delta, delta, false, line)
                 val step = delta.coerceIn(-42f, 42f) / 20f
-                repeat(20) { i ->
-                    val a = angle - (20 - i) * step
-                    line.color = withAlpha(color, (i + 1) / 20f)
-                    canvas.drawArc(oval, a, step * 1.04f, false, line)
+                val rgb = color and 0x00FFFFFF
+                val segment = step * 1.04f
+                for (i in trailAlpha.indices) {
+                    val a = angle - (trailAlpha.size - i) * step
+                    line.color = trailAlpha[i] or rgb
+                    canvas.drawArc(oval, a, segment, false, line)
                 }
                 val theta = Math.toRadians(angle.toDouble())
                 canvas.drawCircle(rx * kotlin.math.cos(theta).toFloat(), ry * sin(theta).toFloat(), stroke * .35f, ink(p.tip))
@@ -395,13 +402,18 @@ internal class InstrumentExtras {
                 canvas.scale(rx / r, ry / r)
                 canvas.rotate(angle)
                 val halfWidth = min(stroke * .45f, r * .045f)
-                shape.rewind()
-                shape.moveTo(-.15f * r, -halfWidth)
-                shape.lineTo(r, -.16f * halfWidth)
-                shape.lineTo(r, .16f * halfWidth)
-                shape.lineTo(-.15f * r, halfWidth)
-                shape.close()
-                canvas.drawPath(shape, ink(color))
+                // 同尺寸只旋转画布。换主题、长宽比或线宽时按实际半径和半宽重建。
+                if (needleRadius != r || needleHalfWidth != halfWidth) {
+                    needle.rewind()
+                    needle.moveTo(-.15f * r, -halfWidth)
+                    needle.lineTo(r, -.16f * halfWidth)
+                    needle.lineTo(r, .16f * halfWidth)
+                    needle.lineTo(-.15f * r, halfWidth)
+                    needle.close()
+                    needleRadius = r
+                    needleHalfWidth = halfWidth
+                }
+                canvas.drawPath(needle, ink(color))
                 canvas.drawCircle(0f, 0f, r * .084f, ink(p.div))
                 canvas.drawCircle(0f, 0f, r * .058f, ink(color))
                 canvas.drawCircle(0f, 0f, r * .024f, ink(p.ink))
@@ -409,8 +421,8 @@ internal class InstrumentExtras {
         }
     }
 
-    private var lastKw: Int? = null
-    private var kwLabel = ""
+    private var lastKw = 0
+    private var kwLabel = "0 kW"
     private fun powerRail(canvas: Canvas, state: StandardVehicleState, numeric: Float?, p: M5Tokens, accent: Int) {
         val target = state.powerPct.coerceIn(-100, 100)
         val conflict = Wing.isPowerDirectionMismatch(state.powerKw, target)

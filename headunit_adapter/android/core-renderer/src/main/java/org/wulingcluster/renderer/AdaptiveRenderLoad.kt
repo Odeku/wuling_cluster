@@ -33,9 +33,10 @@ internal class AdaptiveRenderLoad {
         lastFailures = d.sendFailures
 
         // At 30 fps allow some jitter around 33 ms. Give recovery more time and headroom.
-        val busy = s.frameP95Ms >= 40 || s.longestWriteMs >= 50f || s.previewPeakMs >= 24 ||
+        // Process CPU is expressed in units of one core. Reduce decorative polling only.
+        val busy = s.cpuPercent >= 85f || s.frameP95Ms >= 40 || s.longestWriteMs >= 50f || s.previewPeakMs >= 24 ||
             s.gcCount >= 4 || s.retries >= 2 || s.encodeFailures > 0 || slowAck || failed
-        val clear = !busy && s.frameP95Ms <= 28 && s.longestWriteMs <= 30f &&
+        val clear = !busy && s.cpuPercent <= 65f && s.frameP95Ms <= 28 && s.longestWriteMs <= 30f &&
             s.previewPeakMs <= 16 && s.gcCount <= 2
 
         busyWindows = if (busy && tier < 2) busyWindows + 1 else 0

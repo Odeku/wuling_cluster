@@ -96,6 +96,7 @@ class F510sAdapter(
     private val linkRef = AtomicReference(ClusterLinkSnapshot())
     private val telemetry = VehicleFreshness()
     private val latency = DeliveryMonitor()
+    private val videoGate = VideoAckGate()
 
     // 胎温四轮轮询缓存与上一帧车况
     private var previousPayload: ByteArray? = null
@@ -195,6 +196,7 @@ class F510sAdapter(
     }
 
     private fun resetControl() {
+        videoGate.reset()
         startRequest = null
         stopRequest = null
         activeSession = null
@@ -250,6 +252,7 @@ class F510sAdapter(
 
     @Synchronized
     override fun stopSession() {
+        videoGate.reset()
         if (activeSession == null && startRequest == null) return
         activeSession = null
         startRequest = null
@@ -264,9 +267,11 @@ class F510sAdapter(
     override fun keepAlive(session: Int, sample: VehicleSample): Boolean {
         if (
             session != activeSession ||
-                !firstFrameConfirmed ||
+                videoGate.busy || !firstFrameConfirmed ||
                 !linkRef.get().allowDisp ||
-                !telemetry.accepts(sample, elapsedMs())
+                !telemetry.accepts(sample, elapsedMs()) ||
+                (window?.mode == ClusterOutputMode.FULL_THEME &&
+                    sample.criticalKey != telemetry.current(elapsedMs())?.criticalKey)
         )
             return false
         return send10010(Xg10Protocol.MSG_PING)
@@ -289,6 +294,19 @@ class F510sAdapter(
         wantAck: Boolean,
         length: Int,
         restart: Boolean,
+    ): Boolean = sendFrame(session, sample, jpegBytes, wantAck, length, restart, null)
+
+    override fun supportsFrameConfirmation(sample: VehicleSample): Boolean =
+        sample.state.modelId == "F510C" || sample.state.modelId == "F510S"
+
+    override fun sendConfirmedFrame(
+        session: Int, sample: VehicleSample, jpegBytes: ByteArray, length: Int,
+        restart: Boolean, receipt: VideoReceipt,
+    ) = sendFrame(session, sample, jpegBytes, true, length, restart, receipt)
+
+    private fun sendFrame(
+        session: Int, sample: VehicleSample, jpegBytes: ByteArray, wantAck: Boolean,
+        length: Int, restart: Boolean, receipt: VideoReceipt?,
     ): Boolean {
         val seq: Int
         val flags: Int
@@ -307,7 +325,21 @@ class F510sAdapter(
                     (window?.mode != ClusterOutputMode.FULL_THEME || !mayEncodeRestart(sample))
             )
                 return false
+            if (videoGate.busy) return false
+            if (receipt != null && (window?.mode != ClusterOutputMode.FULL_THEME ||
+                    !supportsFrameConfirmation(sample) ||
+                    sample.criticalKey != telemetry.current(elapsedMs())?.criticalKey)
+            ) return false
+            if (firstFrame != null && videoGate.paced != (receipt != null)) {
+                // Never mix two delivery policies in a session if device identification changed.
+                stopSession()
+                return false
+            }
             seq = seq10010.getAndIncrement()
+            if (receipt != null && !videoGate.reserve(
+                    connEpoch10010.get(), session, sample.generation, seq, elapsedMs(), length, receipt,
+                )
+            ) return false
             if (restart) {
                 probe.sent(session, seq, elapsedMs())
                 publishRestartSupport()
@@ -326,6 +358,10 @@ class F510sAdapter(
         val finished = elapsedMs()
         synchronized(this) {
             latency.complete(write, ok, finished)
+            if (!ok) {
+                videoGate.failed(seq)
+                listener.onProtocolLog("warn", "视频写入 失败，耗时 ${finished - write.issuedAt} ms")
+            }
             if (!ok || session != activeSession) return false
             lastFrameKb = length / 1024f
             totalSentFrames++
@@ -340,6 +376,8 @@ class F510sAdapter(
 
     @Synchronized override fun latencySnapshot(): DeliveryLatency = latency.snapshot()
 
+    @Synchronized override fun confirmationSnapshot() = videoGate.describe(latency.confirmation(), elapsedMs())
+
     private fun publishRestartSupport() {
         if (probe.status == linkRef.get().restartSupport) return
         updateLink { it.copy(restartSupport = probe.status) }
@@ -349,13 +387,25 @@ class F510sAdapter(
             listener.onProtocolLog("ok", "仪表已确认分段 JPEG 解码")
     }
 
+    private fun expireVideo(now: Long): Boolean {
+        if (!videoGate.expire(now)) return false
+        listener.onProtocolLog("warn", "视频回执 等待达到 ${VideoAckGate.TIMEOUT_MS} ms，停止会话")
+        stopSession()
+        return true
+    }
+
+    private fun expireProbe(now: Long): Boolean {
+        if (probe.status != RestartSupport.PROBING) return false
+        val expired = probe.expire(now, activeSession)
+        if (expired) stopSession()
+        publishRestartSupport()
+        return expired
+    }
+
     @Synchronized
     private fun checkTimeouts() {
         val now = elapsedMs()
-        if (probe.status == RestartSupport.PROBING) {
-            if (probe.expire(now, activeSession)) stopSession()
-            publishRestartSupport()
-        }
+        expireProbe(now)
         val dt = now - fpsWindowStart
         if (activeSession != null && dt >= 1000L) {
             val fps = fpsWindowFrames * 1000f / dt
@@ -374,8 +424,10 @@ class F510sAdapter(
         if (linkRef.get().vehicleFresh && telemetry.current(now) == null) {
             invalidateVehicle("车况更新超时")
         }
+        expireVideo(now)
         val pending = stopRequest ?: startRequest
         if (pending != null && now - pending.since > 2500) {
+            listener.onProtocolLog("warn", "视频会话 控制指令超时，断开等待重连")
             runCatching { sock10010?.close() }
         }
     }
@@ -532,6 +584,9 @@ class F510sAdapter(
                                         !t.animDone ||
                                         (activeSession != null && t.videoState == 0)
                                 ) {
+                                    if (activeSession != null)
+                                        listener.onProtocolLog("warn", "视频会话 仪表已退出显示")
+                                    videoGate.reset()
                                     startRequest = null
                                     activeSession = null
                                     window = null
@@ -638,6 +693,7 @@ class F510sAdapter(
                 if (startRequest?.seq != seq) return
                 startRequest = null
                 if (ok) {
+                    videoGate.reset()
                     activeSession = seq
                     firstFrame = null
                     firstFrameConfirmed = false
@@ -654,7 +710,16 @@ class F510sAdapter(
             Xg10Protocol.MSG_VIDEO_MJPEG -> {
                 val start = activeSession ?: return
                 if (seq - start <= 0) return
-                latency.acknowledge(start, seq, ok, elapsedMs())
+                val now = elapsedMs()
+                if (expireProbe(now)) return
+                if (videoGate.paced) {
+                    if (expireVideo(now)) return
+                    val current = telemetry.current(now) ?: return
+                    if (!videoGate.acknowledge(connEpoch10010.get(), start, current.generation, seq, now, ok))
+                        return
+                    if (!ok) listener.onProtocolLog("warn", "视频回执 仪表拒绝帧，代码 $error")
+                }
+                latency.acknowledge(start, seq, ok, now)
                 probe.acknowledge(start, seq, error)
                 publishRestartSupport()
                 if (ok && seq == firstFrame) firstFrameConfirmed = true

@@ -23,7 +23,7 @@ class AmapNavLifecycleTest {
     )
 
     private val lane = packet(30424, """{"trafficLaneEnabled":true,"trafficLaneInfos":[{"trafficLaneNo":0,"trafficLaneIcon":0}]}""")
-    private val vector = packet(30426, """{"iconId":2,"iconRoadInfoList":[{"roadUsage":1,"vectorPoints":[50,100,50,50,0,50]}]}""")
+    private val vector = packet(30426, """{"iconId":3,"iconRoadInfoList":[{"roadUsage":1,"vectorPoints":[50,100,50,50,100,50]}]}""")
     private val overview = packet(30005, """{"protocolRouteInfos":[{"streetNames":["R1"],"distance":26064,"endPOIName":"A"}]}""")
     private val tmc = packet(30435, """{"tmcEnabled":true,"tmcInfoList":[{"status":1,"distance":1000,"percent":100}]}""")
     private val green = packet(80189, """{"dir":4,"trafficLightStatus":4,"redLightCountDownSeconds":25,"greenLightLastSecond":3}""")

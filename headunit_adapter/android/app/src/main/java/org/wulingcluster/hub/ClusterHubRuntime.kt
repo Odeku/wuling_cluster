@@ -16,7 +16,7 @@ import org.wulingcluster.protocol.VehicleSnapshot
 import android.view.Surface
 import android.os.Binder
 import org.wulingcluster.sdk.VideoChannel
-import org.wulingcluster.hub.music.LauncherMusicBridgeClient
+import org.wulingcluster.theme.NavDirectionDiagnostics
 import org.wulingcluster.hub.music.online.OnlineMusicDataSource
 import org.wulingcluster.hub.music.online.OnlineMusicStatus
 import org.wulingcluster.hub.nav.AmapNavBridgeClient
@@ -130,8 +130,8 @@ object ClusterHubRuntime {
         private set
     lateinit var compositor: ClusterCompositorEngine
         private set
-    lateinit var musicClient: LauncherMusicBridgeClient
-        private set
+    private val navDirections = NavDirectionDiagnostics()
+    private lateinit var diagnostics: ClusterDiagnostics
     lateinit var onlineMusicClient: OnlineMusicDataSource
         private set
     lateinit var navBridgeClient: AmapNavBridgeClient
@@ -245,6 +245,12 @@ object ClusterHubRuntime {
     fun init(context: Context, device: PlatformAdapter = AndroidHeadUnit(context.applicationContext)) {
         if (initialized) return
         appContext = context.applicationContext
+        diagnostics = ClusterDiagnostics(appContext.filesDir)
+        diagnostics.restore { entries ->
+            synchronized(timeFmt) {
+                _logs.value = (entries.map { LogEntry("历史", "info", it) } + _logs.value).takeLast(150)
+            }
+        }
         themeRepo = ThemeRepository(appContext, device.profile)
         platform = device
         _targetSelection.value = platform.targetSelection
@@ -264,6 +270,13 @@ object ClusterHubRuntime {
                         val old = _link.value
                         _link.value = snapshot
                         val changedModel = old.deviceInfo.modelId != snapshot.deviceInfo.modelId
+                        if (old.port10010Connected != snapshot.port10010Connected ||
+                            old.port10011Connected != snapshot.port10011Connected ||
+                            old.sessionReady != snapshot.sessionReady || old.vehicleFresh != snapshot.vehicleFresh
+                        ) {
+                            reportDiagnostic("info", "投屏通道 视频=${snapshot.port10010Connected} " +
+                                "车况=${snapshot.port10011Connected} 有效=${snapshot.vehicleFresh} 会话=${snapshot.sessionReady}")
+                        }
                         themePager.onLink(snapshot, changedModel)
                         publishL31PrefsLocked()
                         if (old.port10010Connected != snapshot.port10010Connected ||
@@ -303,14 +316,13 @@ object ClusterHubRuntime {
                 }
 
                 override fun onProtocolLog(level: String, message: String) {
-                    addLog(level, message)
+                    if (message.startsWith("视频回执 ") || message.startsWith("视频写入 ") ||
+                        message.startsWith("视频会话 ") || message.startsWith("10010 读超时")
+                    ) reportDiagnostic(level, message) else addLog(level, message)
                 }
             },
         )
 
-        musicClient = LauncherMusicBridgeClient(appContext) { lvl, msg ->
-            addLog(lvl, msg)
-        }
         onlineMusicClient = OnlineMusicDataSource(appContext) { lvl, msg ->
             addLog(lvl, msg)
             if (msg.startsWith("第三方音乐")) {
@@ -321,9 +333,13 @@ object ClusterHubRuntime {
         navBridgeClient = AmapNavBridgeClient(
             context = appContext,
             onSnapshotChanged = { snapshot ->
+                val previous = _navSnapshot.value
                 _navSnapshot.value = snapshot
+                navDirections.onSnapshot(snapshot, SystemClock.elapsedRealtime())?.let {
+                    reportDiagnostic("info", it)
+                }
                 if (initialized) {
-                    compositor.notifyNavStateChanged()
+                    compositor.notifyNavStateChanged(previous, snapshot)
                 }
             },
             onLog = { level, msg ->
@@ -397,7 +413,6 @@ object ClusterHubRuntime {
         started = true
         adapter.setPersistEnabled(_persistEnabled.value, _restoreSplash.value)
         adapter.start()
-        musicClient.start()
         onlineMusicClient.start()
         reconcileNavBridge("start_services")
         telemetryWs.start()
@@ -414,7 +429,6 @@ object ClusterHubRuntime {
         compositor.setPreviewVisible(false)
         compositor.stop()
         onlineMusicClient.stop()
-        musicClient.stop()
         reconcileNavBridge("stop_services")
         videoTcp.stop()
         telemetryWs.stop()
@@ -669,9 +683,8 @@ object ClusterHubRuntime {
 
     fun reconnectMusicBridgeNow() {
         if (!initialized) return
-        musicClient.reconnectNow()
         onlineMusicClient.refreshNow()
-        addLog("info", "已请求立即重连桌面音乐桥")
+        addLog("info", "已请求刷新音乐来源")
     }
 
     /** Listener service callback; polling also re-checks access so no permission is assumed. */
@@ -824,18 +837,43 @@ object ClusterHubRuntime {
         }
     }
 
+    private fun reportDiagnostic(level: String, text: String) {
+        addLog(level, text)
+        diagnostics.record(text)
+        android.util.Log.i("ClusterDiagnostics", text)
+    }
+
     private var lastSlowReportMs = -60_000L
+    private var lastReceiptSummaryMs = -60_000L
     private fun recordSlowFrame(s: RenderStats, prev: RenderStats?) {
         val now = android.os.SystemClock.elapsedRealtime()
-        if (now - lastSlowReportMs < 30_000L) return
-        if (s.framePeakMs < 150 && maxOf(s.navWaitMs, s.navOldestMs, s.navOverdueMs) < 200 && s.longestWriteMs < 150 &&
+        val a = s.confirmation
+        val old = prev?.confirmation
+        if (a.paced && now - lastReceiptSummaryMs >= 15_000L) {
+            lastReceiptSummaryMs = now
+            val summary = "投屏采样 确认总数=${a.total} 确认P95=${s.delivery.ackP95Ms}ms " +
+                "转向次数=${a.turnSamples} 转向P95=${a.turnP95Ms}ms 覆盖=${s.delivery.turnMissed} " +
+                "关键次数=${a.criticalSamples} 关键P95=${a.criticalP95Ms}ms " +
+                "在途=${a.outstanding} 等待=${a.waitingMs}ms 帧=${a.lastBytes}B " +
+                "帧率上限=${s.frameLimit} 质量上限=${s.qualityLimit} CPU=${s.cpuPercent.toInt()}% " +
+                "超时=${a.timeouts} 拒绝=${a.rejects} 失败=${s.delivery.sendFailures}"
+            diagnostics.record(summary)
+            android.util.Log.i("ClusterDiagnostics", summary)
+        }
+        val alert = old != null && (a.timeouts != old.timeouts || a.rejects != old.rejects ||
+            s.delivery.sendFailures != prev.delivery.sendFailures)
+        if (!alert && now - lastSlowReportMs < 30_000L) return
+        if (!alert && a.waitingMs < 200 && (s.confirmedHz == 0f || s.delivery.ackP95Ms < 150) &&
+            s.framePeakMs < 150 && maxOf(s.navWaitMs, s.navOldestMs, s.navOverdueMs) < 200 && s.longestWriteMs < 150 &&
             s.previewPeakMs < 150 && s.windowMs < 1500 &&
             s.delivery.sendFailures <= (prev?.delivery?.sendFailures ?: 0L) &&
             s.delivery.turnMissed <= (prev?.delivery?.turnMissed ?: 0L)) return
         lastSlowReportMs = now
-        addLog("warn", "性能采样 · 帧峰值 ${prev?.framePeakMs ?: 0}→${s.framePeakMs} ms " +
+        reportDiagnostic("warn", "性能采样 · 帧峰值 ${prev?.framePeakMs ?: 0}→${s.framePeakMs} ms " +
             "导航队列峰值 ${s.navPeakQueued} 等待 ${maxOf(s.navWaitMs, s.navOldestMs)} ms 发送 ${s.longestWriteMs.toInt()} ms 预览 ${s.previewPeakMs} ms " +
-            "GC ${s.gcCount} 堆 ${s.heapMiB} MiB 转向覆盖 ${s.delivery.turnMissed}")
+            "GC ${s.gcCount} 堆 ${s.heapMiB} MiB 转向覆盖 ${s.delivery.turnMissed} " +
+            "确认P95 ${s.delivery.ackP95Ms} ms 转向至确认 ${a.turnP95Ms} ms 等待 ${a.waitingMs} ms " +
+            "帧 ${a.lastBytes} B 质量上限 ${s.qualityLimit} 超时 ${a.timeouts} 拒绝 ${a.rejects}")
     }
 
     fun getStatusSummary(): String {
@@ -849,7 +887,7 @@ object ClusterHubRuntime {
         val assist = s.driverAssist
         val allLampText = (activeLabels + extraKeys).joinToString(",")
         val p = _l31VisualPrefs.value
-        val m = musicClient.snapshotFlow.value
+        val m = onlineMusicClient.snapshotFlow.value
         val ns = _navSnapshot.value
         val usesNav = _activeTheme.value?.let { it.usesNavigationWidgets || isNavVectorTheme(it) } == true
         return "link(10010=${l.port10010Connected},10011=${l.port10011Connected},fresh=${l.vehicleFresh}," +

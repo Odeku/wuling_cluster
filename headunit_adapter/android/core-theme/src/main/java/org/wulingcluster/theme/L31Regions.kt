@@ -8,7 +8,8 @@ object L31Regions {
     const val ENERGY = 1 shl 3
     const val ODO = 1 shl 4
     const val BAY = 1 shl 5
-    const val ALL = TOP or LEFT or CENTER or ENERGY or ODO or BAY
+    const val POWER = 1 shl 6
+    const val ALL = TOP or LEFT or CENTER or ENERGY or ODO or BAY or POWER
 
     internal class Bounds(val bit: Int, val left: Int, val top: Int, val right: Int, val bottom: Int)
 
@@ -19,18 +20,34 @@ object L31Regions {
     private val centerRight = L31AuroraWingLogic.CENTER_RIGHT.toInt()
     internal val topBar = Bounds(TOP, 0, 0, WIDTH, BODY_Y)
     internal val leftWing = Bounds(LEFT, 0, BODY_Y, centerLeft, HEIGHT)
+    // 速度单位、巡航图标在 y=338 前结束。保留 kW 负号、十位整数和轨道端点的光晕。
+    // x 的两边按 16 对齐，避免编码时与 x=368 起的导航区合并。
+    internal val power = Bounds(POWER, 32, 338, 352, 440)
     internal val center = Bounds(CENTER, centerLeft, BODY_Y, centerRight, L31AuroraWingLogic.CENTER_CONTENT_BOTTOM.toInt())
     internal val energy = Bounds(ENERGY, centerRight, BODY_Y, WIDTH, 230)
     internal val odometer = Bounds(ODO, centerLeft, L31AuroraWingLogic.ODO_CLIP_TOP.toInt(), centerRight, 450)
     internal val bay = Bounds(BAY, 936, 230, 1240, 450)
-    private val areas = arrayOf(topBar, leftWing, center, energy, odometer, bay)
 
     /** 开始一帧。整帧还包含分区之间的静态背景、分隔线和检修页脚。 */
     fun addDamage(mask: Int, damage: DirtyRects) {
         damage.reset(mask == ALL)
         if (damage.full) return
-        for (area in areas) {
-            if (mask and area.bit != 0) damage.add(area.left, area.top, area.right, area.bottom)
-        }
+        damage.addArea(mask, topBar)
+        damage.addArea(mask, leftWing)
+        if (mask and LEFT == 0) damage.addArea(mask, power)
+        damage.addArea(mask, center, leftWing)
+        damage.addArea(mask, energy, center)
+        damage.addArea(mask, odometer, leftWing)
+        damage.addArea(mask, bay)
+    }
+
+    private fun DirtyRects.addArea(mask: Int, area: Bounds, neighbor: Bounds? = null) {
+        if (mask and area.bit == 0) return
+        // 相邻两区同时更新时，跨界的 16 像素块只交给覆盖全部相关行的左区。
+        // 否则 LEFT + CENTER 会因重叠一个块合并成过大的外接矩形，触发整帧转换。
+        val left = if (neighbor != null && mask and neighbor.bit != 0 &&
+            neighbor.right == area.left && neighbor.top <= area.top && neighbor.bottom >= area.bottom
+        ) (area.left + 15) and -16 else area.left
+        add(left, area.top, area.right, area.bottom)
     }
 }

@@ -16,6 +16,7 @@ import org.wulingcluster.sdk.NavTmcData
 import org.wulingcluster.sdk.NavTrafficLightData
 import org.wulingcluster.sdk.NavTrafficLightItem
 import org.wulingcluster.sdk.NavTrailPoint
+import org.wulingcluster.sdk.NavTurnStatus
 import java.util.ArrayDeque
 import kotlin.math.asin
 import kotlin.math.cos
@@ -85,7 +86,7 @@ class AmapNavStateReducer {
         val waitRound: Int,
     )
 
-    private val guideSlot = DualChannelSlot<NavGuideData>()
+    private val guides = NavGuideArbitrator()
     private val lanesSlot = DualChannelSlot<NavLaneData>()
     private val maneuverSlot = DualChannelSlot<NavManeuverVectorData>()
     private val lightSlot = DualChannelSlot<NavTrafficLightData>()
@@ -101,10 +102,7 @@ class AmapNavStateReducer {
     private var curRoadUpdatedAtMs = 0L
     private var curRoadExpiresAtMs = 0L
     private var tmcFromOverviewFallback = false
-    private var hasLastGuideSignature = false
-    private var lastGuideTurnIcon = 0
-    private var lastGuideNewTurnIcon = 0
-    private var lastGuideNextRoadName = ""
+    private var pendingManeuver: NavManeuverVectorData? = null
     private var laneRevokeWatermarkElapsedMs = Long.MIN_VALUE
     private var aidlLaneRevokeWatermarkElapsedMs = Long.MIN_VALUE
     private var lightRevokeWatermarkElapsedMs = Long.MIN_VALUE
@@ -138,6 +136,7 @@ class AmapNavStateReducer {
         this.lastError = lastError.take(MAX_ERROR_LEN)
         if (bumpSourceEpoch) {
             this.sourceEpoch++
+            pendingManeuver = null
             clearExitHints()
             autoEndBarrierUntilMs = 0L
             aidlGuidePreferredUntilMs = -1L
@@ -219,7 +218,7 @@ class AmapNavStateReducer {
                 // 槽位优先级只影响显示；还须避免旧广播先于选槽就撤销 AIDL 巡航或切回旧终点。
                 val conflictingBroadcast = event.source == NavChannelSource.BROADCAST &&
                     nowElapsedMs <= aidlGuidePreferredUntilMs && effectiveNavPacket &&
-                    (!isNavigating || changedDestination)
+                    (!isNavigating || changedDestination || guides.isPreviousJunction(event.guide))
                 if ((!inEndBarrier || event.guideType == 2) && !conflictingBroadcast) {
                     if (event.guideType == 2) {
                         isCruising = true
@@ -245,7 +244,7 @@ class AmapNavStateReducer {
                     val hasCruiseGuideContent =
                         event.guide.curRoadName.isNotEmpty() || event.guide.limitedSpeed > 0
                     if (effectiveNavPacket || (!isNavigating && isCruising && hasCruiseGuideContent)) {
-                        val activeGuide = pickActive(guideSlot, nowElapsedMs, { it.updatedAtElapsedMs }, { it.expiresAtElapsedMs })
+                        val activeGuide = guides.current?.takeIf { nowElapsedMs < it.expiresAtElapsedMs }
                         // 巡航包可能带有上一条路线的图标、目的地和剩余距离，只接收巡航字段。
                         val g = if (effectiveNavPacket) event.guide.copy(
                             updatedAtElapsedMs = nowElapsedMs,
@@ -259,21 +258,7 @@ class AmapNavStateReducer {
                             expiresAtElapsedMs = nowElapsedMs + TTL_GUIDE_MS,
                             source = event.source,
                         )
-                        if (effectiveNavPacket) {
-                            val shouldTrackTurnChange = event.source == NavChannelSource.AIDL ||
-                                activeGuide?.source != NavChannelSource.AIDL
-                            if (shouldTrackTurnChange && hasLastGuideSignature && hasManeuverGuideChanged(g)) {
-                                clearStaleManeuverOnTurnSwitch(g, nowElapsedMs)
-                                clearStaleLanesOnTurnSwitch(nowElapsedMs)
-                            }
-                            if (shouldTrackTurnChange) {
-                                hasLastGuideSignature = true
-                                lastGuideTurnIcon = g.turnIcon
-                                lastGuideNewTurnIcon = g.newTurnIcon
-                                lastGuideNextRoadName = g.nextRoadName
-                            }
-                        }
-                        guideSlot.put(event.source, g)
+                        guides.put(event, g)
                     }
                     event.camera?.let { putCameraCandidate(event.source, it, nowElapsedMs) }
                 }
@@ -286,15 +271,12 @@ class AmapNavStateReducer {
                 }
             }
             is ParsedNavEvent.ManeuverVectorUpdate -> {
-                if (isNavigating) {
-                    maneuverSlot.put(
-                        event.source,
-                        event.maneuver.copy(
-                            routeEpoch = routeEpoch,
-                            updatedAtElapsedMs = nowElapsedMs,
-                            expiresAtElapsedMs = nowElapsedMs + TTL_MANEUVER_MS,
-                            source = event.source,
-                        ),
+                if (isNavigating && (event.maneuver.routeEpoch == 0L || event.maneuver.routeEpoch == routeEpoch)) {
+                    pendingManeuver = event.maneuver.copy(
+                        routeEpoch = routeEpoch,
+                        updatedAtElapsedMs = nowElapsedMs,
+                        expiresAtElapsedMs = nowElapsedMs + TTL_MANEUVER_MS,
+                        source = event.source,
                     )
                 }
             }
@@ -474,21 +456,30 @@ class AmapNavStateReducer {
         navigationExpiresAtMs = nowElapsedMs + TTL_GUIDE_MS
     }
 
-    private fun hasManeuverGuideChanged(next: NavGuideData): Boolean =
-        lastGuideTurnIcon != next.turnIcon ||
-            lastGuideNewTurnIcon != next.newTurnIcon ||
-            lastGuideNextRoadName != next.nextRoadName
-
-    private fun clearStaleManeuverOnTurnSwitch(newGuide: NavGuideData, nowElapsedMs: Long) {
-        val active = pickActive(maneuverSlot, nowElapsedMs, { it.updatedAtElapsedMs }, { it.expiresAtElapsedMs })
-            ?: return
-        val newIcon = if (newGuide.newTurnIcon > 0) newGuide.newTurnIcon else newGuide.turnIcon
-        // 避免误清 30426 抢先于同路口 30407 到达的新矢量
-        val iconMatchesNew = active.iconId > 0 && newIcon > 0 && active.iconId == newIcon
-        val arrivedJustNow = (nowElapsedMs - active.updatedAtElapsedMs) <= MANEUVER_PREFETCH_GRACE_MS
-        if (!iconMatchesNew || !arrivedJustNow) {
+    private fun selectJunction(nowElapsedMs: Long) {
+        val changed = guides.select(nowElapsedMs)
+        if (!isNavigating) return
+        if (changed) {
+            // 已绑定旧路口的矢量即使同图标、刚到达也不可复用。仅允许尚未绑定的抢先包。
             maneuverSlot.clear()
+            clearStaleLanesOnTurnSwitch(nowElapsedMs)
         }
+        val pending = pendingManeuver ?: return
+        if (nowElapsedMs - pending.updatedAtElapsedMs > MANEUVER_PREFETCH_GRACE_MS ||
+            guides.status == NavTurnStatus.CLEARED || guides.status == NavTurnStatus.EXPIRED
+        ) {
+            pendingManeuver = null
+            return
+        }
+        val guide = guides.current ?: return
+        if (!guide.acceptsManeuverIcon(pending.iconId) ||
+            (changed && (pending.iconId <= 0 || (guide.turnIcon <= 0 && guide.newTurnIcon <= 0)))
+        ) {
+            if (changed) pendingManeuver = null
+            return
+        }
+        maneuverSlot.put(pending.source, pending)
+        pendingManeuver = null
     }
 
     private fun clearStaleLanesOnTurnSwitch(nowElapsedMs: Long) {
@@ -599,16 +590,13 @@ class AmapNavStateReducer {
         routeDestination = ""
         aidlGuidePreferredUntilMs = -1L
         clearExitHints()
-        guideSlot.clear()
+        guides.clear()
         lanesSlot.clear()
         maneuverSlot.clear()
         tmcSlot.clear()
         tmcFromOverviewFallback = false
         overviewSlot.clear()
-        hasLastGuideSignature = false
-        lastGuideTurnIcon = 0
-        lastGuideNewTurnIcon = 0
-        lastGuideNextRoadName = ""
+        pendingManeuver = null
         laneRevokeWatermarkElapsedMs = Long.MIN_VALUE
         aidlLaneRevokeWatermarkElapsedMs = Long.MIN_VALUE
     }
@@ -907,6 +895,8 @@ class AmapNavStateReducer {
         seenProtocolIds = seenProtocolIds.toList(),
         lastPacketElapsedMs = lastPacketElapsedMs,
         lastError = lastError,
+        turnStatus = guides.status,
+        pendingVectorIcon = pendingManeuver?.iconId,
     )
 
     private fun <T> pickActive(
@@ -970,7 +960,8 @@ class AmapNavStateReducer {
             clearRoadFallback()
         }
 
-        val rawGuide = pickActive(guideSlot, nowElapsedMs, { it.updatedAtElapsedMs }, { it.expiresAtElapsedMs })
+        selectJunction(nowElapsedMs)
+        val rawGuide = guides.current
         val guide = when {
             rawGuide != null && rawGuide.curRoadName.isEmpty() && curRoadFallback.isNotEmpty() ->
                 rawGuide.copy(curRoadName = curRoadFallback)
@@ -1092,7 +1083,7 @@ class AmapNavStateReducer {
 
     private fun computeNextDeadline(nowElapsedMs: Long, activeLight: NavTrafficLightData?): Long {
         var d = minOf(navigationExpiresAtMs, pendingAutoExitAtMs)
-        d = contributeSwitchAndExpiryDeadline(guideSlot, nowElapsedMs, d, { it.updatedAtElapsedMs }, { it.expiresAtElapsedMs })
+        d = minOf(d, guides.deadline)
         d = contributeSwitchAndExpiryDeadline(lanesSlot, nowElapsedMs, d, { it.updatedAtElapsedMs }, { it.expiresAtElapsedMs })
         d = contributeSwitchAndExpiryDeadline(maneuverSlot, nowElapsedMs, d, { it.updatedAtElapsedMs }, { it.expiresAtElapsedMs })
         d = contributeSwitchAndExpiryDeadline(
@@ -1210,7 +1201,7 @@ class AmapNavStateReducer {
         return a.iconId == b.iconId &&
             a.aroundNum == b.aroundNum &&
             a.contentHash == b.contentHash &&
-            a.routeEpoch == b.routeEpoch
+            a.routeEpoch == b.routeEpoch && a.roads == b.roads
     }
 
     private fun sameLightVisible(

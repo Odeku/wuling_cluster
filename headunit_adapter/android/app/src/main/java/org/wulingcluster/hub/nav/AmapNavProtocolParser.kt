@@ -109,6 +109,11 @@ sealed interface ParsedNavEvent {
         val camera: NavCameraAlertData? = null,
         val isNavigationPacket: Boolean = true,
         val guideType: Int = -1,
+        // icon/newIcon 是同一条指令的两种编码。只允许整组缺失时短暂补全，绝不跨包拼接。
+        val hasTurnFields: Boolean = guide.turnIcon > 0 || guide.newTurnIcon > 0 || guide.roundAboutNum > 0,
+        val hasRoundabout: Boolean = guide.roundAboutNum > 0,
+        val hasNextRoad: Boolean = true,
+        val hasSegmentDistance: Boolean = true,
     ) : ParsedNavEvent
 
     data class StateUpdate(
@@ -396,6 +401,10 @@ object AmapNavProtocolParser {
             camera = camera,
             isNavigationPacket = isNavPacket,
             guideType = guideType,
+            hasTurnFields = d.has("icon") || d.has("newIcon"),
+            hasRoundabout = d.has("roundAboutNum"),
+            hasNextRoad = d.has("nextRoadName"),
+            hasSegmentDistance = d.has("segRemainDis"),
         )
     }
 
@@ -1366,6 +1375,10 @@ object AmapNavProtocolParser {
             camera = camera,
             isNavigationPacket = isNavPacket,
             guideType = guideType,
+            hasTurnFields = r.contains("ICON") || r.contains("NEW_ICON"),
+            hasRoundabout = r.contains("ROUND_ABOUT_NUM"),
+            hasNextRoad = r.contains("NEXT_ROAD_NAME"),
+            hasSegmentDistance = r.contains("SEG_REMAIN_DIS"),
         )
     }
 

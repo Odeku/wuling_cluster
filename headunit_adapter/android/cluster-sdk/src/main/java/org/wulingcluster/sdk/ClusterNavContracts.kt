@@ -9,6 +9,9 @@ enum class NavConnectionState { STOPPED, BINDING, REGISTERING, READY, BACKOFF }
 
 enum class NavSubdomainHealth { ABSENT, FRESH, STALE }
 
+/** 当前路口的方向字段来源，供脱敏诊断使用。 */
+enum class NavTurnStatus { MISSING, DIRECT, CLEARED, RETAINED, OTHER_CHANNEL, EXPIRED }
+
 data class NavGuideData(
     val curRoadName: String = "",
     val nextRoadName: String = "",
@@ -39,7 +42,11 @@ data class NavGuideData(
     val updatedAtElapsedMs: Long = 0L,
     val expiresAtElapsedMs: Long = 0L,
     val source: NavChannelSource = NavChannelSource.NONE,
-)
+) {
+    /** 30426 可能使用任一代图标编码。没有 ID 时只能检查拓扑，不能拿矢量反推引导。 */
+    fun acceptsManeuverIcon(id: Int): Boolean =
+        id <= 0 || (turnIcon <= 0 && newTurnIcon <= 0) || id == turnIcon || id == newTurnIcon
+}
 
 data class NavLaneItem(
     val laneNo: Int = 0,
@@ -257,6 +264,8 @@ data class NavDiagnostics(
     val seenProtocolIds: List<Int> = emptyList(),
     val lastPacketElapsedMs: Long = 0L,
     val lastError: String = "",
+    val turnStatus: NavTurnStatus = NavTurnStatus.MISSING,
+    val pendingVectorIcon: Int? = null,
 )
 
 data class ClusterNavSnapshot(

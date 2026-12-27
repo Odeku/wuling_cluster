@@ -72,13 +72,17 @@ class L31AuroraWingRenderer {
     private val combinedLabel = Reading()
     private val odoLabel = Reading()
     private val hevLabel = Reading()
-    private var lastKw: Int? = null
-    private var kwLabel = ""
+    private var lastKw = 0
+    private var kwLabel = "0"
+    private var lastPowerText = ""
+    private var powerTextWidth = 0f
+    private var powerUnitWidth = 0f
     private var tripValue = Double.NaN
     private var tripLabel = ""
-    @Volatile private var lastSpectrumTick = Long.MIN_VALUE
 
     internal fun isSmoothingActive(): Boolean = motion.isActive()
+
+    internal fun motionRegion(): Int = motion.activeRegion()
 
     internal fun palettePending(): Boolean = dayNightDebouncer.hasPendingTransition()
 
@@ -117,7 +121,6 @@ class L31AuroraWingRenderer {
             musicVisible = false
             lastBlinkDeadlineMs = null
             lastFixedDateText = null
-            lastSpectrumTick = Long.MIN_VALUE
         }
     }
 
@@ -140,18 +143,42 @@ class L31AuroraWingRenderer {
         allowNavRoadOfflineFallback: Boolean = false,
         regions: Int = L31Regions.ALL,
     ) {
-        val musicState = musicSource?.snapshotMusic()
-
-        val speedValid = state.speedKmh >= 0
+        val panels = regions and (L31Regions.CENTER or L31Regions.BAY) != 0
+        val musicState = if (panels) musicSource?.snapshotMusic() else null
         synchronized(renderLock) {
             lastFixedDateText = fixedDateText
-            lastSpectrumTick = elapsedMs / L31AuroraWingLogic.SPECTRUM_PERIOD_MS
             // 每个合成时刻只推进一次插值和昼夜防抖，避免多区重绘加速动画。
             motion.update(state.speedKmh.toFloat(), state.powerPct.toFloat(), frozen, elapsedMs)
             val targetPalette = resolvePaletteLocked(prefs, state, elapsedMs)
             val modeKey = state.driveModeDisplay.paletteKey
             val bundle = ensurePaletteBundleLocked(targetPalette, modeKey)
             val p = bundle.palette
+
+            if (regions and (L31Regions.LEFT or L31Regions.POWER) != 0) {
+                updateDialLocked(bundle, state.speedKmh >= 0)
+            }
+            if (regions == L31Regions.ALL) {
+                canvas.drawBitmap(bundle.background, 0f, 0f, scratch.bmpPaint)
+            }
+            if (regions and L31Regions.LEFT != 0) {
+                canvas.bodyRegion(regions, L31Regions.leftWing, bundle) {
+                    drawSpeedNumbersLocked(canvas, bundle, state.speedKmh)
+                    drawPowerRail(canvas, state, bundle)
+                    if (isNavVectorMode) drawNavDriverAssist(canvas, state, p.m5, elapsedMs)
+                }
+            } else {
+                canvas.bodyRegion(regions, L31Regions.power, bundle) {
+                    drawPowerRail(canvas, state, bundle)
+                }
+            }
+            canvas.bodyRegion(regions, L31Regions.energy, bundle) {
+                drawEnergyAreaLocked(canvas, state, bundle)
+            }
+            canvas.bodyRegion(regions, L31Regions.odometer, bundle) {
+                drawOdometerLocked(canvas, state, p.m5)
+            }
+            // 仅在面板可能变化时读取媒体并计算告警优先级，其他局部帧沿用当前可见性。
+            if (!panels) return
 
             // 矢量导航占用中央区域，媒体和胎压告警使用副区。
             val stageMode = L31AuroraWingLogic.resolveStageMode(
@@ -168,16 +195,6 @@ class L31AuroraWingRenderer {
             }
 
             musicVisible = stageMode == L31StageMode.S2 || bayMode == L31RightBayMode.MUSIC
-            if (regions == L31Regions.ALL) {
-                canvas.drawBitmap(bundle.staticBgBitmap, 0f, 0f, scratch.bmpPaint)
-            }
-            canvas.bodyRegion(regions, L31Regions.leftWing, bundle) {
-                drawLeftWingsLocked(canvas, state, bundle, speedValid)
-                if (isNavVectorMode) drawNavDriverAssist(canvas, state, p.m5, elapsedMs)
-            }
-            canvas.bodyRegion(regions, L31Regions.energy, bundle) {
-                drawEnergyAreaLocked(canvas, state, bundle)
-            }
             canvas.bodyRegion(regions, L31Regions.center, bundle) {
                 drawCenterStageLocked(
                     canvas = canvas,
@@ -196,9 +213,6 @@ class L31AuroraWingRenderer {
                     allowNavRoadSimSpeed = allowNavRoadSimSpeed,
                     allowNavRoadOfflineFallback = allowNavRoadOfflineFallback,
                 )
-            }
-            canvas.bodyRegion(regions, L31Regions.odometer, bundle) {
-                drawOdometerLocked(canvas, state, p.m5)
             }
             canvas.bodyRegion(regions, L31Regions.bay, bundle) {
                 when (bayMode) {
@@ -223,7 +237,7 @@ class L31AuroraWingRenderer {
         try {
             // 用内容的实际边界擦除。NV21 对齐后的矩形可能侵入另一个未变更区域。
             clipRect(area.left, area.top, area.right, area.bottom)
-            if (mask != L31Regions.ALL) drawBitmap(bundle.staticBgBitmap, 0f, 0f, scratch.bmpPaint)
+            if (mask != L31Regions.ALL) drawBitmap(bundle.background, 0f, 0f, scratch.bmpPaint)
             draw()
         } finally {
             restoreToCount(saved)
@@ -253,7 +267,7 @@ class L31AuroraWingRenderer {
         )
         when (dispatch) {
             CenterDispatch.NAV_VECTOR -> {
-                val renderer = navVectorRenderer ?: F510sAmapNavVectorRenderer().also { navVectorRenderer = it }
+                val renderer = navVectorRenderer ?: F510sAmapNavVectorRenderer(showRoadMessages = true).also { navVectorRenderer = it }
                 renderer.render(
                     canvas = canvas,
                     snapshot = navSnapshot,
@@ -325,7 +339,7 @@ class L31AuroraWingRenderer {
                 canvas.clipRect(top.left, top.top, top.right, top.bottom)
                 // 三态都从同一张 1280×480 底图取样。展开/检修也不允许在 104 上方铺平色。
                 if (drawOpaqueBackground) {
-                    canvas.drawBitmap(bundle.staticBgBitmap, 0f, 0f, scratch.bmpPaint)
+                    canvas.drawBitmap(bundle.background, 0f, 0f, scratch.bmpPaint)
                 }
                 canvas.label(state.clockText.ifBlank { "--:--" }, 24f, 37f, 26f, t.ink, maxWidth = 92f)
                 drawGearStripLocked(canvas, state, bundle)
@@ -392,7 +406,7 @@ class L31AuroraWingRenderer {
             val p = bundle?.palette?.m5
             canvas.clipped(0f, 0f, 1280f, 104f) {
                 if (bundle != null && p != null) {
-                    canvas.drawBitmap(bundle.staticBgBitmap, 0f, 0f, scratch.bmpPaint)
+                    canvas.drawBitmap(bundle.background, 0f, 0f, scratch.bmpPaint)
                     drawGearStripLocked(canvas, state, bundle)
                     canvas.label(state.driveModeDisplay.label, 770f, 35f, 17f, p.ink,
                         align = Paint.Align.CENTER, maxWidth = 76f)
@@ -667,11 +681,18 @@ class L31AuroraWingRenderer {
         drawLine(196f + a * dx, 278f + a * dy, 196f + b * dx, 278f + b * dy, scratch.stroke)
     }
 
-    private fun drawLeftWingsLocked(canvas: Canvas, state: StandardVehicleState, bundle: PaletteBundle, speedValid: Boolean) {
+    // 低速时表针光晕和拖尾伸入功率区。把它们合到不透明底图，局部擦除自然还原重叠像素。
+    // 缓存只依赖色板、驾驶模式和取整后的指针位置，不包含实时车速、功率数字或巡航灯。
+    private fun updateDialLocked(bundle: PaletteBundle, speedValid: Boolean) {
+        val v = if (speedValid) motion.smoothSpeed.roundToInt().coerceIn(0, 180) else -1
+        if (bundle.dialSpeed == v) return
+        val canvas = bundle.dialCanvas
+        if (bundle.dialSpeed >= 0) canvas.drawBitmap(bundle.cleanDial, DIAL_X.toFloat(), DIAL_Y.toFloat(), null)
+        bundle.dialSpeed = -1
+        if (!speedValid) return
         val p = bundle.palette.m5
-        val v = motion.smoothSpeed.roundToInt().coerceIn(0, 180)
         val a = L31AuroraWingLogic.speedAngle(v)
-        if (speedValid && v > 0) {
+        if (v > 0) {
             val sweep = a - 128f
             canvas.arc(151f, 128f, sweep, alpha(p.ice, .75f), L31AuroraWingLogic.SPEED_ARC_WIDTH)
             canvas.arc(148f, 128f, sweep, bundle.modeTrail, 3f)
@@ -684,17 +705,14 @@ class L31AuroraWingRenderer {
                 canvas.arc(151f, angle, step + .04f, bundle.edgeTrail[i], 2f)
             }
         }
-        if (speedValid) {
-            val dx = cos(a * DEG_TO_RAD).toFloat()
-            val dy = sin(a * DEG_TO_RAD).toFloat()
-            canvas.glow(196f + 146f * dx, 278f + 146f * dy, 26f, 26f, bundle.iceGlow, if (p.day) .10f else .26f)
-            canvas.spoke(dx, dy, 126f, 157f, alpha(p.ice, .10f), 9f)
-            canvas.spoke(dx, dy, 127f, 156f, alpha(p.ice, .28f), 5f)
-            canvas.spoke(dx, dy, 128f, 155f, p.needle, 2.6f)
-            canvas.spoke(dx, dy, 150f, 157f, p.tip, 1.5f)
-        }
-        drawSpeedNumbersLocked(canvas, bundle, state.speedKmh)
-        drawPowerRail(canvas, state, bundle)
+        val dx = cos(a * DEG_TO_RAD).toFloat()
+        val dy = sin(a * DEG_TO_RAD).toFloat()
+        canvas.glow(196f + 146f * dx, 278f + 146f * dy, 26f, 26f, bundle.iceGlow, if (p.day) .10f else .26f)
+        canvas.spoke(dx, dy, 126f, 157f, alpha(p.ice, .10f), 9f)
+        canvas.spoke(dx, dy, 127f, 156f, alpha(p.ice, .28f), 5f)
+        canvas.spoke(dx, dy, 128f, 155f, p.needle, 2.6f)
+        canvas.spoke(dx, dy, 150f, 157f, p.tip, 1.5f)
+        bundle.dialSpeed = v
     }
 
     private fun drawSpeedNumbersLocked(canvas: Canvas, bundle: PaletteBundle, speedKmh: Int) {
@@ -769,11 +787,15 @@ class L31AuroraWingRenderer {
         val value = if (conflict) "—" else kwLabel
         val color = if (conflict) p.mute else if (kw == 0) p.ice else rail.color
         setTextStyle(scratch.text, 29f, color, true, Paint.Align.LEFT)
-        val w = scratch.text.measureText(value)
+        if (lastPowerText != value) {
+            powerTextWidth = scratch.text.measureText(value)
+            lastPowerText = value
+        }
+        val w = powerTextWidth
+        val x = 196f - (w + powerUnitWidth) * .5f
+        canvas.drawText(value, x, 382f, scratch.text)
         setTextStyle(scratch.text, 17f, p.sub, false, Paint.Align.LEFT)
-        val x = 196f - (w + scratch.text.measureText(" kW")) * .5f
-        canvas.label(value, x, 382f, 29f, color, true)
-        canvas.label(" kW", x + w, 382f, 17f, p.sub)
+        canvas.drawText(" kW", x + w, 382f, scratch.text)
         if (!conflict && target != 0) {
             canvas.label(POWER_TEXT[target + 100], 196f, 412f, 16f,
                 if (target in 1..69) p.sub else rail.color, align = Paint.Align.CENTER)
@@ -1150,7 +1172,7 @@ class L31AuroraWingRenderer {
         drawFittedText(canvas, snap.title.ifBlank { "未知曲目" }, 1020f, 281f, 156f, Paint.Align.LEFT,
             21f, if (playing) p.ink else p.sub, true)
         drawFittedText(canvas, snap.artist.ifBlank { "未知歌手" }, 1020f, 309f, 220f, Paint.Align.LEFT, 16f, p.sub, false)
-        val beat = if (frozen) 0L else lastSpectrumTick
+        val beat = if (frozen) 0L else elapsedMs / L31AuroraWingLogic.SPECTRUM_PERIOD_MS
         for (i in 0 until L31AuroraWingLogic.SPECTRUM_BARS) {
             val h = if (playing) {
                 4f + (16 * abs(sin(.71 * i + beat * .55) * cos(.28 * i - beat * .46))).roundToInt()
@@ -1527,7 +1549,10 @@ class L31AuroraWingRenderer {
     ) {
         val paletteId = palette.id
         private val t = palette.m5
-        val staticBgBitmap = Bitmap.createBitmap(1280, 480, Bitmap.Config.ARGB_8888).apply { density = Bitmap.DENSITY_NONE }
+        val background = Bitmap.createBitmap(1280, 480, Bitmap.Config.ARGB_8888).apply { density = Bitmap.DENSITY_NONE }
+        val dialCanvas = Canvas(background)
+        lateinit var cleanDial: Bitmap
+        var dialSpeed = -1
 
         val modeColor = t.mode(modeKey)
         val modeGlow = radial(modeColor)
@@ -1582,12 +1607,14 @@ class L31AuroraWingRenderer {
         )
 
         fun recycle() {
-            if (!staticBgBitmap.isRecycled) staticBgBitmap.recycle()
+            dialCanvas.setBitmap(null)
+            cleanDial.recycle()
+            background.recycle()
         }
     }
 
     private fun bakeBackground(bundle: PaletteBundle) {
-        val canvas = Canvas(bundle.staticBgBitmap)
+        val canvas = bundle.dialCanvas
         val p = bundle.palette.m5
         // 环境光先覆盖整个 1280×480；顶端的柔和收光跨过 Y104，一直到 Y150。
         val paint = scratch.gradient
@@ -1635,6 +1662,10 @@ class L31AuroraWingRenderer {
                 else -> canvas.spoke(dx, dy, 147f, 151f, alpha(p.tick, .83f), .8f)
             }
         }
+        setTextStyle(scratch.text, 17f, p.sub, false, Paint.Align.LEFT)
+        powerUnitWidth = scratch.text.measureText(" kW")
+        bundle.cleanDial = Bitmap.createBitmap(bundle.background, DIAL_X, DIAL_Y, DIAL_W, DIAL_H)
+        canvas.clipRect(DIAL_X, DIAL_Y, DIAL_X + DIAL_W, DIAL_Y + DIAL_H)
     }
 
     internal enum class CenterDispatch {
@@ -1644,6 +1675,11 @@ class L31AuroraWingRenderer {
     }
 
     internal companion object {
+        // 128°..296°，指针光晕的最大半径为 146 + 26，左右端点及所有弧线均在该框内。
+        internal const val DIAL_X = 16
+        internal const val DIAL_Y = 104
+        internal const val DIAL_W = 288
+        internal const val DIAL_H = 328
         val DEG_TO_RAD = PI / 180.0
         val SPEED_MARK_VALUES = intArrayOf(0, 40, 80, 120, 160, 180)
         private val SPEED_TEXT = Array(181) { it.toString() }
@@ -1692,24 +1728,25 @@ internal class WingMotionSmoother(
     @Volatile private var lastTargetPower: Float = 0f
     @Volatile private var initialized: Boolean = false
 
-    private var lastFrameMs: Long? = null
+    private var lastFrameMs = Long.MIN_VALUE
 
     @Synchronized
-    fun update(targetSpeed: Float, targetPower: Float, frozen: Boolean, elapsedMs: Long? = null) {
+    fun update(targetSpeed: Float, targetPower: Float, frozen: Boolean, elapsedMs: Long = Long.MIN_VALUE) {
         val previous = lastFrameMs
         lastFrameMs = elapsedMs
         val clampedSpeed = targetSpeed.coerceIn(0f, 180f)
         val clampedPower = targetPower.coerceIn(-100f, 100f)
         lastTargetSpeed = clampedSpeed
         lastTargetPower = clampedPower
-        if (frozen || !initialized || (elapsedMs != null && previous != null && elapsedMs < previous)) {
+        if (frozen || !initialized || (elapsedMs != Long.MIN_VALUE && elapsedMs < previous)) {
             smoothSpeed = clampedSpeed
             smoothPower = clampedPower
             initialized = true
             return
         }
         // Match the original 30 Hz response using elapsed time, independent of skipped frames.
-        val alpha = if (previous == null || elapsedMs == null) factor
+        if (clampedSpeed == smoothSpeed && clampedPower == smoothPower) return
+        val alpha = if (previous == Long.MIN_VALUE || elapsedMs == Long.MIN_VALUE) factor
             else 1f - (1f - factor).pow((elapsedMs - previous).coerceAtMost(250L) * .03f)
         smoothSpeed += (clampedSpeed - smoothSpeed) * alpha
         smoothPower += (clampedPower - smoothPower) * alpha
@@ -1717,14 +1754,20 @@ internal class WingMotionSmoother(
         if (abs(clampedPower - smoothPower) < snapEps) smoothPower = clampedPower
     }
 
+    fun isActive(): Boolean = activeRegion() != 0
+
     @Synchronized
-    fun isActive(): Boolean =
-        initialized && (smoothSpeed != lastTargetSpeed || smoothPower != lastTargetPower)
+    fun activeRegion(): Int = when {
+        !initialized -> 0
+        smoothSpeed != lastTargetSpeed -> L31Regions.LEFT
+        smoothPower != lastTargetPower -> L31Regions.POWER
+        else -> 0
+    }
 
     @Synchronized
     fun reset() {
         initialized = false
-        lastFrameMs = null
+        lastFrameMs = Long.MIN_VALUE
         smoothSpeed = 0f
         smoothPower = 0f
         lastTargetSpeed = 0f

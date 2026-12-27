@@ -7,21 +7,31 @@ import org.wulingcluster.theme.L31Regions
 internal fun partialRegion(
     previous: VisibleFingerprint?, current: VisibleFingerprint, navigation: Boolean,
     road: Boolean, blink: Boolean, motion: Boolean, musicTick: Boolean,
+    motionRegion: Int = L31Regions.LEFT,
 ): Int = with(L31Regions) {
     val a = previous ?: return ALL
     val b = current
     var mask = 0
     if (road) mask = mask or CENTER
     if (blink) mask = mask or TOP or LEFT
-    if (motion) mask = mask or LEFT
+    if (motion) mask = mask or motionRegion
     if (musicTick && b.musicStateVersion != Long.MIN_VALUE) mask = mask or (if (navigation) BAY else CENTER)
     if (a != b) {
+        // 官方导航的两类原车提示和驻车充电提示都在道路内，清空时也要还原道路。
+        if (a.faultPopupId != b.faultPopupId || a.adasPopupId != b.adasPopupId ||
+            a.navChargingFallbackId != b.navChargingFallbackId
+        ) {
+            if (!navigation) return ALL
+            mask = mask or CENTER
+        }
         // Layout, palette, mode and any unclassified dependency must restore the full background.
         val known = a.copy(
             speedKmh = b.speedKmh, powerKw = b.powerKw, powerPct = b.powerPct,
             soc = b.soc, evRangeKm = b.evRangeKm, fuelRangeKm = b.fuelRangeKm, fuelBars = b.fuelBars,
             hybridMode = b.hybridMode, fuelIndicator = b.fuelIndicator, odoKm = b.odoKm,
             tripTenths = b.tripTenths, hevOdoKm = b.hevOdoKm, clockText = b.clockText,
+            faultPopupId = b.faultPopupId, adasPopupId = b.adasPopupId,
+            navChargingFallbackId = b.navChargingFallbackId,
             lampWord1 = b.lampWord1, lampWord2 = b.lampWord2, activeLamps = b.activeLamps,
             autoHighBeamMode = b.autoHighBeamMode, hdcState = b.hdcState,
             adasCollisionState = b.adasCollisionState, brakeRedActive = b.brakeRedActive,
@@ -34,10 +44,11 @@ internal fun partialRegion(
             musicStateVersion = b.musicStateVersion,
         )
         if (known != b) return ALL
-        if (a.speedKmh != b.speedKmh || a.powerKw != b.powerKw || a.powerPct != b.powerPct ||
+        if (a.speedKmh != b.speedKmh ||
             a.navWorkingIndicator != b.navWorkingIndicator || a.navSetSpeedKmh != b.navSetSpeedKmh ||
             a.navSetSpeedStyle != b.navSetSpeedStyle
         ) mask = mask or LEFT
+        if (a.powerKw != b.powerKw || a.powerPct != b.powerPct) mask = mask or POWER
         if (a.soc != b.soc || a.evRangeKm != b.evRangeKm || a.fuelRangeKm != b.fuelRangeKm ||
             a.fuelBars != b.fuelBars || a.hybridMode != b.hybridMode || a.fuelIndicator != b.fuelIndicator
         ) mask = mask or ENERGY
@@ -66,6 +77,8 @@ internal fun partialRegion(
             a.tireAlertValues != b.tireAlertValues
         ) mask = mask or BAY or CENTER
     }
+    // LEFT 已包含功率区，混合变化只恢复和绘制一次。
+    if (mask and LEFT != 0) mask = mask and POWER.inv()
     if (mask == 0) ALL else mask
 }
 

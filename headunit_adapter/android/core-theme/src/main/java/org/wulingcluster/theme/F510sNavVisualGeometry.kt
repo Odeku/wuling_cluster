@@ -20,24 +20,27 @@ internal object F510sNavVisualGeometry {
     private val straightOnly = NavVisualGuidance(NavTurnGlyph.STRAIGHT, null, -1, 0f)
     private const val MIN_TRAVEL = 0.08f
 
+    /** 两个 ID 必须来自同一份引导。未知编码不是反向证据，也不能用路名或出口名猜方向。 */
+    fun guideGlyph(guide: NavGuideData?): NavTurnGlyph? {
+        if (guide == null) return null
+        val modern = knownGlyph(guide.newTurnIcon)
+        val legacy = knownGlyph(guide.turnIcon)
+        if (modern != null && legacy != null && modern != legacy &&
+            lateralSide(modern) * lateralSide(legacy) <= 0
+        ) return null
+        val glyph = modern ?: legacy
+        if (guide.roundAboutNum <= 0) return glyph
+        if (guide.turnIcon <= 0 && guide.newTurnIcon <= 0) return NavTurnGlyph.ROUNDABOUT
+        return glyph?.takeIf { it == NavTurnGlyph.ROUNDABOUT }
+    }
+
     fun resolveVisualGuidance(guide: NavGuideData?, vector: NormalizedManeuverSet?): NavVisualGuidance {
-        if (guide == null) return neutral
-        val id = if (guide.newTurnIcon > 0) guide.newTurnIcon else guide.turnIcon
-        // 原映射对未知 ID 会兜底为直行；出口名称本身也不能证明方向。
-        val glyph = knownGlyph(id) ?: if (id <= 0 && guide.roundAboutNum > 0) {
-            NavTurnGlyph.ROUNDABOUT
-        } else return neutral
-        // 环岛独立处理，严禁转为掉头或与其他转向图标混用。
-        if (guide.roundAboutNum > 0 && glyph != NavTurnGlyph.ROUNDABOUT) return neutral
+        val glyph = guideGlyph(guide) ?: return neutral
         val straight = glyph == NavTurnGlyph.STRAIGHT
         val uTurnSide = targetUTurnSideFor(glyph)
         val turn = turnDirection(glyph)
-        if (guide.newTurnIcon > 0 && guide.turnIcon > 0) {
-            val old = knownGlyph(guide.turnIcon)
-            if (straight && old != glyph) return neutral
-            if (old != null && old != glyph && lateralSide(glyph) * lateralSide(old) <= 0) return neutral
-        }
-        if (vector == null) return if (straight) straightOnly else NavVisualGuidance(glyph, null, -1, turn)
+        val iconOnly = if (straight) straightOnly else NavVisualGuidance(glyph, null, -1, turn)
+        if (vector == null) return iconOnly
 
         // 明确掉头图标且无反向冲突时，忽略无法表达掉头的普通折线矢量并保留合法掉头引导。
         if (uTurnSide != 0) {
@@ -47,9 +50,9 @@ internal object F510sNavVisualGeometry {
                 if (road.pointCount !in 2..F510sAmapNavVectorLogic.MAX_MANEUVER_POINTS_PER_ROAD ||
                     road.coords.size != road.pointCount * 2 || road.coords.any { !it.isFinite() || it !in 0f..1f }
                 ) continue
-                if (conflictsWithUTurn(road.coords, uTurnSide)) return neutral
+                if (pointsToOppositeSide(road.coords, uTurnSide)) return neutral
             }
-            return NavVisualGuidance(glyph, null, -1, 0f)
+            return iconOnly
         }
 
         // 普通折线不能确认环岛或到达，不能替换成普通方向箭头。
@@ -62,20 +65,21 @@ internal object F510sNavVisualGeometry {
             if (road.pointCount !in 2..F510sAmapNavVectorLogic.MAX_MANEUVER_POINTS_PER_ROAD ||
                 road.coords.size != road.pointCount * 2 || road.coords.any { it !in 0f..1f }
             ) {
-                if (!straight) return neutral
                 usable = false
                 continue
             }
             if (!road.isMain) continue
-            // 多主路或坏数据只能否决矢量，仍须检查其余主路是否明确反驳直行。
+            // 入口偏斜、重复端点、多主路只影响绘制质量；继续检查每条有效主路是否明确反向。
             if (!agrees(road.coords, turn)) {
-                if (!straight || conflictsWithStraight(road.coords)) return neutral
+                val conflict = if (straight) conflictsWithStraight(road.coords)
+                    else pointsToOppositeSide(road.coords, lateralSide(glyph))
+                if (conflict) return neutral
                 usable = false
             }
             if (main != -1) usable = false
             main = i
         }
-        if (!usable || main < 0) return if (straight) straightOnly else neutral
+        if (!usable || main < 0) return iconOnly
         return NavVisualGuidance(glyph, vector, main, turn)
     }
 
@@ -123,8 +127,8 @@ internal object F510sNavVisualGeometry {
         else -> 0
     }
 
-    private fun conflictsWithUTurn(p: FloatArray, uTurnSide: Int): Boolean {
-        val opposite = -uTurnSide.toFloat()
+    private fun pointsToOppositeSide(p: FloatArray, side: Int): Boolean {
+        val opposite = -side.toFloat()
         if (agrees(p, opposite)) return true
         val end = p.size - 2
         val x0 = p[0]
@@ -132,7 +136,7 @@ internal object F510sNavVisualGeometry {
         if (netOpp < MIN_TRAVEL) return false
         var maxSame = 0f
         for (i in 2..end step 2) {
-            val same = (p[i] - x0) * uTurnSide.toFloat()
+            val same = (p[i] - x0) * side.toFloat()
             if (same > maxSame) maxSame = same
         }
         return maxSame < MIN_TRAVEL * 0.5f

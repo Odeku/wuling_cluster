@@ -5,13 +5,13 @@ import android.content.ComponentName
 import android.content.Context
 import android.media.MediaMetadata
 import android.media.session.MediaController
+import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.service.notification.NotificationListenerService
-import android.service.notification.StatusBarNotification
 import org.wulingcluster.hub.ClusterHubRuntime
 import org.wulingcluster.sdk.L31MusicSnapshot
 
@@ -43,135 +43,230 @@ class StandardMediaSessionMonitor(
     private val notificationManager = appContext.getSystemService(NotificationManager::class.java)
     private val sessionManager = appContext.getSystemService(MediaSessionManager::class.java)
 
-    @Volatile private var started = false
-    private var worker: HandlerThread? = null
-    private var handler: Handler? = null
-    private var lastPublished: StandardMediaState? = null
-    private var lastAccess: Boolean? = null
+    @Volatile private var current: Watch? = null
 
-    private val poll = object : Runnable {
-        override fun run() {
-            if (!started) return
-            val h = handler ?: return
-            pollOnce()
-            h.postDelayed(this, POLL_INTERVAL_MS)
-        }
-    }
-
+    @Synchronized
     fun start() {
-        if (started) return
-        started = true
-        val thread = HandlerThread("ClusterStandardMedia").apply { start() }
-        worker = thread
-        handler = Handler(thread.looper).also { it.post(poll) }
+        if (current != null) return
+        val watch = Watch()
+        current = watch
+        watch.refresh()
     }
 
     fun refreshNow() {
-        if (!started) return
-        handler?.post { if (started) pollOnce() }
+        current?.refresh()
     }
 
+    @Synchronized
     fun stop() {
-        if (!started) return
-        started = false
-        handler?.removeCallbacksAndMessages(null)
-        handler = null
-        worker?.quitSafely()
-        worker = null
-        lastPublished = null
-        lastAccess = null
+        val watch = current ?: return
+        current = null
+        watch.close()
         onState(null)
     }
 
-    private fun hasAccess(): Boolean = runCatching {
-        notificationManager.isNotificationListenerAccessGranted(component)
-    }.getOrDefault(false)
+    // All registrations and mutable state are confined to this run's handler. Delayed callbacks
+    // from a previous run must never unregister the new listeners or publish an old session.
+    private inner class Watch {
+        private val thread = HandlerThread("ClusterStandardMedia").apply { start() }
+        private val handler = Handler(thread.looper)
+        private val sessions = LinkedHashMap<MediaSession.Token, Session>()
+        private var listening = false
+        private var lastAccess: Boolean? = null
+        private var lastPublished: StandardMediaState? = null
+        private val sessionChanges = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
+            if (current === this && listening) reconcile(controllers)
+        }
+        private val fallback = Runnable { reconcile(null) }
 
-    private fun pollOnce() {
-        val access = hasAccess()
-        if (access != lastAccess) {
-            lastAccess = access
-            onAccessChanged(access)
+        fun refresh() {
+            handler.removeCallbacks(fallback)
+            handler.post(fallback)
         }
-        if (!access) {
-            publish(null)
-            return
+
+        fun close() {
+            handler.removeCallbacksAndMessages(null)
+            handler.post {
+                unregister()
+                thread.quitSafely()
+            }
         }
-        val controllers = try {
-            sessionManager.getActiveSessions(component)
-        } catch (_: SecurityException) {
-            lastAccess = false
-            onAccessChanged(false)
-            publish(null)
-            return
-        } catch (_: Exception) {
-            return
+
+        private fun unregister() {
+            if (listening) {
+                runCatching { sessionManager.removeOnActiveSessionsChangedListener(sessionChanges) }
+                listening = false
+            }
+            sessions.values.forEach { it.detach() }
+            sessions.clear()
         }
-        val candidates = ArrayList<StandardSessionCandidate>(controllers.size)
-        val byPackageAndId = HashMap<String, MediaController>()
-        for (controller in controllers) {
-            val state = controller.playbackState?.state ?: continue
-            if (!StandardSessionSelector.isEligibleState(state)) continue
-            val metadata = runCatching { controller.metadata }.getOrNull() ?: continue
-            val title = metadata.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim().orEmpty()
-                .ifEmpty { metadata.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)?.trim().orEmpty() }
-            if (title.isEmpty()) continue
-            val packageName = controller.packageName.orEmpty()
-            val mediaId = metadata.getString(MediaMetadata.METADATA_KEY_MEDIA_ID).orEmpty()
-            val candidate = StandardSessionCandidate(
-                packageName = packageName,
-                title = title.take(160),
-                artist = (metadata.getString(MediaMetadata.METADATA_KEY_ARTIST)
-                    ?: metadata.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)).orEmpty().trim().take(120),
-                album = metadata.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty().trim().take(120),
-                durationMs = metadata.getLong(MediaMetadata.METADATA_KEY_DURATION).coerceAtLeast(0L),
-                mediaId = mediaId.take(256),
-                playbackState = state,
-            )
-            candidates += candidate
-            byPackageAndId[packageName + "\u0000" + mediaId + "\u0000" + title] = controller
+
+        private fun updateAccess(granted: Boolean) {
+            if (!granted) unregister()
+            if (current !== this) return
+            if (granted != lastAccess) {
+                lastAccess = granted
+                onAccessChanged(granted)
+            }
+            if (!granted) publish(null)
         }
-        val best = StandardSessionSelector.choose(candidates)
-        if (best == null) {
-            publish(null)
-            return
+
+        private fun reconcile(controllers: List<MediaController>?) {
+            if (current !== this) return
+            try {
+                if (!notificationManager.isNotificationListenerAccessGranted(component)) {
+                    updateAccess(false)
+                    return
+                }
+                // Some head units allow reads but fail listener registration. Keep polling there.
+                if (!listening) {
+                    listening = runCatching {
+                        sessionManager.addOnActiveSessionsChangedListener(sessionChanges, component, handler)
+                    }.isSuccess
+                }
+                val active = controllers ?: sessionManager.getActiveSessions(component)
+                updateAccess(true)
+                val ordered = LinkedHashMap<MediaSession.Token, Session>()
+                for (controller in active) {
+                    val token = controller.sessionToken
+                    val session = sessions[token] ?: Session(controller)
+                    ordered[token] = session
+                    session.refresh()
+                }
+                for ((token, session) in sessions) if (token !in ordered) session.detach()
+                sessions.clear()
+                sessions.putAll(ordered)
+                select()
+            } catch (_: SecurityException) {
+                updateAccess(false)
+            } catch (_: RuntimeException) {
+                // A transient system service failure is retried by the fallback.
+            } finally {
+                if (current === this) {
+                    handler.removeCallbacks(fallback)
+                    val degraded = lastAccess == true && (!listening || sessions.values.any { !it.registered })
+                    handler.postDelayed(fallback, if (degraded) RETRY_MS else FALLBACK_MS)
+                }
+            }
         }
-        val controller = byPackageAndId[best.packageName + "\u0000" + best.mediaId + "\u0000" + best.title]
-        val playback = controller?.playbackState
-        val now = SystemClock.elapsedRealtime()
-        val position = playback?.position?.coerceAtLeast(0L) ?: 0L
-        val rawSpeed = playback?.playbackSpeed ?: 1f
-        val speed = if (rawSpeed.isFinite() && rawSpeed > 0f) rawSpeed.coerceIn(0.25f, 3f) else 1f
-        val mapped = when (best.playbackState) {
-            PlaybackState.STATE_PLAYING -> L31MusicSnapshot.PLAYBACK_PLAYING
-            PlaybackState.STATE_PAUSED -> L31MusicSnapshot.PLAYBACK_PAUSED
-            else -> L31MusicSnapshot.PLAYBACK_PLAYING
+
+        private inner class Session(private val controller: MediaController) : MediaController.Callback() {
+            var registered = false
+                private set
+            var candidate: StandardSessionCandidate? = null
+                private set
+            private var playback: PlaybackState? = null
+            private var capturedMs = 0L
+
+            private fun attached() =
+                current === this@Watch && sessions[controller.sessionToken] === this
+
+            fun refresh() {
+                if (!registered) registered = runCatching { controller.registerCallback(this, handler) }.isSuccess
+                val metadata = runCatching { controller.metadata }.getOrNull()
+                updateMetadata(metadata)
+                updatePlayback(runCatching { controller.playbackState }.getOrNull())
+            }
+
+            fun detach() {
+                if (registered) runCatching { controller.unregisterCallback(this) }
+                registered = false
+            }
+
+            override fun onSessionDestroyed() {
+                if (!attached()) return
+                sessions.remove(controller.sessionToken)
+                detach()
+                select()
+            }
+
+            override fun onMetadataChanged(metadata: MediaMetadata?) {
+                if (!attached()) return
+                updateMetadata(metadata)
+                select()
+            }
+
+            override fun onPlaybackStateChanged(state: PlaybackState?) {
+                if (!attached()) return
+                updatePlayback(state)
+                select()
+            }
+
+            private fun updateMetadata(metadata: MediaMetadata?) {
+                val next = metadata?.let { parseMetadata(it, controller.packageName.orEmpty(), playback?.state) }
+                if (candidate != next) {
+                    val now = SystemClock.elapsedRealtime()
+                    capturedMs = playback?.lastPositionUpdateTime?.takeIf { it in 1..now } ?: now
+                    candidate = next
+                }
+            }
+
+            private fun updatePlayback(next: PlaybackState?) {
+                val state = next?.state ?: PlaybackState.STATE_NONE
+                val previous = playback
+                val now = SystemClock.elapsedRealtime()
+                // Keep the original position anchor across polls. Replacing it with "now" every
+                // time a player returns the same position makes lyrics jump backwards.
+                capturedMs = next?.lastPositionUpdateTime?.takeIf { it in 1..now }
+                    ?: capturedMs.takeIf {
+                        it > 0L && next != null && previous?.state == state && previous.position == next.position &&
+                            previous.playbackSpeed == next.playbackSpeed
+                    } ?: now
+                playback = next
+                candidate?.let { if (it.playbackState != state) candidate = it.copy(playbackState = state) }
+            }
+
+            fun snapshot(best: StandardSessionCandidate): StandardMediaState {
+                val rawSpeed = playback?.playbackSpeed ?: 1f
+                return StandardMediaState(
+                    packageName = best.packageName,
+                    title = best.title,
+                    artist = best.artist,
+                    album = best.album,
+                    durationMs = best.durationMs,
+                    mediaId = best.mediaId,
+                    playbackState = if (best.playbackState == PlaybackState.STATE_PAUSED)
+                        L31MusicSnapshot.PLAYBACK_PAUSED else L31MusicSnapshot.PLAYBACK_PLAYING,
+                    positionMs = playback?.position?.coerceAtLeast(0L) ?: 0L,
+                    playbackSpeed = if (rawSpeed.isFinite() && rawSpeed > 0f) rawSpeed.coerceIn(0.25f, 3f) else 1f,
+                    capturedElapsedMs = capturedMs.takeIf { it > 0L } ?: SystemClock.elapsedRealtime(),
+                )
+            }
         }
-        val next = StandardMediaState(
-            packageName = best.packageName,
-            title = best.title,
-            artist = best.artist,
-            album = best.album,
-            durationMs = best.durationMs,
-            mediaId = best.mediaId,
-            playbackState = mapped,
-            positionMs = position,
-            playbackSpeed = speed,
-            capturedElapsedMs = now,
-        )
-        publish(next)
+
+        private fun select() {
+            val best = StandardSessionSelector.choose(sessions.values.mapNotNull { it.candidate })
+            // Distinct sessions may have identical titles, media IDs and package names.
+            val session = if (best == null) null else sessions.values.first { it.candidate === best }
+            publish(if (session == null || best == null) null else session.snapshot(best))
+        }
+
+        private fun publish(next: StandardMediaState?) {
+            if (current !== this || sameMediaPlayback(lastPublished, next)) return
+            lastPublished = next
+            onState(next)
+        }
     }
 
-    private fun publish(next: StandardMediaState?) {
-        val previous = lastPublished
-        // BUFFERING may keep moving its position; always publish while a session is active.
-        if (next == null && previous == null) return
-        lastPublished = next
-        onState(next)
+    private fun parseMetadata(metadata: MediaMetadata, pkg: String, state: Int?): StandardSessionCandidate? {
+        val title = metadata.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim().orEmpty()
+            .ifEmpty { metadata.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)?.trim().orEmpty() }
+        if (title.isEmpty()) return null
+        return StandardSessionCandidate(
+            packageName = pkg,
+            title = title.take(160),
+            artist = (metadata.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                ?: metadata.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)).orEmpty().trim().take(120),
+            album = metadata.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty().trim().take(120),
+            durationMs = metadata.getLong(MediaMetadata.METADATA_KEY_DURATION).coerceAtLeast(0L),
+            mediaId = metadata.getString(MediaMetadata.METADATA_KEY_MEDIA_ID).orEmpty().take(256),
+            playbackState = state ?: PlaybackState.STATE_NONE,
+        )
     }
 
     companion object {
-        private const val POLL_INTERVAL_MS = 500L
+        private const val FALLBACK_MS = 15_000L
+        private const val RETRY_MS = 5_000L
     }
 }
 
@@ -187,14 +282,6 @@ class StandardMediaSessionListenerService : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
-        ClusterHubRuntime.onStandardMediaAccessChanged()
-    }
-
-    override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        ClusterHubRuntime.onStandardMediaAccessChanged()
-    }
-
-    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         ClusterHubRuntime.onStandardMediaAccessChanged()
     }
 }

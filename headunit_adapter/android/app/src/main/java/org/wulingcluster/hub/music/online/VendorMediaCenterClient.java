@@ -16,7 +16,7 @@ import android.os.RemoteException;
 import android.os.SystemClock;
 import android.util.Log;
 
-import java.lang.reflect.Method;
+import org.wulingcluster.sdk.L31MusicSnapshot;
 
 import dalvik.system.PathClassLoader;
 
@@ -103,6 +103,7 @@ public final class VendorMediaCenterClient {
         synchronized (lock) {
             if (!started) return;
             started = false;
+            clearMediaLocked();
             s = service;
             service = null;
             if (bound) {
@@ -133,15 +134,30 @@ public final class VendorMediaCenterClient {
             });
         }
         @Override public void onServiceDisconnected(ComponentName name) {
-            synchronized (lock) { service = null; }
+            disconnected();
         }
         @Override public void onBindingDied(ComponentName name) {
-            synchronized (lock) { service = null; }
+            disconnected();
         }
         @Override public void onNullBinding(ComponentName name) {
             Log.w(TAG, "Media centre returned a null binder");
         }
     };
+
+    private void clearMediaLocked() {
+        title = ""; artist = ""; album = ""; mediaId = ""; coverUrl = ""; lyricLine = "";
+        durationMs = 0L; positionMs = 0L; positionCapturedElapsedMs = 0L; playbackState = 0;
+        speed = 1f;
+        revision++;
+    }
+
+    private void disconnected() {
+        synchronized (lock) {
+            service = null;
+            clearMediaLocked();
+        }
+        publish();
+    }
 
     private final Binder callback = new Binder() {
         @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
@@ -175,9 +191,10 @@ public final class VendorMediaCenterClient {
     }
 
     private void queryAll(IBinder binder) {
+        // Source changes reset the cached track, so read the source before populating it.
+        query(binder, "getSource");
         query(binder, "getCurrentMediaInfo");
         query(binder, "getCurrentPlayState");
-        query(binder, "getSource");
     }
 
     private void query(IBinder binder, String method) {
@@ -256,7 +273,7 @@ public final class VendorMediaCenterClient {
     }
 
     private void consume(String topic, Parsed p) {
-        String lower = topic.toLowerCase();
+        String lower = topic.toLowerCase(java.util.Locale.ROOT);
         boolean changedMetadata = false;
         boolean changedState = false;
         if (lower.endsWith("getcurrentmediainfo") || lower.endsWith("metadatachange")) {
@@ -264,18 +281,27 @@ public final class VendorMediaCenterClient {
                 String nextTitle = str(p.parcel, "getTitle");
                 if (nextTitle.isEmpty()) nextTitle = str(p.parcel, "getDisplayTitle");
                 if (!nextTitle.isEmpty() && !nextTitle.equals("null")) {
+                    String nextArtist = nonNullText(str(p.parcel, "getArtist"));
+                    String nextAlbum = nonNullText(str(p.parcel, "getAlbum"));
+                    String nextId = nonNullText(str(p.parcel, "getMediaId"));
+                    String u = str(p.parcel, "getUrl");
+                    String nextCover = (u.startsWith("http://") || u.startsWith("https://")) ? u : "";
+                    long nextDurationMs = longVal(p.parcel, "getDuration");
                     synchronized (lock) {
-                        boolean trackChanged = !nextTitle.equals(title) || !str(p.parcel, "getArtist").equals(artist) || durationMs != longVal(p.parcel, "getDuration");
-                        title = nextTitle;
-                        artist = nonNullText(str(p.parcel, "getArtist"));
-                        album = nonNullText(str(p.parcel, "getAlbum"));
-                        mediaId = nonNullText(str(p.parcel, "getMediaId"));
-                        String u = str(p.parcel, "getUrl");
-                        coverUrl = (u.startsWith("http://") || u.startsWith("https://")) ? u : "";
-                        durationMs = longVal(p.parcel, "getDuration");
-                        if (trackChanged) { lyricLine = ""; revision++; }
+                        boolean trackChanged = !nextTitle.equals(title) || !nextArtist.equals(artist)
+                                || !nextAlbum.equals(album) || !nextId.equals(mediaId) || durationMs != nextDurationMs;
+                        changedMetadata = trackChanged || !nextCover.equals(coverUrl);
+                        if (changedMetadata) {
+                            title = nextTitle;
+                            artist = nextArtist;
+                            album = nextAlbum;
+                            mediaId = nextId;
+                            coverUrl = nextCover;
+                            durationMs = nextDurationMs;
+                            if (trackChanged) lyricLine = "";
+                            revision++;
+                        }
                     }
-                    changedMetadata = true;
                 }
             }
         } else if (lower.endsWith("getcurrentplaystate") || lower.endsWith("playstatechange")) {
@@ -284,6 +310,8 @@ public final class VendorMediaCenterClient {
                 long pos = longVal(p.parcel, "getPosition");
                 float sp = floatVal(p.parcel, "getPlaybackSpeed");
                 synchronized (lock) {
+                    if (state != L31MusicSnapshot.PLAYBACK_PLAYING && playbackState == state
+                            && positionMs == Math.max(0L, pos) && speed == sp) return;
                     playbackState = (int) state;
                     positionMs = Math.max(0L, pos);
                     speed = sp;
@@ -297,8 +325,7 @@ public final class VendorMediaCenterClient {
             synchronized (lock) {
                 if (!next.equals(source)) {
                     source = next;
-                    title = ""; artist = ""; album = ""; mediaId = ""; coverUrl = ""; durationMs = 0L; lyricLine = ""; playbackState = 0;
-                    revision++;
+                    clearMediaLocked();
                     changedMetadata = true;
                 }
             }
@@ -307,9 +334,8 @@ public final class VendorMediaCenterClient {
                 String line = p.dataStr.replace("\r", "").replace("\n", " ").trim();
                 if (line.length() > 200) line = line.substring(0, 200);
                 synchronized (lock) {
-                    if (!line.equals(lyricLine)) { lyricLine = line; revision++; }
+                    if (!line.equals(lyricLine)) { lyricLine = line; revision++; changedState = true; }
                 }
-                changedState = true;
             }
         }
         if (changedMetadata || changedState) publish();

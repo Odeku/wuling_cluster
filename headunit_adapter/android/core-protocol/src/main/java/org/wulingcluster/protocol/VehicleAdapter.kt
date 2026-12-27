@@ -83,6 +83,16 @@ interface VehicleAdapter : ClusterDriver {
 
     fun latencySnapshot(): DeliveryLatency = DeliveryLatency()
 
+    fun confirmationSnapshot(): ConfirmationStats = ConfirmationStats()
+
+    /** Only for full-screen output on receivers that ACK after decoding each image. */
+    fun supportsFrameConfirmation(sample: VehicleSample): Boolean = false
+
+    fun sendConfirmedFrame(
+        session: Int, sample: VehicleSample, jpegBytes: ByteArray, length: Int,
+        restart: Boolean, receipt: VideoReceipt,
+    ): Boolean = false
+
     fun mayEncodeRestart(sample: VehicleSample): Boolean = false
 }
 

@@ -39,6 +39,11 @@ data class RenderStats(
     val navOldestMs: Long = 0,
     val replaced: Int = 0,
     val loadTier: Int = 0,
+    val confirmation: org.wulingcluster.protocol.ConfirmationStats = org.wulingcluster.protocol.ConfirmationStats(),
+    val confirmedHz: Float = 0f,
+    val encodes: Int = 0,
+    val qualityLimit: Int = 0,
+    val frameLimit: Int = 0,
     val delivery: org.wulingcluster.protocol.DeliveryLatency = org.wulingcluster.protocol.DeliveryLatency(),
 )
 
@@ -135,6 +140,7 @@ internal class Performance(private val inputs: AtomicInteger, now: Long) {
                 encoded,
                 skipped,
                 windowMs = now - start,
+                encodes = encodes,
                 frameP95Ms = work.p95(),
                 writeP95Ms = writeTimes.p95(),
                 framePeakMs = work.peak,
