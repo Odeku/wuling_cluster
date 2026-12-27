@@ -1,0 +1,27 @@
+{
+  "id": "nav_fullbleed_hud",
+  "name": "全屏地图 · 液态玻璃 HUD",
+  "description": "Apple Maps / Liquid Glass 风格整屏重绘：MAP_FULLBLEED 1280×480 自绘导航（Apple Maps 3D 城市地图：随车速滚动的白路网/横街、公园绿地、立体楼块；小号车模；顶部 Liquid Glass 导航卡：蓝色圆形转向标+大号距离+路名+限速红圈；下方红绿灯倒计时胶囊与电子眼胶囊；底部行程胶囊；巡航态顶部胶囊）。四角液态玻璃卡片：左上大号车速卡（左/右转向灯分置两侧、不亮隐藏；档位、驾驶模式）；右上能量/续航卡（大灯图标+时钟页眉；EV：纯电续航小标+32pt 绿色大号续航+电量条+「电量/百分比」脚注；PHEV：上下双区，纯电续航 22pt 绿色大号+右上电量百分比+电量条，燃油续航 22pt 橙色大号+油量条（不显示格数文字））；左下里程胶囊；右下仅图标故障胶囊（无故障灰色警示三角、vehicle.fault_active 置位时红色警示三角，不再显示 W1/W2 十六进制文字）。 自绘视觉参数化：地图节点声明 visual=\"nav.fullbleed\"（独立模块注册），params 暴露 carWidth/carHeight/carGround 车模尺寸与 showLimit/showTrafficLight/showCamera/showFooter/showCruiseHud 开关，缺省为当前 Apple 画面。",
+  "modelId": "F510C",
+  "width": 1280,
+  "height": 480,
+  "schemaVersion": 2,
+  "minRuntime": 2,
+  "version": "2.2.0",
+  "author": "#ccffee",
+  "requiredSignals": [
+    "vehicle.speed",
+    "vehicle.odo_km",
+    "vehicle.trip_km",
+    "battery.soc",
+    "battery.range",
+    "fuel.range",
+    "fuel.bars",
+    "vehicle.gear",
+    "vehicle.drive_mode",
+    "vehicle.clock",
+    "vehicle.fault_codes",
+    "vehicle.fault_active"
+  ],
+  "variants": {}
+}

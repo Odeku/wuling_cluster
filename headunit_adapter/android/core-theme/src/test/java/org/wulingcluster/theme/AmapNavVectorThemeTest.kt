@@ -109,6 +109,7 @@ class AmapNavVectorThemeTest {
         val blockedIds = listOf(
             L31Constants.THEME_ID,
             L31Constants.AMAP_NAV_VECTOR_THEME_ID,
+            BuiltInPresets.MAP_FULLBLEED_THEME_ID,
             "preset_fake_shadow",
         )
         for (blocked in blockedIds) {
