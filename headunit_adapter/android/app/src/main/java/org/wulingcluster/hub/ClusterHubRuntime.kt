@@ -120,6 +120,7 @@ private class DataSubscriberInfo(
 object ClusterHubRuntime {
 
     private lateinit var appContext: Context
+    private lateinit var projectionPrefs: ProjectionPreferences
     lateinit var themeRepo: ThemeRepository
         private set
     lateinit var platform: PlatformAdapter
@@ -194,6 +195,9 @@ object ClusterHubRuntime {
     private val _logs = MutableStateFlow<List<LogEntry>>(emptyList())
     val logs: StateFlow<List<LogEntry>> = _logs.asStateFlow()
 
+    private val _startOnBoot = MutableStateFlow(true)
+    val startOnBoot: StateFlow<Boolean> = _startOnBoot.asStateFlow()
+
     private val _persistEnabled = MutableStateFlow(true)
     val persistEnabled: StateFlow<Boolean> = _persistEnabled.asStateFlow()
 
@@ -245,6 +249,11 @@ object ClusterHubRuntime {
     fun init(context: Context, device: PlatformAdapter = AndroidHeadUnit(context.applicationContext)) {
         if (initialized) return
         appContext = context.applicationContext
+        _startOnBoot.value = ClusterBootReceiver.isEnabled(appContext)
+        projectionPrefs = ProjectionPreferences(appContext)
+        _persistEnabled.value = projectionPrefs.restoreProjection
+        _restoreSplash.value = projectionPrefs.restoreSplash
+        _outputMode.value = projectionPrefs.outputMode
         diagnostics = ClusterDiagnostics(appContext.filesDir)
         diagnostics.restore { entries ->
             synchronized(timeFmt) {
@@ -362,6 +371,7 @@ object ClusterHubRuntime {
                 _wsClientCount.value = telemetryWs.clientCount()
             },
         ).apply {
+            setOutputMode(_outputMode.value)
             setIconProvider(AssetClusterIconProvider(appContext.assets, "f510s_icons"))
             widgetsAboveNormalVideo = _widgetsAboveVideo.value
             showSafetyOverlay = _safetyOverlay.value
@@ -534,6 +544,7 @@ object ClusterHubRuntime {
     fun setOutputMode(mode: ClusterOutputMode) {
         synchronized(vehicleLock) {
             if (_outputMode.value != mode) resetThemePagerLocked()
+            projectionPrefs.outputMode = mode
             _outputMode.value = mode
             compositor.setOutputMode(mode)
         }
@@ -546,7 +557,17 @@ object ClusterHubRuntime {
         adapter.requestGate(enable = enable, playSplash = playSplash)
     }
 
+    fun setStartOnBoot(enabled: Boolean) {
+        try {
+            ClusterBootReceiver.setEnabled(appContext, enabled)
+            _startOnBoot.value = ClusterBootReceiver.isEnabled(appContext)
+        } catch (e: SecurityException) {
+            addLog("warn", "系统拒绝修改开机自启动：${e.message}")
+        }
+    }
+
     fun setPersistence(enabled: Boolean, splash: Boolean) {
+        projectionPrefs.setRestoration(enabled, splash)
         _persistEnabled.value = enabled
         _restoreSplash.value = splash
         adapter.setPersistEnabled(enabled, splash)

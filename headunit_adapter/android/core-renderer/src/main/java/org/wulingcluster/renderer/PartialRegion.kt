@@ -13,7 +13,10 @@ internal fun partialRegion(
     val b = current
     var mask = 0
     if (road) mask = mask or CENTER
-    if (blink) mask = mask or TOP or LEFT
+    if (blink) {
+        mask = mask or TOP or LEFT
+        if (b.navAssistDisplay.laneChange != 0) mask = mask or CENTER
+    }
     if (motion) mask = mask or motionRegion
     if (musicTick && b.musicStateVersion != Long.MIN_VALUE) mask = mask or (if (navigation) BAY else CENTER)
     if (a != b) {
@@ -24,6 +27,11 @@ internal fun partialRegion(
             if (!navigation) return ALL
             mask = mask or CENTER
         }
+        // 接管图标和路面提示不在同一个区域，进入和解除都必须刷新两处。
+        if (a.navAssistDisplay != b.navAssistDisplay) {
+            mask = mask or CENTER
+            if (a.navAssistDisplay.takeover != b.navAssistDisplay.takeover) mask = mask or LEFT
+        }
         // Layout, palette, mode and any unclassified dependency must restore the full background.
         val known = a.copy(
             speedKmh = b.speedKmh, powerKw = b.powerKw, powerPct = b.powerPct,
@@ -31,7 +39,7 @@ internal fun partialRegion(
             hybridMode = b.hybridMode, fuelIndicator = b.fuelIndicator, odoKm = b.odoKm,
             tripTenths = b.tripTenths, hevOdoKm = b.hevOdoKm, clockText = b.clockText,
             faultPopupId = b.faultPopupId, adasPopupId = b.adasPopupId,
-            navChargingFallbackId = b.navChargingFallbackId,
+            navChargingFallbackId = b.navChargingFallbackId, navAssistDisplay = b.navAssistDisplay,
             lampWord1 = b.lampWord1, lampWord2 = b.lampWord2, activeLamps = b.activeLamps,
             autoHighBeamMode = b.autoHighBeamMode, hdcState = b.hdcState,
             adasCollisionState = b.adasCollisionState, brakeRedActive = b.brakeRedActive,

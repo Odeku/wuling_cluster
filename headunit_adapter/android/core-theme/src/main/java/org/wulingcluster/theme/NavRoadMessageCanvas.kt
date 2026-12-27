@@ -25,8 +25,12 @@ internal class NavRoadMessageCanvas {
     private var bottom = ROAD_TOP
 
     /** 车道标记从返回的下边界之后开始。无消息时不改变原布局。 */
-    fun prepare(vehicle: StandardVehicleState, lanes: Boolean): Float {
-        if (!state.update(vehicle) && lanes == compact) return bottom
+    fun prepare(
+        vehicle: StandardVehicleState,
+        lanes: Boolean,
+        assist: NavAssistDisplay = NavAssistDisplay.resolve(vehicle),
+    ): Float {
+        if (!state.update(vehicle, assist) && lanes == compact) return bottom
         compact = lanes
         val hasVehicle = state.vehicle.isNotEmpty()
         val hasAssist = state.assist.isNotEmpty()
@@ -34,12 +38,24 @@ internal class NavRoadMessageCanvas {
             bottom = ROAD_TOP
             return bottom
         }
-        val both = hasVehicle && hasAssist
-        val text = if (hasVehicle) state.vehicle else state.assist
-        val tone = if (hasVehicle) state.vehicleTone else state.assistTone
+        val hasExtra = state.extra.isNotEmpty()
+        val both = (hasVehicle || hasExtra) && hasAssist
+        val text = when {
+            hasVehicle -> state.vehicle
+            hasExtra -> state.extra
+            else -> state.assist
+        }
+        val tone = when {
+            hasVehicle -> state.vehicleTone
+            hasExtra -> state.extraTone
+            else -> state.assistTone
+        }
+        val three = hasVehicle && hasExtra
+        label.textSize = 18f
+        val pairWithVehicle = three && label.measureText(text) < label.measureText(state.assist)
         val split = if (both || compact) -1 else text.indexOf('\n')
         // 有真实车道时尽量并排，避免两条短提示把车模和车道箭头挤小。
-        sideBySide = both && compact && fitsPair(text, state.assist)
+        sideBySide = both && !three && compact && fitsPair(text, state.assist)
         val twoRows = (both && !sideBySide) || split >= 0
         val size = when {
             twoRows -> if (compact) 16f else 19f
@@ -51,9 +67,9 @@ internal class NavRoadMessageCanvas {
         }
         top = if (compact) ROAD_TOP else if (twoRows) ROAD_TOP + 2f else ROAD_TOP + 6f
         bottom = top + if (twoRows) 2f * height else height
-        first.set(if (split >= 0) text.substring(0, split) else text, tone, size)
+        first.set(if (split >= 0) text.substring(0, split) else text, tone, size, pairWithVehicle)
         when {
-            both -> second.set(state.assist, state.assistTone, size)
+            both -> second.set(state.assist, state.assistTone, size, three && !pairWithVehicle)
             split >= 0 -> second.set(text.substring(split + 1), tone, size)
             else -> second.clear()
         }
@@ -74,33 +90,54 @@ internal class NavRoadMessageCanvas {
         private var size = 0f
         private var offset = 0f
         private var tone = RoadMessageTone.VEHICLE
+        private var prefixWidth = 0f
+        private var naturalWidth = 0f
 
         fun clear() {
             text = ""
             width = 0f
         }
 
-        fun set(raw: String, color: RoadMessageTone, preferred: Float) {
+        fun set(raw: String, color: RoadMessageTone, preferred: Float, withAlert: Boolean = false) {
             text = raw.replace('\n', ' ')
             tone = color
             label.textSize = preferred
-            val measured = label.measureText(text)
-            if (measured > MAX_WIDTH) label.textSize *= MAX_WIDTH / measured
+            val gap = if (withAlert) ALERT_GAP else 0f
+            val measured = label.measureText(text) + if (withAlert) label.measureText(state.extra) else 0f
+            // 双长弹窗并发独立警告时，先适当收窄字形，保留可读字高和全部原文。
+            val fit = if (measured > MAX_WIDTH - gap) (MAX_WIDTH - gap) / measured else 1f
+            label.textSize = if (withAlert) maxOf(15f, preferred * fit) else preferred * fit
             label.getTextBounds(text, 0, text.length, ink)
             size = label.textSize
-            width = label.measureText(text)
+            prefixWidth = if (withAlert) label.measureText(state.extra) + gap else 0f
+            // 使用实测字宽，避免字体逐字取整让长句的衬底越出路面。
+            naturalWidth = label.measureText(text) + prefixWidth
+            width = minOf(naturalWidth, MAX_WIDTH)
             offset = -ink.exactCenterY()
         }
 
+        private fun color(p: M5Tokens, tone: RoadMessageTone) = when (tone) {
+            RoadMessageTone.VEHICLE -> p.ink
+            RoadMessageTone.ASSIST -> p.ice
+            RoadMessageTone.CHARGE -> p.green
+            RoadMessageTone.WARNING -> p.amber
+            RoadMessageTone.URGENT -> if (p.day) p.red else 0xFFFF848A.toInt()
+        }
+
         fun draw(canvas: Canvas, p: M5Tokens, cx: Float, cy: Float) {
-            label.color = when (tone) {
-                RoadMessageTone.VEHICLE -> p.ink
-                RoadMessageTone.ASSIST -> p.ice
-                RoadMessageTone.CHARGE -> p.green
-                RoadMessageTone.URGENT -> if (p.day) p.red else 0xFFFF848A.toInt()
+            val saved = if (naturalWidth > width) canvas.save() else -1
+            try {
+                if (saved >= 0) canvas.scale(width / naturalWidth, 1f, cx, cy)
+                label.textSize = size
+                if (prefixWidth > 0f) {
+                    label.color = color(p, state.extraTone)
+                    canvas.drawText(state.extra, cx - (naturalWidth - prefixWidth + ALERT_GAP) * 0.5f, cy + offset, label)
+                }
+                label.color = color(p, tone)
+                canvas.drawText(text, cx + prefixWidth * 0.5f, cy + offset, label)
+            } finally {
+                if (saved >= 0) canvas.restoreToCount(saved)
             }
-            label.textSize = size
-            canvas.drawText(text, cx, cy + offset, label)
         }
     }
 
@@ -126,5 +163,6 @@ internal class NavRoadMessageCanvas {
     private companion object {
         const val MAX_WIDTH = ROAD_RIGHT - ROAD_LEFT - 26f
         const val GAP = 24f
+        const val ALERT_GAP = 12f
     }
 }

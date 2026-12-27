@@ -5,6 +5,13 @@ import org.wulingcluster.sdk.StandardVehicleState
 
 /** 与合成器共用同一判定，原车弹窗无需满足驻车条件。 */
 object NavRoadMessages {
+    /** 仅把明确要求当前接管的原车弹窗用于红色方向盘。历史未接管、轻转方向盘不在此列。 */
+    fun requiresTakeover(state: StandardVehicleState): Boolean = when (state.adasPopupId) {
+        5, 6, 14 -> DriverAssistState.supports(state.modelId)
+        in 56..58, 66 -> state.modelId == "F510S"
+        else -> false
+    }
+
     fun chargingFallbackId(state: StandardVehicleState): Int {
         if (state.faultPopupId > 0 || !state.gearValid || state.gear != "P" || state.speedKmh != 0 ||
             !DriverAssistState.supports(state.modelId)
@@ -23,13 +30,14 @@ object NavRoadMessages {
     }
 }
 
-internal enum class RoadMessageTone { VEHICLE, ASSIST, CHARGE, URGENT }
+internal enum class RoadMessageTone { VEHICLE, ASSIST, CHARGE, WARNING, URGENT }
 
 /** 只保留当前帧的两路消息。路面动画不重新查表、拼接字符串或启动独立计时器。 */
 internal class RoadMessageState {
     private var model = ""
     private var vehicleId = 0
     private var assistId = 0
+    private var signals = NavAssistDisplay.NONE
     var vehicle = ""
         private set
     var assist = ""
@@ -38,10 +46,19 @@ internal class RoadMessageState {
         private set
     var assistTone = RoadMessageTone.ASSIST
         private set
+    // 原车两路弹窗并发时，独立告警与较短的弹窗同排，避免覆盖任何原文。
+    var extra = ""
+        private set
+    var extraTone = RoadMessageTone.ASSIST
+        private set
 
-    fun update(state: StandardVehicleState): Boolean {
+    fun update(state: StandardVehicleState, display: NavAssistDisplay = NavAssistDisplay.resolve(state)): Boolean {
         val id = if (state.faultPopupId > 0) state.faultPopupId else NavRoadMessages.chargingFallbackId(state)
-        if (model == state.modelId && vehicleId == id && assistId == state.adasPopupId) return false
+        if (model == state.modelId && vehicleId == id && assistId == state.adasPopupId &&
+            signals.takeover == display.takeover && signals.laneDeparture == display.laneDeparture &&
+            signals.rearCollision == display.rearCollision && signals.memoryDriving == display.memoryDriving
+        ) return false
+        signals = display
         model = state.modelId
         vehicleId = id
         assistId = state.adasPopupId
@@ -64,9 +81,47 @@ internal class RoadMessageState {
                 RoadMessageTone.URGENT
             else -> RoadMessageTone.VEHICLE
         }
-        assistTone = if (adas != null && (assistId in 1..6 || assistId == 14 ||
-                assistId in 56..58 || assistId == 66)
-        ) RoadMessageTone.URGENT else RoadMessageTone.ASSIST
+        val known = if (adas == null) 0 else assistId
+        val takeoverPopup = NavRoadMessages.requiresTakeover(state)
+        val departurePopup = known == 40 || known == 66
+        val rearPopup = known == 4 || known in 41..44
+        assistTone = when {
+            known in 1..4 || takeoverPopup || (departurePopup && display.laneDeparture == 1) -> RoadMessageTone.URGENT
+            departurePopup || rearPopup -> RoadMessageTone.WARNING
+            else -> RoadMessageTone.ASSIST
+        }
+
+        // 弹窗和工作位可各自出现。按含义去重，保留如施工、急弯等原车给出的接管原因。
+        val red = display.takeover in 2..3 && !takeoverPopup
+        val blue = display.takeover == 1 && !takeoverPopup && known != 7 && known != 51
+        val departure = display.laneDeparture != 0 && !departurePopup
+        val rear = display.rearCollision && !rearPopup
+        extra = if (red || blue || departure || rear) buildString {
+            if (red) append("请立即接管") else if (blue) append("接管提醒")
+            if (departure) {
+                if (isNotEmpty()) append('·')
+                append("车道偏离")
+            }
+            if (rear) {
+                if (isNotEmpty()) append('·')
+                append("小心后车")
+            }
+        } else ""
+        extraTone = when {
+            red || (departure && display.laneDeparture == 1) -> RoadMessageTone.URGENT
+            departure || rear -> RoadMessageTone.WARNING
+            else -> RoadMessageTone.ASSIST
+        }
+        if (assist.isEmpty()) {
+            // 12/13 激活、退出及各类异常由原车弹窗给出。蓝色状态仅作补充，灰灯或缺帧不推断退出。
+            assist = when {
+                extra.isNotEmpty() -> extra
+                display.memoryDriving == 2 && vehicle.isEmpty() -> "记忆领航"
+                else -> ""
+            }
+            assistTone = extraTone
+            extra = ""
+        }
         return true
     }
 }

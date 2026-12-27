@@ -43,6 +43,9 @@ class L31AuroraWingRenderer {
     @Volatile private var coverCache: CoverCache? = null
 
     @Volatile private var musicVisible = false
+    private val bayLyrics = NavBayLyricCanvas()
+    @Volatile internal var navLyricsScrolling = false
+        private set
     @Volatile private var lastBlinkDeadlineMs: Long? = null
 
     private val motion = WingMotionSmoother()
@@ -67,6 +70,7 @@ class L31AuroraWingRenderer {
     }
 
     private val cruiseSpeedLabel = Reading()
+    private val takeoverIcon = NavTakeoverCanvas()
     private val evLabel = Reading()
     private val fuelLabel = Reading()
     private val combinedLabel = Reading()
@@ -119,6 +123,8 @@ class L31AuroraWingRenderer {
             dayNightDebouncer.reset()
             resetMotionState()
             musicVisible = false
+            navLyricsScrolling = false
+            bayLyrics.reset()
             lastBlinkDeadlineMs = null
             lastFixedDateText = null
         }
@@ -175,7 +181,7 @@ class L31AuroraWingRenderer {
                 drawEnergyAreaLocked(canvas, state, bundle)
             }
             canvas.bodyRegion(regions, L31Regions.odometer, bundle) {
-                drawOdometerLocked(canvas, state, p.m5)
+                drawOdometerLocked(canvas, state, p.m5, isNavVectorMode)
             }
             // 仅在面板可能变化时读取媒体并计算告警优先级，其他局部帧沿用当前可见性。
             if (!panels) return
@@ -195,7 +201,7 @@ class L31AuroraWingRenderer {
             }
 
             musicVisible = stageMode == L31StageMode.S2 || bayMode == L31RightBayMode.MUSIC
-            canvas.bodyRegion(regions, L31Regions.center, bundle) {
+            canvas.bodyRegion(regions, L31Regions.centerFor(isNavVectorMode), bundle) {
                 drawCenterStageLocked(
                     canvas = canvas,
                     state = state,
@@ -215,12 +221,15 @@ class L31AuroraWingRenderer {
                 )
             }
             canvas.bodyRegion(regions, L31Regions.bay, bundle) {
+                val navMusic = isNavVectorMode && bayMode == L31RightBayMode.MUSIC && musicState != null
+                if (!navMusic) bayLyrics.reset()
                 when (bayMode) {
                     L31RightBayMode.ALERT_S5 -> drawTires(canvas, state, p.m5, alert = true)
-                    L31RightBayMode.MUSIC -> drawMusicBayLocked(canvas, musicState, elapsedMs, frozen, bundle)
+                    L31RightBayMode.MUSIC -> drawMusicBayLocked(canvas, musicState, elapsedMs, frozen, bundle, navMusic)
                     L31RightBayMode.TPMS -> drawTires(canvas, state, p.m5, alert = false)
                     L31RightBayMode.TRIP -> drawTripBayLocked(canvas, state, bundle)
                 }
+                navLyricsScrolling = navMusic && bayLyrics.isScrolling
             }
 
             if (regions == L31Regions.ALL && stageMode == L31StageMode.S6) {
@@ -740,6 +749,9 @@ class L31AuroraWingRenderer {
     }
 
     private fun drawNavDriverAssist(canvas: Canvas, state: StandardVehicleState, p: M5Tokens, elapsedMs: Long) {
+        // 原车有时仅发接管弹窗。即使没有工作灯或设定速度，也要单独绘制。
+        val takeover = NavAssistDisplay.takeoverFor(state)
+        if (takeover != 0) takeoverIcon.draw(canvas, p, takeover, elapsedMs)
         val assist = NavDriverAssist.forVehicle(state) ?: return
         val indicator = NavDriverAssist.indicatorArtwork(assist, elapsedMs)
         val ring = NavDriverAssist.speedArtwork(assist)
@@ -1150,19 +1162,23 @@ class L31AuroraWingRenderer {
         return tripLabel
     }
 
-    private fun drawOdometerLocked(canvas: Canvas, state: StandardVehicleState, p: M5Tokens) {
-        val y = L31AuroraWingLogic.ODO_BASELINE_Y
-        val label = canvas.label("总里程", 392f, y, 16f, p.sub)
+    private fun drawOdometerLocked(canvas: Canvas, state: StandardVehicleState, p: M5Tokens, officialNavigation: Boolean) {
+        val y = if (officialNavigation) L31AuroraWingLogic.NAV_ODO_BASELINE_Y else L31AuroraWingLogic.ODO_BASELINE_Y
+        val labelSize = if (officialNavigation) 18f else 16f
+        val numberSize = if (officialNavigation) 23f else 19f
+        val unitSize = if (officialNavigation) 16f else 14f
+        val label = canvas.label("总里程", 392f, y, labelSize, p.sub)
         val x = 406f + label
-        val odo = canvas.label(odoLabel(state.odoKm.coerceAtLeast(0L)), x, y, 19f, p.sub, true, maxWidth = 114f)
-        canvas.label("km", x + odo + 5f, y, 14f, p.sub)
-        val u = canvas.label("km", 888f, y, 14f, p.sub, align = Paint.Align.RIGHT)
-        val trip = canvas.label(tripText(state), 883f - u, y, 19f, p.sub, true, Paint.Align.RIGHT, 115f)
-        canvas.label("小计", 871f - u - trip, y, 16f, p.sub, align = Paint.Align.RIGHT)
+        val odo = canvas.label(odoLabel(state.odoKm.coerceAtLeast(0L)), x, y, numberSize, p.sub, true, maxWidth = 114f)
+        canvas.label("km", x + odo + 5f, y, unitSize, p.sub)
+        val u = canvas.label("km", 888f, y, unitSize, p.sub, align = Paint.Align.RIGHT)
+        val trip = canvas.label(tripText(state), 883f - u, y, numberSize, p.sub, true, Paint.Align.RIGHT, 115f)
+        canvas.label("小计", 871f - u - trip, y, labelSize, p.sub, align = Paint.Align.RIGHT)
     }
 
     private fun drawMusicBayLocked(
         canvas: Canvas, music: L31MusicRenderState?, elapsedMs: Long, frozen: Boolean, bundle: PaletteBundle,
+        navMusic: Boolean,
     ) {
         val p = bundle.palette.m5
         val snap = music?.snapshot ?: return
@@ -1187,6 +1203,10 @@ class L31AuroraWingRenderer {
                 canvas.shade(1020f, 324f, b, 4f, bundle.progress, 2f)
                 canvas.glow(b, 326f, 7f, 4f, bundle.progressGlow, .24f)
             }
+        }
+        if (navMusic) {
+            bayLyrics.draw(canvas, music, elapsedMs, frozen, p)
+            return
         }
         val lyrics = L31AuroraWingLogic.resolveLyricWindow(music.lyrics, position)
         val active = lyrics.current.isNotEmpty()

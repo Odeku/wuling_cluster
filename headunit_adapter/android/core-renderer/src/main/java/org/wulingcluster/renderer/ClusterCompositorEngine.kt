@@ -35,6 +35,7 @@ import org.wulingcluster.theme.ClusterIconProvider
 import org.wulingcluster.theme.DirtyRects
 import org.wulingcluster.theme.F510sSafetyOverlayRenderer
 import org.wulingcluster.theme.LiveScene
+import org.wulingcluster.theme.NavAssistDisplay
 import org.wulingcluster.theme.NavCarSignals
 import org.wulingcluster.theme.NavDriverAssist
 import org.wulingcluster.theme.NavRoadMessages
@@ -459,6 +460,7 @@ class ClusterCompositorEngine(
         val navChargingFallbackId: Int = 0,
         val driveLabel: String = "",
         val navCarBodyWord: Int = 0,
+        val navAssistDisplay: NavAssistDisplay = NavAssistDisplay.NONE,
         val navWorkingIndicator: Int = 0,
         val navSetSpeedStyle: Int = 0,
         val navSetSpeedKmh: Int? = null,
@@ -882,7 +884,6 @@ class ClusterCompositorEngine(
             }
 
             lastEvaluated = sample
-            val dynamicInterval = maxOf(L31_DYNAMIC_TICK_INTERVAL_MS, load.musicMs)
             if (full != null && !procedural) {
                 if (live?.theme !== full) {
                     renderer.clearCache()
@@ -918,9 +919,6 @@ class ClusterCompositorEngine(
             if (!l31DynamicActive) {
                 lastL31DynamicTickMs = 0L
             }
-            val l31TickDue =
-                l31DynamicActive &&
-                    (lastL31DynamicTickMs == 0L || (now - lastL31DynamicTickMs) >= dynamicInterval)
             val inBackoff = isInSendBackoff(sending, now, nextRetryAllowedMs)
             val hasOutputConsumer = sending || previewWanted
             val allowOfflineFallback = !link.port10010Connected
@@ -965,6 +963,18 @@ class ClusterCompositorEngine(
                     100L
                 }
 
+            val canPaintRegions = caps.usesL31SafetyTopBar && width == 1280 && height == 480 &&
+                pixels?.complete == true && !reset && !restorePreview && !trim && !videoChanged &&
+                !samplePresenceChanged && lastSafety == safety && lastBarError == null &&
+                !showSlotGuidesInPreview && !l31Prefs.inspectAll45Lamps &&
+                layers.isEmpty() && drawn.top == null && drawn.jpeg == null && !renderer.l31PalettePending()
+            // 只提高可见长句的局部绘制频率，元数据采样、降载及发送限帧仍由原调度控制。
+            val allowLyricTick = caps.usesRoadMessages && canPaintRegions && !inBackoff && !navRoadDegraded
+            val dynamicInterval = l31TickIntervalMs(
+                load.musicMs, interval, allowLyricTick && renderer.isNavLyricScrolling(),
+            )
+            val l31TickDue = l31DynamicActive &&
+                (lastL31DynamicTickMs == 0L || (now - lastL31DynamicTickMs) >= dynamicInterval)
             val motionInterval = maxOf(interval, load.motionMs)
             val tickStartNs = System.nanoTime()
             stats.rendered = false
@@ -1040,19 +1050,16 @@ class ClusterCompositorEngine(
                         if (videoRevision == revision) layers
                         else videoManager.snapshot()
                     val buffer = ensurePixels()
-                    val regions = if (caps.usesL31SafetyTopBar && width == 1280 && height == 480 &&
-                        buffer.complete && !reset && !restorePreview && !trim && !videoChanged &&
-                        !samplePresenceChanged && lastSafety == safety && lastBarError == null &&
-                        !showSlotGuidesInPreview && !l31Prefs.inspectAll45Lamps &&
-                        layers.isEmpty() && snapshot.isEmpty() && drawn.top == null && drawn.jpeg == null &&
-                        !renderer.l31PalettePending()
-                    ) partialRegion(
+                    val regions = if (canPaintRegions && buffer.complete && snapshot.isEmpty()) partialRegion(
                         lastFingerprint, fingerprint, caps.usesNavProtocol,
                         road = navRoadTickDue || navDeadlineDue, blink = blinkDue,
                         motion = renderer.isSmoothingActive(), musicTick = l31TickDue,
                         motionRegion = renderer.l31MotionRegion(),
                     ) else L31Regions.ALL
-                    L31Regions.addDamage(regions, damage)
+                    L31Regions.addDamage(regions, damage, officialNavigation = caps.usesRoadMessages)
+                    if (caps.usesRoadMessages && regions and L31Regions.BAY != 0) {
+                        lastL31DynamicTickMs = now
+                    }
                     if (!damage.full) stats.partial++
                     if (lastMode != currentMode) buffer.releaseEncoder()
                     buffer.encoder?.invalidate(damage)
@@ -1114,7 +1121,7 @@ class ClusterCompositorEngine(
                                 )
                             },
                         )
-                        lastBlinkDeadlineMs = nextProceduralBlinkDeadlineMs(caps, state, now)
+                        lastBlinkDeadlineMs = nextProceduralBlinkDeadlineMs(caps, state, now, fingerprint.navAssistDisplay)
                         buffer.complete = true
                         latestBitmapReady = true
                     }
@@ -1317,9 +1324,13 @@ class ClusterCompositorEngine(
             lastBlinkDeadlineMs?.let { next = minOf(next, it) }
             if (l31DynamicActive || (procedural && stats.rendered && caps.supportsL31VisualPrefs &&
                     renderer.isL31DynamicTickNeeded(now))) {
+                // 本帧可能刚切句或翻页。再次读取绘制后的状态，避免长句首帧等待整轮媒体采样。
+                val nextInterval = l31TickIntervalMs(
+                    load.musicMs, interval, allowLyricTick && renderer.isNavLyricScrolling(),
+                )
                 val nextL31At =
-                    if (lastL31DynamicTickMs == 0L) now + dynamicInterval
-                    else lastL31DynamicTickMs + dynamicInterval
+                    if (lastL31DynamicTickMs == 0L) now + nextInterval
+                    else lastL31DynamicTickMs + nextInterval
                 next = minOf(next, nextL31At)
             }
             if ((procedural || scene?.navigationVisible == true) && lastTriggeredNavDeadlineMs != navDeadlineMs) {
@@ -1783,6 +1794,13 @@ class ClusterCompositorEngine(
         private const val MIN_DYNAMIC_INTERVAL_MS = 1000L / MAX_DYNAMIC_FPS
         private const val SAFETY_OVERLAY_DIRTY_HEIGHT = F510sSafetyOverlayRenderer.BODY_TOP
         const val L31_DYNAMIC_TICK_INTERVAL_MS = 250L
+
+        internal fun l31TickIntervalMs(musicMs: Long, outputMs: Long, scrolling: Boolean): Long {
+            val standard = maxOf(L31_DYNAMIC_TICK_INTERVAL_MS, musicMs)
+            return if (scrolling && musicMs <= L31_DYNAMIC_TICK_INTERVAL_MS)
+                maxOf(100L, outputMs).coerceAtMost(standard) else standard
+        }
+
         const val MUSIC_SIGNAL_POLL_MS = 200L
         const val MEDIA_AMBIENT_TICK_MS = 100L
         const val NAV_ROAD_TICK_INTERVAL_MS = 100L
@@ -2019,6 +2037,8 @@ class ClusterCompositorEngine(
                     NavRoadMessages.chargingFallbackId(state) else 0,
                 driveLabel = if (caps.usesL31SafetyTopBar) L31AuroraWingLogic.driveLabel(state) else "",
                 navCarBodyWord = NavCarSignals.visibleWord(navCarModelId, state.carBodyWord),
+                navAssistDisplay = if (mode == ClusterOutputMode.FULL_THEME && caps.usesRoadMessages)
+                    NavAssistDisplay.resolve(state) else NavAssistDisplay.NONE,
                 navWorkingIndicator = NavDriverAssist.visibleIndicator(assist),
                 navSetSpeedStyle = speedStyle,
                 navSetSpeedKmh = if (speedStyle != 0) assist?.setSpeedKmh else null,
@@ -2028,15 +2048,18 @@ class ClusterCompositorEngine(
         private fun navAssist(caps: ClusterThemeCapabilities, state: StandardVehicleState): DriverAssistState? =
             if (caps.usesNavProtocol && DriverAssistState.supports(state.modelId)) state.driverAssist else null
 
-        /** 停车时仍需在下一次灯光翻转时重绘，定速巡航与安全顶栏共用最早截止时间。 */
+        /** 共用单调时钟，停车、高德待机时也能按最早截止时间刷新，不增加轮询线程。 */
         internal fun nextProceduralBlinkDeadlineMs(
             caps: ClusterThemeCapabilities,
             state: StandardVehicleState,
             nowMs: Long,
+            display: NavAssistDisplay = if (caps.usesRoadMessages) NavAssistDisplay.resolve(state) else NavAssistDisplay.NONE,
         ): Long? {
             val safety = F510sSafetyOverlayRenderer.nextBlinkDeadlineMs(state, nowMs)
-            val cruise = NavDriverAssist.nextBlinkDeadlineMs(navAssist(caps, state), nowMs) ?: return safety
-            return if (safety == null) cruise else minOf(safety, cruise)
+            val cruise = NavDriverAssist.nextBlinkDeadlineMs(navAssist(caps, state), nowMs)
+            val assist = display.nextBlinkDeadlineMs(nowMs)
+            val first = minOf(safety ?: Long.MAX_VALUE, cruise ?: Long.MAX_VALUE, assist ?: Long.MAX_VALUE)
+            return first.takeUnless { it == Long.MAX_VALUE }
         }
 
         /** 计算导航视觉截止点唤醒延迟：仅导航主题且存在有限截止点时返回 max(50ms, deadline - nowMs)。 */

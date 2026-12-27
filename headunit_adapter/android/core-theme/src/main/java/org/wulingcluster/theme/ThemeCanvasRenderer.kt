@@ -179,6 +179,8 @@ class ThemeCanvasRenderer {
     fun isL31DynamicTickNeeded(nowElapsedMs: Long): Boolean =
         l31Renderer.isDynamicTickNeeded(nowElapsedMs, l31MusicDataSource)
 
+    fun isNavLyricScrolling(): Boolean = l31Renderer.navLyricsScrolling
+
     fun l31PalettePending(): Boolean = l31Renderer.palettePending()
 
     /**

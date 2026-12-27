@@ -24,14 +24,17 @@ object L31Regions {
     // x 的两边按 16 对齐，避免编码时与 x=368 起的导航区合并。
     internal val power = Bounds(POWER, 32, 338, 352, 440)
     internal val center = Bounds(CENTER, centerLeft, BODY_Y, centerRight, L31AuroraWingLogic.CENTER_CONTENT_BOTTOM.toInt())
+    private val navCenter = Bounds(CENTER, centerLeft, BODY_Y, centerRight, L31AuroraWingLogic.NAV_CENTER_CONTENT_BOTTOM.toInt())
+    internal fun centerFor(officialNavigation: Boolean) = if (officialNavigation) navCenter else center
     internal val energy = Bounds(ENERGY, centerRight, BODY_Y, WIDTH, 230)
     internal val odometer = Bounds(ODO, centerLeft, L31AuroraWingLogic.ODO_CLIP_TOP.toInt(), centerRight, 450)
     internal val bay = Bounds(BAY, 936, 230, 1240, 450)
 
     /** 开始一帧。整帧还包含分区之间的静态背景、分隔线和检修页脚。 */
-    fun addDamage(mask: Int, damage: DirtyRects) {
+    fun addDamage(mask: Int, damage: DirtyRects, officialNavigation: Boolean = false) {
         damage.reset(mask == ALL)
         if (damage.full) return
+        val center = centerFor(officialNavigation)
         damage.addArea(mask, topBar)
         damage.addArea(mask, leftWing)
         if (mask and LEFT == 0) damage.addArea(mask, power)

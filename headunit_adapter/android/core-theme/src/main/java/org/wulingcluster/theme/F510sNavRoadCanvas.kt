@@ -112,6 +112,8 @@ internal class RoadMarkingLayout {
         private set
     var arrowBottom = NavLaneGeometry.DEFAULT_ARROW_BOTTOM_Y
         private set
+    var firstMarkingTop = NavLaneGeometry.DEFAULT_ARROW_TOP_Y
+        private set
     val arrowCenter get() = (arrowTop + arrowBottom) / 2f
     val carHeight get() = NavCarPose.GROUND_Y - arrowBottom - 4f
 
@@ -121,6 +123,7 @@ internal class RoadMarkingLayout {
         badgeOffset = if (special) (bottom - ROAD_TOP - 2f).coerceAtLeast(0f) else 0f
         arrowTop = maxOf(NavLaneGeometry.DEFAULT_ARROW_TOP_Y, bottom + reserve)
         arrowBottom = maxOf(NavLaneGeometry.DEFAULT_ARROW_BOTTOM_Y, arrowTop + 20f)
+        firstMarkingTop = if (special) F510sNavRoadCanvas.SPECIAL_BADGE_TOP_Y + badgeOffset else arrowTop
     }
 }
 
@@ -140,7 +143,7 @@ internal class F510sNavRoadCanvas(
     }
     private val badgeBounds = Rect()
     private val badgePlacement = SpecialBadgePlacement()
-    private val layout = RoadMarkingLayout()
+    internal val layout = RoadMarkingLayout()
     private val pavement = Path()
     private val wash = Path()
     private val rim = Path()

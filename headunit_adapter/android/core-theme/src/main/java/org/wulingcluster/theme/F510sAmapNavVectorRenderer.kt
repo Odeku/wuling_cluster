@@ -927,7 +927,7 @@ internal class NavRoadMotionController {
 
 /**
  * M5 主渲染编排器：
- * - 硬裁剪 `[380, 104, 900, 418)` 且所有内部自绘组件硬锁定在 `y <= 406`（留 12px 呼吸带 0 侵入）；
+ * - 舞台止于 y=418，官方导航底栏止于 y=412，独立组件仍止于 y=406。
  * - 主指令与信号灯 + 随后、限速与事件 + 全宽 496px 道路与居中车模 + 单行底栏。
  */
 internal class F510sAmapNavVectorRenderer(showRoadMessages: Boolean = false) {
@@ -946,8 +946,10 @@ internal class F510sAmapNavVectorRenderer(showRoadMessages: Boolean = false) {
     private val road = F510sNavRoadCanvas(style, assets)
     // 仅官方导航开启；独立车道、导航组件和自绘主题继续由编辑器自由组合弹窗组件。
     private val messages = if (showRoadMessages) NavRoadMessageCanvas() else null
+    private val assistRoad = if (showRoadMessages) NavAssistRoadCanvas() else null
     private val visualFrame = ThemeVisualFrame()
-    private val widgets = F510sNavWidgets(style, assets)
+    private val footer = if (showRoadMessages) NavFooterLayout.OFFICIAL else NavFooterLayout.STANDARD
+    private val widgets = F510sNavWidgets(style, assets, footer)
     private val motionController = NavRoadMotionController()
     private val laneLayout = NavLaneLayout()
     private val displayLight = NavDisplayLight()
@@ -1034,11 +1036,15 @@ internal class F510sAmapNavVectorRenderer(showRoadMessages: Boolean = false) {
                 // 等比 ×3 放大铺满整屏 —— 无拉伸变形，路面左右延伸到屏边、底边落到屏底 480。
                 canvas.clipRect(0f, 0f, FULLBLEED_WIDTH, FULLBLEED_HEIGHT)
             } else {
-                // 舞台外框硬裁剪 [380, 104, 900, 418) + 内容安全裁剪 y <= 406 物理保证 [406, 418) 呼吸带 0 侵入
+                // 画布、底栏和局部刷新共用同一底边，避免下移后的文字被裁切或残留。
                 canvas.clipRect(logic.STAGE_LEFT, logic.STAGE_TOP, logic.STAGE_RIGHT, logic.STAGE_BOTTOM)
-                canvas.clipRect(logic.STAGE_LEFT, logic.STAGE_TOP, logic.STAGE_RIGHT, logic.SAFE_BOTTOM)
+                canvas.clipRect(logic.STAGE_LEFT, logic.STAGE_TOP, logic.STAGE_RIGHT, footer.bottom)
             }
             val notice = messages?.takeIf { vehicleState != null && !roadOnly && !fullBleed }
+            val assist = if (notice != null && vehicleState != null)
+                NavAssistDisplay.resolve(vehicleState) else NavAssistDisplay.NONE
+            var messageBottom = logic.ROAD_TOP
+            var roadWithLanes: F510sNavRoadCanvas? = null
             val stage = canvas.save()
             try {
                 style.prepare(palette, driveMode)
@@ -1083,8 +1089,9 @@ internal class F510sAmapNavVectorRenderer(showRoadMessages: Boolean = false) {
                     }
                     return
                 }
-                val messageBottom = if (notice != null && vehicleState != null)
-                    notice.prepare(vehicleState, laneLayout.hasProtocolData) else logic.ROAD_TOP
+                if (notice != null && vehicleState != null) {
+                    messageBottom = notice.prepare(vehicleState, laneLayout.hasProtocolData, assist)
+                }
                 drawModeLabel(canvas, logic.resolveModeChipText(snap))
                 if (mode == NavMode.STANDBY) {
                     displayLight.reset()
@@ -1093,6 +1100,7 @@ internal class F510sAmapNavVectorRenderer(showRoadMessages: Boolean = false) {
                     val hasLight = logic.resolveDisplayTrafficLight(snap.trafficLight, visual, mode, nowElapsedMs, displayLight)
                     road.draw(canvas, logic.ROAD_TOP, mode == NavMode.CRUISE, visual, laneLayout, motion,
                         snap.location, warningBottomY = messageBottom)
+                    if (laneLayout.hasProtocolData) roadWithLanes = road
                     if (visual != null) {
                         drawTurnHeader(canvas, snap, visual, hasLight)
                         widgets.drawFooter(canvas, snap, nowElapsedMs)
@@ -1109,10 +1117,17 @@ internal class F510sAmapNavVectorRenderer(showRoadMessages: Boolean = false) {
                 paint.style = Paint.Style.FILL
                 paint.color = palette.m5.chip
                 // 高德数据异常也要保留独立的原车提示，不能沿用上一帧。
-                if (notice != null && vehicleState != null) notice.prepare(vehicleState, lanes = false)
+                roadWithLanes = null
+                if (notice != null && vehicleState != null) {
+                    messageBottom = notice.prepare(vehicleState, lanes = false, assist = assist)
+                }
                 rect.set(464f, 172f, 816f, 232f)
                 canvas.drawRoundRect(rect, 30f, 30f, paint)
                 canvas.drawText("导航数据暂不可用", 640f, 208f, style.text(18f, palette.m5.ink, true, Paint.Align.CENTER))
+            }
+            // 原车信号独立于导航，待机、巡航及导航连接中断时也必须保留。
+            if (assist.hasRoadGraphics) {
+                assistRoad?.draw(canvas, palette.m5, assist, messageBottom, roadWithLanes, nowElapsedMs)
             }
             notice?.draw(canvas, palette.m5)
         } finally {

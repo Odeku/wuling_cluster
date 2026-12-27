@@ -304,9 +304,31 @@ internal object F510sNavWidgetLayout {
     }
 }
 
+/** 官方导航单独下移整行，编辑器各组件沿用原有裁剪区和字号。横向分栏始终保留路况和设施的位置。 */
+internal enum class NavFooterLayout(
+    val baseline: Float,
+    val bottom: Float,
+    val distanceSize: Float,
+    val metaSize: Float,
+    val serviceSize: Float,
+    val tmcHeight: Float,
+) {
+    STANDARD(Layout.FOOTER_BASELINE, Layout.FOOTER_BOTTOM, NavMaterial.BOTTOM_DIST, NavMaterial.BOTTOM_META,
+        14f, Layout.TMC_BAR_BOTTOM - Layout.TMC_BAR_TOP),
+    OFFICIAL(406f, L31AuroraWingLogic.NAV_CENTER_CONTENT_BOTTOM, 21f, 18f, 16f, 5f);
+
+    private val shift = baseline - Layout.FOOTER_BASELINE
+    val tmcTop = Layout.TMC_BAR_TOP + shift
+    val tmcBottom = tmcTop + tmcHeight
+    val tickTop = tmcTop - (Layout.TMC_BAR_TOP - Layout.TMC_TICK_TOP)
+    val tickBottom = tmcBottom + (Layout.TMC_TICK_BOTTOM - Layout.TMC_BAR_BOTTOM)
+    val serviceIconY = Layout.SERVICE_ICON_CY + shift
+}
+
 internal class F510sNavWidgets(
     private val style: F510sNavVisualStyle,
     private val assets: F510sNavVectorAssets,
+    private val footer: NavFooterLayout = NavFooterLayout.STANDARD,
 ) {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -635,14 +657,11 @@ internal class F510sNavWidgets(
         }
     }
 
-    /**
-     * 单行行程底栏 `[392, 384, 888, 406)`，统一基线 `y=400`，`y >= 406` 不绘制任何像素。
-     * 左至右：余程 | 余时 | ETA | 水平分段 TMC(76×4) | 临近设施(1..10000m)。
-     */
+    /** 余程、余时、ETA、分段路况和临近设施同时显示。所有文字共用基线。 */
     fun drawFooter(canvas: Canvas, snap: ClusterNavSnapshot, nowElapsedMs: Long) {
         val saved = canvas.save()
         try {
-            canvas.clipRect(Logic.CONTENT_LEFT, Layout.FOOTER_TOP, Logic.CONTENT_RIGHT, Layout.FOOTER_BOTTOM)
+            canvas.clipRect(Logic.CONTENT_LEFT, Layout.FOOTER_TOP, Logic.CONTENT_RIGHT, footer.bottom)
             drawTrip(canvas, snap.guide)
             drawHorizontalTmc(canvas, snap.tmc, nowElapsedMs)
             drawService(canvas, snap.guide)
@@ -653,15 +672,15 @@ internal class F510sNavWidgets(
 
     fun drawTrip(canvas: Canvas, guide: NavGuideData?) {
         val p = style.p.m5
-        val y = Layout.FOOTER_BASELINE
+        val y = footer.baseline
         drawWithin(
             canvas, remainDistance(guide?.routeRemainDis ?: 0), Layout.FOOTER_DIST_LEFT, y,
             Layout.FOOTER_DIST_RIGHT - Layout.FOOTER_DIST_LEFT,
-            style.text(NavMaterial.BOTTOM_DIST, p.ink, true, tabular = true),
+            style.text(footer.distanceSize, p.ink, true, tabular = true),
         )
         val seconds = guide?.routeRemainTime ?: 0
         val minutes = if (seconds > 0) (seconds - 1) / 60 + 1 else 0
-        val metaPaint = style.text(NavMaterial.BOTTOM_META, p.sub, tabular = true)
+        val metaPaint = style.text(footer.metaSize, p.sub, tabular = true)
         drawWithin(
             canvas, remainMinutes(minutes), Layout.FOOTER_TIME_LEFT, y,
             Layout.FOOTER_TIME_RIGHT - Layout.FOOTER_TIME_LEFT, metaPaint,
@@ -699,10 +718,10 @@ internal class F510sNavWidgets(
         if (!tmcHasData) return
 
         val p = style.p.m5
-        glow(canvas, 670f, 394f, 40f, 4f, if (p.day) dayTmcGlow else nightTmcGlow)
         val left = Layout.TMC_BAR_LEFT
-        val top = Layout.TMC_BAR_TOP
-        val bottom = Layout.TMC_BAR_BOTTOM
+        val top = footer.tmcTop
+        val bottom = footer.tmcBottom
+        glow(canvas, 670f, (top + bottom) * .5f, 40f, footer.tmcHeight, if (p.day) dayTmcGlow else nightTmcGlow)
         // 包含首尾在内全部用整数像素矩形，相邻色段共用同一个边界。
         var start = 0
         while (start < Layout.TMC_BAR_WIDTH) {
@@ -717,7 +736,7 @@ internal class F510sNavWidgets(
             start = end
         }
         if (tickLeft >= 0f) {
-            canvas.drawRect(tickLeft, Layout.TMC_TICK_TOP, tickLeft + Layout.TMC_TICK_WIDTH, Layout.TMC_TICK_BOTTOM, ink(p.ink))
+            canvas.drawRect(tickLeft, footer.tickTop, tickLeft + Layout.TMC_TICK_WIDTH, footer.tickBottom, ink(p.ink))
         }
     }
 
@@ -729,24 +748,24 @@ internal class F510sNavWidgets(
             canvas,
             guide.sapaType,
             Layout.SERVICE_ICON_CX,
-            Layout.SERVICE_ICON_CY,
+            footer.serviceIconY,
             Layout.SERVICE_ICON_SIZE,
             serviceColor,
         )
         val distText = serviceDistance(guide.sapaDist)
-        val distPaint = style.text(14f, serviceColor, true, Paint.Align.RIGHT, true)
+        val distPaint = style.text(footer.serviceSize, serviceColor, true, Paint.Align.RIGHT, true)
         val distWidth = distPaint.measureText(distText)
-        canvas.drawText(distText, Layout.SERVICE_RIGHT, Layout.FOOTER_BASELINE, distPaint)
+        canvas.drawText(distText, Layout.SERVICE_RIGHT, footer.baseline, distPaint)
 
         val nameMaxWidth = (Layout.SERVICE_RIGHT - distWidth - 6f - Layout.SERVICE_NAME_LEFT).coerceAtLeast(0f)
         if (nameMaxWidth > 0f) {
-            val namePaint = style.text(14f, p.m5.sub)
+            val namePaint = style.text(footer.serviceSize, p.m5.sub)
             if (serviceSource != guide.sapaName || serviceWidth != nameMaxWidth) {
                 serviceSource = guide.sapaName
                 serviceWidth = nameMaxWidth
                 serviceText = Layout.compactServiceName(serviceSource, nameMaxWidth, namePaint::measureText, style::fit)
             }
-            canvas.drawText(serviceText, Layout.SERVICE_NAME_LEFT, Layout.FOOTER_BASELINE, namePaint)
+            canvas.drawText(serviceText, Layout.SERVICE_NAME_LEFT, footer.baseline, namePaint)
         }
     }
 }

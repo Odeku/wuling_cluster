@@ -1201,6 +1201,7 @@ private fun ThemeLibrary(back: () -> Unit, open: (ThemePackage, Boolean) -> Unit
 @Composable
 private fun SettingsHub(back: () -> Unit, top: Int, onTop: (Int) -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    val startOnBoot by Hub.startOnBoot.collectWhileStarted()
     val persist by Hub.persistEnabled.collectWhileStarted()
     val splash by Hub.restoreSplash.collectWhileStarted()
     val safetyOverlay by Hub.safetyOverlay.collectWhileStarted()
@@ -1221,6 +1222,8 @@ private fun SettingsHub(back: () -> Unit, top: Int, onTop: (Int) -> Unit) {
                     Modifier.padding(24.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
+                    Toggle("开机自启动", startOnBoot, Hub::setStartOnBoot)
+                    Text("车机开机后在后台启动仪表服务，不打开主界面。", color = BizColors.TextSecondary)
                     Toggle("上电恢复投屏", persist) { Hub.setPersistence(it, splash) }
                     Toggle("恢复时显示欢迎画面", splash) { Hub.setPersistence(persist, it) }
                     Toggle("车速和告警显示在普通视频上方", aboveNormal, Hub::setWidgetsAboveVideo)

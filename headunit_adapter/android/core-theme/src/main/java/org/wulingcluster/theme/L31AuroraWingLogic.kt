@@ -172,6 +172,7 @@ object L31AuroraWingLogic {
     const val CENTER_LEFT = 380f
     const val CENTER_RIGHT = 900f
     const val CENTER_CONTENT_BOTTOM = 406f
+    internal const val NAV_CENTER_CONTENT_BOTTOM = 412f
     const val ODO_CLIP_TOP = 418f
     const val SPECTRUM_PERIOD_MS = 240L
     const val SPECTRUM_BARS = 13
@@ -203,6 +204,7 @@ object L31AuroraWingLogic {
     const val SUB_BAY_H = 220f
 
     const val ODO_BASELINE_Y = 435f
+    internal const val NAV_ODO_BASELINE_Y = 443f
     const val FIBER_RING_X = 936f
     const val FIBER_RING_Y = 230f
     const val FIBER_RING_SIZE = 72f
