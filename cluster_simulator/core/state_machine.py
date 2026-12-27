@@ -516,7 +516,7 @@ class ClusterStateMachine:
         if "fuel_range_km" in data:
             v.fuel_range_km = max(0, min(1500, int(data["fuel_range_km"])))
         if "fuel_bars" in data:
-            v.fuel_bars = max(0, min(8, int(data["fuel_bars"])))
+            v.fuel_bars = max(0, min(100, int(data["fuel_bars"])))
         if "odo_km" in data:
             v.odo_km = max(0, int(data["odo_km"]))
         if "trip_km" in data:

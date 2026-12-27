@@ -201,6 +201,8 @@
     document.getElementById("val-power-kw").textContent = v.power_kw;
     syncSlider("rng-soc", "val-soc", v.soc);
     syncSlider("rng-ev-range", "val-ev-range", v.ev_range_km);
+    syncSlider("rng-fuel-level", "val-fuel-level", v.fuel_bars);
+    document.getElementById("rng-fuel-level").disabled = v.powertrain !== 1;
 
     document.querySelectorAll(".tire-inp").forEach((el) => {
       if (document.activeElement !== el) el.value = v.tire_kpa[Number(el.dataset.idx)];
@@ -531,7 +533,23 @@
     if (v.powertrain === 1) {
       ctx.fillStyle = sub;
       ctx.font = "13px monospace";
-      ctx.fillText(`燃油续航 ${v.fuel_range_km} km (${v.fuel_bars}/8)`, 1110, 390);
+      ctx.fillText(`燃油续航 ${v.fuel_range_km} km`, 1110, 390);
+      // 原厂油量条分段映射，8 是起显门槛。
+      const raw = v.fuel_bars;
+      const fill = raw < 8 ? 0 : raw <= 50 ? raw / 100 : Math.min(raw, 91) / 91;
+      ctx.fillStyle = dark ? "#1E293B" : "#CBD5E1";
+      roundRect(ctx, 1020, 400, 180, 10, 5);
+      ctx.fill();
+      if (raw < 15) {
+        ctx.strokeStyle = "#EF4444";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+      if (fill > 0) {
+        ctx.fillStyle = raw < 15 ? "#EF4444" : accent;
+        roundRect(ctx, 1020, 400, 180 * fill, 10, 5);
+        ctx.fill();
+      }
     }
 
     // ---- 中央分页卡片 (320..960, 48..432) ----
@@ -828,6 +846,12 @@
     const v = Number(e.target.value);
     document.getElementById("val-ev-range").textContent = v;
     postAction({ action: "update_vehicle", fields: { ev_range_km: v } });
+  };
+
+  document.getElementById("rng-fuel-level").oninput = (e) => {
+    const v = Number(e.target.value);
+    document.getElementById("val-fuel-level").textContent = v;
+    postAction({ action: "update_vehicle", fields: { fuel_bars: v } });
   };
 
   document.querySelectorAll(".tire-inp").forEach((el) => {

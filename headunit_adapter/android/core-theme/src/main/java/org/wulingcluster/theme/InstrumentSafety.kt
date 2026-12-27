@@ -282,10 +282,10 @@ internal class InstrumentSafety {
         fun row(top: Float, fuel: Boolean) {
             val km = if (fuel) s.fuelRangeKm else s.evRangeKm
             val value = if (fuel) s.fuelBars else s.soc
-            val max = if (fuel) 8 else 100
-            val valid = value in 0..max
+            val valid = if (fuel) FuelGauge.valid(value) else value in 0..100
+            val fraction = if (fuel) FuelGauge.fraction(value) else value / 100f
             val color = when {
-                fuel -> if (s.fuelIndicator == 2) p.amber else p.fuel
+                fuel -> if (FuelGauge.low(value)) p.red else p.ice
                 valid && value <= 20 -> p.red
                 else -> p.electric
             }
@@ -298,12 +298,12 @@ internal class InstrumentSafety {
                 box(45f, top + 20f, 3f, 7f, color, 1f)
                 if (valid && value > 0) box(22f, top + 19f, 18f * value / 100, 9f, color, 1f)
             }
-            val reading = if (!valid) "—" else if (fuel) "$value 格" else "$value%"
-            label(if (fuel) "燃油" else "纯电", 76f, top + 24f, 16f, 42f, p.sub)
+            val reading = if (fuel) FuelGauge.reading(value) else if (valid) "$value%" else "—"
+            label(if (fuel) "油表" else "纯电", 76f, top + 24f, 16f, 42f, p.sub)
             label(reading, 140f, top + 24f, 20f, 82f, color, true)
             label(if (km < 0) "—" else "$km km", 302f, top + 24f, 22f, 112f, bold = true, align = Paint.Align.RIGHT)
             box(18f, top + 47f, 284f, 6f, p.track)
-            if (valid && value > 0) box(18f, top + 47f, 284f * value / max, 6f, color)
+            if (valid && fraction > 0f) box(18f, top + 47f, 284f * fraction, 6f, color)
         }
         val hybrid = s.powertrain == "PHEV"
         row(if (hybrid) 3f else 36f, false)

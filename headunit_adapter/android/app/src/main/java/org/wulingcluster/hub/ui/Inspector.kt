@@ -238,7 +238,13 @@ private fun TextProperties(s: StudioState, n: ThemeWidget) {
 @Composable
 private fun MeterProperties(s: StudioState, n: ThemeWidget) {
     Pick("数值", n.binding, Signals.names.filterKeys { it in Signals.numeric }) { v ->
-        s.edit { it.copy(binding = v) }
+        s.edit {
+            if (v == "fuel_bars" && it.binding != v) it.copy(binding = v, min = 0f, max = 100f)
+            else it.copy(binding = v)
+        }
+    }
+    if (n.binding == "fuel_bars") {
+        Text("0–100 使用原厂油表刻度，其他量程按原始值线性显示。", fontSize = 12.sp)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Num("最小", n.min, Modifier.weight(1f)) { v -> s.edit { it.copy(min = v) } }

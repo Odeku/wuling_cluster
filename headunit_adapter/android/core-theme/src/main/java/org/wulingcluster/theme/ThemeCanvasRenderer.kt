@@ -727,6 +727,9 @@ class ThemeCanvasRenderer {
     }
 
     private fun accent(w: ThemeWidget, state: StandardVehicleState, fallback: Int = 0xFF2F7CF6.toInt()): Int {
+        if (w.binding == "fuel_bars" && state.powertrain == "PHEV" && FuelGauge.low(state.fuelBars)) {
+            return 0xFFEF4444.toInt()
+        }
         val base = parseColorSafe(w.accentColor, fallback)
         return if (w.modeTint) state.modeAccent(base) else base
     }
@@ -1250,7 +1253,7 @@ class ThemeCanvasRenderer {
             "soc" -> st.soc
             "soc_range" -> return "SOC ${st.soc}% · 纯电 ${st.evRangeKm} km"
             "ev_range" -> st.evRangeKm
-            "fuel_bars" -> if (st.powertrain == "PHEV") st.fuelBars else "--"
+            "fuel_bars" -> Signals.number(w.binding, st)?.toInt() ?: "--"
             "fuel_range" -> if (st.powertrain == "PHEV") st.fuelRangeKm else "--"
             "gear" -> st.gear
             "gear_strip" -> st.gear

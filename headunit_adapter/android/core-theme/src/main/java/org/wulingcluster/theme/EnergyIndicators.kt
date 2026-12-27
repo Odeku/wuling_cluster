@@ -2,6 +2,27 @@ package org.wulingcluster.theme
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import kotlin.math.roundToInt
+
+/**
+ * F510C / F510S 原厂 FuelOil_bar 的刻度。pkt10[0x3A] 是原始值，
+ * 油表指示比例不能用于反推油箱升数。加油机图标另外读取灯字。
+ */
+internal object FuelGauge {
+    fun valid(raw: Int) = raw in 0..100
+
+    fun low(raw: Int) = raw in 0..14
+
+    fun fraction(raw: Int): Float = when (raw) {
+        in 8..50 -> raw / 100f
+        in 51..90 -> raw / 91f
+        in 91..100 -> 1f
+        else -> 0f
+    }
+
+    fun reading(raw: Int): String =
+        if (valid(raw)) "${(fraction(raw) * 100).roundToInt()}%" else "—"
+}
 
 /** 行驶动力指示独立于经济/标准/运动模式，未知值不画。 */
 internal enum class HybridIndicator(val label: String, private val night: Int, private val day: Int) {
