@@ -250,6 +250,7 @@
             "RANGE",
             "CHARGING",
             "NAVIGATION",
+            "MAP_FULLBLEED",
             "NAV_TURN",
             "NAV_LANES",
             "NAV_LIMIT",
@@ -274,6 +275,14 @@
         },
         "modeTint": {
           "type": "boolean"
+        },
+        "visual": {
+          "type": "string",
+          "description": "自绘视觉扩展 key（如 nav.fullbleed）；缺省回退组件默认视觉"
+        },
+        "params": {
+          "type": "object",
+          "description": "自绘视觉参数（如 carWidth/carHeight/showLimit 等），缺省使用默认画面"
         }
       },
       "required": [

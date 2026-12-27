@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
@@ -146,6 +147,16 @@ class ThemeCanvasRenderer {
 
     fun setL31MusicDataSource(source: L31MusicDataSource?) {
         l31MusicDataSource = source
+        if (source == null) ThemeMediaState.reset()
+    }
+
+    /**
+     * 路线 A：把音乐桥接快照换算成 `media.*` 信号值（歌名/歌手/状态/进度/时间/三行歌词）。
+     * 合成器在每帧 LiveScene.update 之前调用；返回 true 表示可见内容有变化，需要标脏重绘。
+     */
+    fun syncMusicSignals(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean {
+        val source = l31MusicDataSource ?: return false
+        return ThemeMediaState.update(source.snapshotMusic(), nowElapsedMs)
     }
 
     fun isL31DynamicTickNeeded(nowElapsedMs: Long): Boolean =
@@ -575,6 +586,7 @@ class ThemeCanvasRenderer {
         allowNavRoadSimSpeed: Boolean = false,
         allowNavRoadOfflineFallback: Boolean = false,
     ) {
+        if (!safetyPassOnly) syncMusicSignals(if (nowElapsedMs > 0L) nowElapsedMs else elapsedMs)
         lastTargetSpeed = state.speedKmh.toFloat()
         lastTargetPower = state.powerPct.toFloat()
         if (frozen) {
@@ -757,7 +769,12 @@ class ThemeCanvasRenderer {
                     val botC = adjustBrightness(base, if (dark) 0.88f else 0.95f)
                     fillPaint.alpha = 255
                     fillPaint.shader = LinearGradient(0f, dst.top, 0f, dst.bottom, topC, botC, Shader.TileMode.CLAMP)
-                    canvas.drawRect(dst, fillPaint)
+                    // 圆角玻璃卡片：与 preview.html / 主题 schema 的 cornerRadius 保持一致
+                    if (w.cornerRadius > 0f) {
+                        canvas.drawRoundRect(dst, w.cornerRadius, w.cornerRadius, fillPaint)
+                    } else {
+                        canvas.drawRect(dst, fillPaint)
+                    }
                     fillPaint.shader = null
                 }
             }
@@ -822,24 +839,20 @@ class ThemeCanvasRenderer {
                 val active = state.hasLamp(w.lampKey)
                 val blinkOn = !w.blinksLocally ||
                     ((live?.frameTime ?: SystemClock.elapsedRealtime()) / w.blinkMs) % 2L == 0L
+                // 大灯（近光/远光）用内置矢量图标：熄灭态淡色轮廓，点亮态近光绿 / 远光蓝
+                if (w.lampKey == "low_beam" || w.lampKey == "high_beam") {
+                    drawBeamIcon(canvas, dst, w.lampKey == "high_beam", active && blinkOn, dark)
+                    return
+                }
                 if (!active || !blinkOn) {
-                    // 转向灯熄灭态留淡色轮廓
-                    if (w.lampKey == "turn_left" || w.lampKey == "turn_right") {
-                        textPaint.color = if (dark) 0xFF1F2A3A.toInt() else 0xFFCBD5E1.toInt()
-                        textPaint.textSize = 24f
-                        textPaint.textAlign = Paint.Align.CENTER
-                        canvas.drawText(if (w.lampKey == "turn_left") "◀" else "▶", dst.centerX(), dst.centerY() + 8f, textPaint)
-                    }
+                    // 转向灯：熄灭态完全隐藏，不显示灰色占位
                     return
                 }
                 val bmp = loadThemeBitmap(theme, asset)
                 if (bmp != null) {
                     image(canvas, bmp, dst, w)
                 } else if (w.lampKey == "turn_left" || w.lampKey == "turn_right") {
-                    textPaint.color = 0xFF18A979.toInt()
-                    textPaint.textSize = 24f
-                    textPaint.textAlign = Paint.Align.CENTER
-                    canvas.drawText(if (w.lampKey == "turn_left") "◀" else "▶", dst.centerX(), dst.centerY() + 8f, textPaint)
+                    drawTurnIndicator(canvas, dst, w.lampKey == "turn_left", dark)
                 } else {
                     fillPaint.color = 0xFFEF4444.toInt()
                     canvas.drawRoundRect(dst, 6f, 6f, fillPaint)
@@ -958,6 +971,67 @@ class ThemeCanvasRenderer {
             val cx = dst.left + step * (i + 0.5f)
             canvas.drawText(g, cx, dst.centerY() + textPaint.textSize * 0.35f, textPaint)
         }
+    }
+
+    /** 转向灯矢量三角：圆角实心箭头，点亮为绿（昼 #248A3D / 夜 #30D158），不亮时不调用。 */
+    private fun drawTurnIndicator(canvas: Canvas, dst: RectF, left: Boolean, dark: Boolean) {
+        val color = if (dark) 0xFF30D158.toInt() else 0xFF248A3D.toInt()
+        val w = dst.width()
+        val h = dst.height()
+        val inset = min(w, h) * 0.14f
+        val l = dst.left
+        val t = dst.top
+        val path = Path()
+        if (left) {
+            path.moveTo(l + w - inset, t + inset)
+            path.lineTo(l + inset, t + h / 2f)
+            path.lineTo(l + w - inset, t + h - inset)
+        } else {
+            path.moveTo(l + inset, t + inset)
+            path.lineTo(l + w - inset, t + h / 2f)
+            path.lineTo(l + inset, t + h - inset)
+        }
+        path.close()
+        fillPaint.color = color
+        fillPaint.alpha = 255
+        fillPaint.style = Paint.Style.FILL
+        strokePaint.color = color
+        strokePaint.strokeWidth = inset * 1.05f
+        strokePaint.strokeJoin = Paint.Join.ROUND
+        strokePaint.strokeCap = Paint.Cap.ROUND
+        canvas.drawPath(path, fillPaint)
+        canvas.drawPath(path, strokePaint)
+    }
+
+    /** 大灯图标：D 形灯罩 + 光线（近光斜向下、远光水平），与 preview.html 的 drawBeamIcon 同形。 */
+    private fun drawBeamIcon(canvas: Canvas, dst: RectF, high: Boolean, active: Boolean, dark: Boolean) {
+        val color =
+            when {
+                !active -> if (dark) 0xFF1F2A3A.toInt() else 0xFFCBD5E1.toInt()
+                high -> if (dark) 0xFF38BDF8.toInt() else 0xFF0284C7.toInt()
+                else -> if (dark) 0xFF34D399.toInt() else 0xFF059669.toInt()
+            }
+        val sx = dst.width() / 28f
+        val sy = dst.height() / 22f
+        fun px(x: Float) = dst.left + x * sx
+        fun py(y: Float) = dst.top + y * sy
+        val body = Path()
+        body.moveTo(px(4f), py(5f))
+        body.lineTo(px(9f), py(5f))
+        body.cubicTo(px(13f), py(5f), px(16f), py(8f), px(16f), py(11f))
+        body.cubicTo(px(16f), py(14f), px(13f), py(17f), px(9f), py(17f))
+        body.lineTo(px(4f), py(17f))
+        body.close()
+        fillPaint.color = color
+        fillPaint.alpha = 255
+        canvas.drawPath(body, fillPaint)
+        strokePaint.color = color
+        strokePaint.strokeWidth = max(1.6f, 2f * min(sx, sy))
+        strokePaint.strokeCap = Paint.Cap.ROUND
+        val rays =
+            if (high) arrayOf(floatArrayOf(18f, 7f, 26f, 7f), floatArrayOf(19f, 11f, 27f, 11f), floatArrayOf(18f, 15f, 26f, 15f))
+            else arrayOf(floatArrayOf(18f, 7f, 26f, 11f), floatArrayOf(18f, 11f, 27f, 15.5f), floatArrayOf(17.5f, 15f, 24.5f, 18.5f))
+        for (r in rays) canvas.drawLine(px(r[0]), py(r[1]), px(r[2]), py(r[3]), strokePaint)
     }
 
     private fun drawLampStrip(canvas: Canvas, w: ThemeWidget, state: StandardVehicleState) {
@@ -1265,6 +1339,13 @@ class ThemeCanvasRenderer {
                 return "${st.powertrain}  ·  $dm"
             }
             "page_label" -> return "PAGE ${st.curPage} · ${pageTitle(st.curPage)}"
+            "drive_mode" -> RuntimeSignals.driveModeText(st.driveMode)
+            "lamp_primary" -> RuntimeSignals.primaryLamp(st)
+            "fault_codes" -> RuntimeSignals.faultCodes(st)
+            "media_title", "media_artist", "media_state", "media_playing", "media_has_track",
+            "media_position_ms", "media_duration_ms", "media_progress", "media_position_text",
+            "media_remaining_text", "media_duration_text", "media_lyric_prev",
+            "media_lyric_current", "media_lyric_next" -> ThemeMediaState.text(w.binding) ?: ""
             "tire_kpa_0" -> st.tireKpa[0]
             "tire_kpa_1" -> st.tireKpa[1]
             "tire_kpa_2" -> st.tireKpa[2]

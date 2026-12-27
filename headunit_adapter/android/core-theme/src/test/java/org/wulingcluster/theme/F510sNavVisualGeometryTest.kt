@@ -511,17 +511,17 @@ class F510sNavVisualGeometryTest {
     fun carPoseConstantsAreUnifiedFixedAcrossAllStatesAndFitInsideRoad() {
         with(NavCarPose) {
             assertEquals(640f, CX, 0f)
-            assertEquals(368f, GROUND_Y, 0f)
-            assertEquals(44f, WIDTH, 0f)
-            assertEquals(49f, HEIGHT, 0f)
-            assertEquals(319f, NOSE_Y, 0f)
+            assertEquals(367f, GROUND_Y, 0f)
+            assertEquals(50f, WIDTH, 0f)
+            assertEquals(56f, HEIGHT, 0f)
+            assertEquals(311f, NOSE_Y, 0f)
             assertEquals(NOSE_Y, GROUND_Y - HEIGHT, 0f)
             assertTrue(WIDTH / HEIGHT in 0.85f..0.95f)
             assertEquals(12f / 84f, SHADOW_DEPTH, 0.0001f)
-            // 原厂 PNG 125×96 目标矩形 [603.54, 319, 676.46, 375) 完整落于道路 [392, 256, 888, 376) 内。
+            // 原厂 PNG 125×96 目标矩形 [598.33, 311, 681.67, 375) 完整落于道路 [392, 256, 888, 376) 内。
             val pngHalfW = (62.5f / 84f) * HEIGHT
-            assertEquals(603.54f, CX - pngHalfW, 0.02f)
-            assertEquals(676.46f, CX + pngHalfW, 0.02f)
+            assertEquals(598.33f, CX - pngHalfW, 0.02f)
+            assertEquals(681.67f, CX + pngHalfW, 0.02f)
             assertEquals(375f, GROUND_Y + HEIGHT * SHADOW_DEPTH, 0.001f)
             assertTrue(GROUND_Y + HEIGHT * SHADOW_DEPTH <= NavRoadGeometry.DEFAULT_BOTTOM)
         }

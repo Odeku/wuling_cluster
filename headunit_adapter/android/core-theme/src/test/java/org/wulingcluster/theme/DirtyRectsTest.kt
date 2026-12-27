@@ -2,6 +2,7 @@ package org.wulingcluster.theme
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.wulingcluster.sdk.DriverAssistState
 import org.wulingcluster.sdk.StandardVehicleState
 
 class DirtyRectsTest {
@@ -87,8 +88,27 @@ class DirtyRectsTest {
                 odoKm = 900,
                 tripKm = 20.5,
                 driveMode = "S",
+                powertrain = "EV",
+                hevOdoKm = 1234,
+                modelId = "F510C",
+                swVersion = "1.0.0",
+                driverAssist = DriverAssistState(
+                    word60 = (1L shl 5) or (80L shl 8) or (2L shl 16) or (8L shl 24),
+                    word64 = 0L,
+                    chargingPage = 1,
+                ),
+                carBodyWord = 0x1001,
+                powertrainCode = 1,
+                activeLamps = listOf("hv_ready", "hv", "high_beam"),
+                brakeRedActive = true,
+                autoHighBeamMode = 2,
+                lampWord2 = 0x120000,
+                adasPopupId = 30,
+                faultPopupId = 1,
+                soundWord = 1L,
                 clockText = "11:12",
-                tireKpa = IntArray(4) { 230 },
+                lampWord1 = 0x5, // bit2 故障位图（fault_codes/fault_active）+ bit0 hv_ready（power_state）
+                tireKpa = IntArray(4) { 180 },
                 tireTempC = IntArray(4) { 15 },
             )
         for (key in Signals.names.keys) {

@@ -25,6 +25,24 @@ object Signals {
                 "odo_trip" to "里程组合",
                 "powertrain_mode" to "驾驶模式",
                 "page_label" to "分页标题",
+                "media_title" to "歌名",
+                "media_artist" to "歌手",
+                "media_state" to "播放状态",
+                "media_playing" to "正在播放",
+                "media_has_track" to "有曲目",
+                "media_position_ms" to "播放位置毫秒",
+                "media_duration_ms" to "总时长毫秒",
+                "media_progress" to "播放进度",
+                "media_position_text" to "已播放时间",
+                "media_remaining_text" to "剩余时间",
+                "media_duration_text" to "总时长文本",
+                "media_lyric_prev" to "上一句歌词",
+                "media_lyric_current" to "当前歌词",
+                "media_lyric_next" to "下一句歌词",
+                "drive_mode" to "驾驶模式（中文）",
+                "lamp_primary" to "当前灯光",
+                "fault_codes" to "故障码位图",
+                "fault_active" to "故障位图非零",
             )
             .apply {
                 putAll(InstrumentSignals.names)
@@ -42,6 +60,24 @@ object Signals {
                 "ev_range" -> "battery.range"
                 "fuel_range" -> "fuel.range"
                 "fuel_bars" -> "fuel.bars"
+                "media_title" -> "media.title"
+                "media_artist" -> "media.artist"
+                "media_state" -> "media.state"
+                "media_playing" -> "media.playing"
+                "media_has_track" -> "media.has_track"
+                "media_position_ms" -> "media.position_ms"
+                "media_duration_ms" -> "media.duration_ms"
+                "media_progress" -> "media.progress"
+                "media_position_text" -> "media.position_text"
+                "media_remaining_text" -> "media.remaining_text"
+                "media_duration_text" -> "media.duration_text"
+                "media_lyric_prev" -> "media.lyric_prev"
+                "media_lyric_current" -> "media.lyric_current"
+                "media_lyric_next" -> "media.lyric_next"
+                "drive_mode" -> "vehicle.drive_mode"
+                "lamp_primary" -> "vehicle.lamp_primary"
+                "fault_codes" -> "vehicle.fault_codes"
+                "fault_active" -> "vehicle.fault_active"
                 else -> "vehicle.$it"
             }
         }
@@ -56,6 +92,12 @@ object Signals {
             "fuel_bars",
             "trip_km",
             "odo_km",
+            "media_playing",
+            "media_has_track",
+            "media_position_ms",
+            "media_duration_ms",
+            "media_progress",
+            "fault_active",
         ) + names.keys.filter { it.startsWith("tire_kpa_") || it.startsWith("tire_temp_") } + InstrumentSignals.numeric
 
     fun wire(key: String) = ids[key] ?: key
@@ -73,6 +115,12 @@ object Signals {
             "fuel_bars" -> if (s.powertrain == "PHEV") s.fuelBars.toFloat() else null
             "trip_km" -> s.tripKm.toFloat()
             "odo_km" -> s.odoKm.toFloat()
+            "media_playing",
+            "media_has_track",
+            "media_position_ms",
+            "media_duration_ms",
+            "media_progress" -> ThemeMediaState.number(key)
+            "fault_active" -> RuntimeSignals.faultActive(s)
             else -> {
                 val i = key.lastOrNull()?.digitToIntOrNull() ?: -1
                 when {

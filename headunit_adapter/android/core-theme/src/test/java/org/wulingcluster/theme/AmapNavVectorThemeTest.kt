@@ -109,6 +109,7 @@ class AmapNavVectorThemeTest {
         val blockedIds = listOf(
             L31Constants.THEME_ID,
             L31Constants.AMAP_NAV_VECTOR_THEME_ID,
+            BuiltInPresets.MAP_FULLBLEED_THEME_ID,
             "preset_fake_shadow",
         )
         for (blocked in blockedIds) {
@@ -748,12 +749,12 @@ class AmapNavVectorThemeTest {
 
     @Test
     fun unifiedCarPoseAndFrozenPhaseControllerBehaveDeterministically() {
-        // 1. M5 三态统一车模居中锚点 cx=640, groundY=368, 44×49, noseY=319
+        // 1. M5 三态统一车模居中锚点 cx=640, groundY=367, 50×56, noseY=311
         assertEquals(640f, NavCarPose.CX, 0f)
-        assertEquals(368f, NavCarPose.GROUND_Y, 0f)
-        assertEquals(44f, NavCarPose.WIDTH, 0f)
-        assertEquals(49f, NavCarPose.HEIGHT, 0f)
-        assertEquals(319f, NavCarPose.NOSE_Y, 0f)
+        assertEquals(367f, NavCarPose.GROUND_Y, 0f)
+        assertEquals(50f, NavCarPose.WIDTH, 0f)
+        assertEquals(56f, NavCarPose.HEIGHT, 0f)
+        assertEquals(311f, NavCarPose.NOSE_Y, 0f)
 
         // M5 固定等腰梯形道路：无论传入何种 bend，中线恒为 640，零弯折漂移
         val road = NavRoadGeometry()
@@ -905,11 +906,11 @@ class AmapNavVectorThemeTest {
     fun oemRearCarResourceAndPoseBoundsMatchM5Contract() {
         assertEquals("/org/wulingcluster/theme/f510s_oem_ego_car_rear.png", F510sNavVectorAssets.OEM_CAR_RESOURCE)
 
-        // 验证 125×96 原厂追尾真车目标矩形 [603.54, 319, 676.46, 375) 严格落在路面 [392, 256, 888, 376) 且零侵入呼吸带
+        // 验证 125×96 原厂追尾真车目标矩形 [598.33, 311, 681.67, 375) 严格落在路面 [392, 256, 888, 376) 且零侵入呼吸带
         val pngHalfW = (62.5f / 84f) * NavCarPose.HEIGHT
-        assertEquals(603.54f, NavCarPose.CX - pngHalfW, 0.02f)
-        assertEquals(676.46f, NavCarPose.CX + pngHalfW, 0.02f)
-        assertEquals(319f, NavCarPose.GROUND_Y - NavCarPose.HEIGHT, 0f)
+        assertEquals(598.33f, NavCarPose.CX - pngHalfW, 0.02f)
+        assertEquals(681.67f, NavCarPose.CX + pngHalfW, 0.02f)
+        assertEquals(311f, NavCarPose.GROUND_Y - NavCarPose.HEIGHT, 0f)
         assertEquals(375f, NavCarPose.GROUND_Y + NavCarPose.HEIGHT * NavCarPose.SHADOW_DEPTH, 0.001f)
         assertTrue(NavCarPose.GROUND_Y + NavCarPose.HEIGHT * NavCarPose.SHADOW_DEPTH <= F510sAmapNavVectorLogic.ROAD_BOTTOM)
         assertTrue(NavCarPose.GROUND_Y + NavCarPose.HEIGHT * NavCarPose.SHADOW_DEPTH < F510sAmapNavVectorLogic.SAFE_BOTTOM)

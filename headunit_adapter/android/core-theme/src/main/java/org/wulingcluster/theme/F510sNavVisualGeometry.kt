@@ -4,7 +4,7 @@ import kotlin.math.abs
 import org.wulingcluster.sdk.NavGuideData
 import org.wulingcluster.sdk.NavManeuverVectorData
 
-internal data class NavVisualGuidance(
+data class NavVisualGuidance(
     val glyph: NavTurnGlyph?,
     val vector: NormalizedManeuverSet?,
     val arrowRoad: Int,

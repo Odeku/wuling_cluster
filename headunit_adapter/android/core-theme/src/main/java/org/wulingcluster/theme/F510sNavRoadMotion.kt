@@ -1,9 +1,9 @@
 package org.wulingcluster.theme
 
-internal enum class NavRoadMotionMode { STOPPED, RUNNING, FROZEN_PREVIEW }
+enum class NavRoadMotionMode { STOPPED, RUNNING, FROZEN_PREVIEW }
 
 /** M5 只滚动分道虚线。转向、掉头和冻结预览均不能改变路形。 */
-internal class NavRoadMotion {
+class NavRoadMotion {
     var mode: NavRoadMotionMode = NavRoadMotionMode.STOPPED
         private set
     var phase: Float = 0f

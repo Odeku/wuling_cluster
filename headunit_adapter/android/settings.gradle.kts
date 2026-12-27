@@ -18,6 +18,7 @@ rootProject.name = "WulingClusterHub"
 include(":cluster-sdk")
 include(":core-protocol")
 include(":core-theme")
+include(":theme-visual-nav-fullbleed")
 include(":core-renderer")
 include(":app")
 include(":demo-client")

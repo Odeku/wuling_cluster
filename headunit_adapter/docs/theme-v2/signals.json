@@ -384,6 +384,91 @@
       "id": "vehicle.tire_alert_3",
       "legacy": "tire_alert_3",
       "title": "右后轮胎告警"
+    },
+    {
+      "id": "media.title",
+      "legacy": "media_title",
+      "title": "歌名"
+    },
+    {
+      "id": "media.artist",
+      "legacy": "media_artist",
+      "title": "歌手"
+    },
+    {
+      "id": "media.state",
+      "legacy": "media_state",
+      "title": "播放状态"
+    },
+    {
+      "id": "media.playing",
+      "legacy": "media_playing",
+      "title": "正在播放"
+    },
+    {
+      "id": "media.has_track",
+      "legacy": "media_has_track",
+      "title": "有曲目"
+    },
+    {
+      "id": "media.position_ms",
+      "legacy": "media_position_ms",
+      "title": "播放位置毫秒"
+    },
+    {
+      "id": "media.duration_ms",
+      "legacy": "media_duration_ms",
+      "title": "总时长毫秒"
+    },
+    {
+      "id": "media.progress",
+      "legacy": "media_progress",
+      "title": "播放进度"
+    },
+    {
+      "id": "media.position_text",
+      "legacy": "media_position_text",
+      "title": "已播放时间"
+    },
+    {
+      "id": "media.remaining_text",
+      "legacy": "media_remaining_text",
+      "title": "剩余时间"
+    },
+    {
+      "id": "media.duration_text",
+      "legacy": "media_duration_text",
+      "title": "总时长文本"
+    },
+    {
+      "id": "media.lyric_prev",
+      "legacy": "media_lyric_prev",
+      "title": "上一句歌词"
+    },
+    {
+      "id": "media.lyric_current",
+      "legacy": "media_lyric_current",
+      "title": "当前歌词"
+    },
+    {
+      "id": "media.lyric_next",
+      "legacy": "media_lyric_next",
+      "title": "下一句歌词"
+    },
+    {
+      "id": "vehicle.lamp_primary",
+      "legacy": "lamp_primary",
+      "title": "当前灯光"
+    },
+    {
+      "id": "vehicle.fault_codes",
+      "legacy": "fault_codes",
+      "title": "故障码位图"
+    },
+    {
+      "id": "vehicle.fault_active",
+      "legacy": "fault_active",
+      "title": "故障位图非零"
     }
   ],
   "lamps": {

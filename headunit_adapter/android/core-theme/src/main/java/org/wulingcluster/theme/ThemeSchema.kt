@@ -66,7 +66,14 @@ data class ThemeWidget(
     val overflow: String = "fit",
     val component: ClusterComponent? = null,
     val modeTint: Boolean = false,
+    /** 自绘视觉扩展 key（如 nav.fullbleed）；空则回退 [ClusterComponent.defaultVisualKey]。 */
+    val visual: String = "",
+    /** 自绘视觉参数 JSON 文本（节点 params 组件字段），缺省保持既有画面。 */
+    val params: String = "",
 ) {
+    /** 解析一次复用：热路径不重复解析 JSON。 */
+    val paramsValue: ThemeVisualParams by lazy(LazyThreadSafetyMode.NONE) { ThemeVisualParams(params) }
+
     fun toJson(): JSONObject =
         JSONObject().apply {
             put("id", id)
@@ -111,6 +118,11 @@ data class ThemeWidget(
             put("overflow", overflow)
             component?.let { put("component", it.name) }
             if (modeTint) put("modeTint", true)
+            if (visual.isNotBlank()) put("visual", visual)
+            if (params.isNotBlank()) {
+                val parsed = runCatching { JSONObject(params) }.getOrNull()
+                put("params", parsed ?: params)
+            }
         }
 
     companion object {
@@ -169,7 +181,15 @@ data class ThemeWidget(
                 overflow = o.optString("overflow", "legacy"),
                 component = if (o.has("component")) ClusterComponent.valueOf(o.getString("component")) else null,
                 modeTint = o.optBoolean("modeTint"),
+                visual = o.optString("visual", ""),
+                params = rawParams(o.opt("params")),
             )
+
+        private fun rawParams(value: Any?): String = when (value) {
+            null, JSONObject.NULL -> ""
+            is JSONObject, is JSONArray -> value.toString()
+            else -> value.toString()
+        }
     }
 }
 

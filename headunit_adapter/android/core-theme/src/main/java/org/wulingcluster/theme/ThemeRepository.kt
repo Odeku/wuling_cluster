@@ -14,7 +14,7 @@ class ThemeRepository(context: Context, private val target: TargetProfile? = nul
     private val root = File(context.filesDir, "themes")
     private val archive = ThemeArchive(root, ::inspect)
     private val prefs = context.getSharedPreferences("cluster_theme_prefs", Context.MODE_PRIVATE)
-    private val presets = BuiltInPresets.all()
+    private val presets = BuiltInPresets.all() + loadBundledPresets(context)
     fun getActiveThemeId() = prefs.getString("active_theme_id", null) ?: BuiltInPresets.DEFAULT_THEME_ID
     fun previous() = prefs.getString("previous", null)
     fun protected(id: String) = id == getActiveThemeId() || id == previous() || presets.any { it.manifest.id == id }
@@ -22,6 +22,41 @@ class ThemeRepository(context: Context, private val target: TargetProfile? = nul
     @Synchronized fun activate(id: String) {
         if (id == getActiveThemeId()) return
         check(prefs.edit().putString("previous", getActiveThemeId()).putString("active_theme_id", id).commit())
+    }
+
+    /**
+     * 装载随 APK `assets/builtin_themes/<id>/` 分发的内置主题包（layout + manifest + assets）。
+     * 首次启动或应用更新（lastUpdateTime 变化）时解出到私有目录，之后按普通主题包加载；
+     * 图片素材需要真实文件路径，因此不能像纯内存预设那样直接构造。
+     */
+    private fun loadBundledPresets(context: Context): List<ThemePackage> {
+        val base = File(context.filesDir, "builtin_themes")
+        val stamp = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime.toString()
+        return BuiltInPresets.BUNDLED_THEME_IDS.mapNotNull { id ->
+            val dir = File(base, id)
+            runCatching {
+                val marker = File(dir, ".asset_stamp")
+                if (runCatching { marker.readText() }.getOrNull() != stamp) {
+                    dir.deleteRecursively()
+                    copyAssetTree(context, "builtin_themes/$id", dir)
+                    marker.writeText(stamp)
+                }
+                val loaded = archive.load(dir)
+                require(loaded.manifest.id == id) { "内置主题 ID 不匹配" }
+                loaded.copy(manifest = loaded.manifest.copy(builtIn = true))
+            }.getOrNull()
+        }
+    }
+
+    private fun copyAssetTree(context: Context, path: String, dest: File) {
+        val children = context.assets.list(path).orEmpty()
+        if (children.isEmpty()) {
+            dest.parentFile?.mkdirs()
+            context.assets.open(path).use { input -> dest.outputStream().use { input.copyTo(it) } }
+        } else {
+            dest.mkdirs()
+            for (child in children) copyAssetTree(context, "$path/$child", File(dest, child))
+        }
     }
 
     @Synchronized fun listThemes(): List<ThemePackage> {
@@ -177,6 +212,12 @@ object BuiltInPresets {
     const val DEFAULT_THEME_ID = "preset_f510s_oem_clean"
     const val F510S_ALL_ICONS_PREVIEW_ID = "preset_f510s_all_icons_preview"
     const val F510S_PREVIEW_BODY_ID = "f510s_preview_body"
+    /** 全屏地图 · 液态玻璃 HUD：随 APK assets/builtin_themes/ 打包，由 ThemeRepository 装载。 */
+    const val MAP_FULLBLEED_THEME_ID = "nav_fullbleed_hud"
+    /** 含图片素材、需从 APK assets 解出的内置主题 ID（不含在纯内存 [all] 列表里）。 */
+    val BUNDLED_THEME_IDS: List<String> = listOf(MAP_FULLBLEED_THEME_ID)
+    /** 所有内置主题 ID（纯内存 + assets 打包），外部导入同名 ID 必须重命名以免遮蔽。 */
+    val reservedIds: Set<String> get() = all().map { it.manifest.id }.toSet() + BUNDLED_THEME_IDS
 
     fun all(): List<ThemePackage> = listOf(
         f510sL31AuroraWing(),

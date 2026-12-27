@@ -1,0 +1,1037 @@
+{
+  "nodes": [
+    {
+      "id": "bg",
+      "label": "仪表底色",
+      "parentId": "",
+      "locked": false,
+      "visible": true,
+      "topSafety": false,
+      "zIndex": 0,
+      "transform": {
+        "x": 0,
+        "y": 0,
+        "width": 1280,
+        "height": 480,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "BACKGROUND",
+          "colorDark": "#05080D",
+          "colorLight": "#F5F5F7",
+          "opacity": 100
+        }
+      ]
+    },
+    {
+      "id": "map_fullbleed",
+      "label": "全幅自绘地图（visual: nav.fullbleed 独立模块 + params 参数化）",
+      "parentId": "",
+      "locked": false,
+      "visible": true,
+      "topSafety": false,
+      "zIndex": 4,
+      "transform": {
+        "x": 0,
+        "y": 0,
+        "width": 1280,
+        "height": 480,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "INSTRUMENT",
+          "component": "MAP_FULLBLEED",
+          "visual": "nav.fullbleed",
+          "params": {
+            "carWidth": 92,
+            "carHeight": 98,
+            "carGround": 428,
+            "showLimit": true,
+            "showTrafficLight": true,
+            "showCamera": true,
+            "showFooter": true,
+            "showCruiseHud": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "vignette_top",
+      "label": "顶部渐隐暗角",
+      "parentId": "",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 5,
+      "transform": {
+        "x": 0,
+        "y": 0,
+        "width": 1280,
+        "height": 64,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "BACKGROUND",
+          "colorDark": "#000000",
+          "colorLight": "#FFFFFF",
+          "opacity": 24
+        }
+      ]
+    },
+    {
+      "id": "vignette_bottom",
+      "label": "底部渐隐暗角",
+      "parentId": "",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 5,
+      "transform": {
+        "x": 0,
+        "y": 416,
+        "width": 1280,
+        "height": 64,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "BACKGROUND",
+          "colorDark": "#000000",
+          "colorLight": "#FFFFFF",
+          "opacity": 24
+        }
+      ]
+    },
+    {
+      "id": "card_speed",
+      "label": "车速悬浮卡",
+      "parentId": "",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 10,
+      "transform": {
+        "x": 20,
+        "y": 40,
+        "width": 192,
+        "height": 164,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "BACKGROUND",
+          "colorDark": "#1C1C1E",
+          "colorLight": "#FFFFFF",
+          "cornerRadius": 26,
+          "opacity": 88
+        }
+      ]
+    },
+    {
+      "id": "card_power",
+      "label": "功率胶囊",
+      "parentId": "",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 10,
+      "transform": {
+        "x": 20,
+        "y": 216,
+        "width": 192,
+        "height": 36,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "BACKGROUND",
+          "colorDark": "#1C1C1E",
+          "colorLight": "#FFFFFF",
+          "cornerRadius": 18,
+          "opacity": 88
+        }
+      ]
+    },
+    {
+      "id": "card_odo",
+      "label": "里程胶囊",
+      "parentId": "",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 10,
+      "transform": {
+        "x": 20,
+        "y": 426,
+        "width": 192,
+        "height": 38,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "BACKGROUND",
+          "colorDark": "#1C1C1E",
+          "colorLight": "#FFFFFF",
+          "cornerRadius": 19,
+          "opacity": 88
+        }
+      ]
+    },
+    {
+      "id": "card_energy",
+      "label": "能量悬浮卡",
+      "parentId": "",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 10,
+      "transform": {
+        "x": 1068,
+        "y": 40,
+        "width": 192,
+        "height": 164,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "BACKGROUND",
+          "colorDark": "#1C1C1E",
+          "colorLight": "#FFFFFF",
+          "cornerRadius": 26,
+          "opacity": 88
+        }
+      ]
+    },
+    {
+      "id": "speed_val",
+      "label": "车速数字",
+      "parentId": "",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 15,
+      "transform": {
+        "x": 30,
+        "y": 44,
+        "width": 172,
+        "height": 92,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "TEXT",
+          "fontSize": 84,
+          "bold": true,
+          "align": "center",
+          "colorDark": "#F5F5F7",
+          "colorLight": "#1D1D1F",
+          "overflow": "fit",
+          "opacity": 100
+        },
+        {
+          "type": "Binding",
+          "source": "vehicle.speed"
+        }
+      ]
+    },
+    {
+      "id": "gear_val",
+      "label": "当前档位（仅当前档）",
+      "parentId": "",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 15,
+      "transform": {
+        "x": 44,
+        "y": 150,
+        "width": 46,
+        "height": 38,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "TEXT",
+          "fontSize": 26,
+          "bold": true,
+          "align": "left",
+          "colorDark": "#F5F5F7",
+          "colorLight": "#1D1D1F",
+          "overflow": "fit",
+          "accentColor": "#0A84FF",
+          "opacity": 100
+        },
+        {
+          "type": "Binding",
+          "source": "vehicle.gear"
+        }
+      ]
+    },
+    {
+      "id": "mode_val",
+      "label": "驾驶模式（中文四档）",
+      "parentId": "",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 15,
+      "transform": {
+        "x": 94,
+        "y": 159,
+        "width": 108,
+        "height": 24,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "TEXT",
+          "fontSize": 16,
+          "bold": true,
+          "align": "left",
+          "colorDark": "#64D2FF",
+          "colorLight": "#0A84FF",
+          "overflow": "fit",
+          "opacity": 100
+        },
+        {
+          "type": "Binding",
+          "source": "vehicle.drive_mode"
+        }
+      ]
+    },
+    {
+      "id": "power_val",
+      "label": "实时功率",
+      "parentId": "",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 15,
+      "transform": {
+        "x": 24,
+        "y": 216,
+        "width": 184,
+        "height": 36,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "TEXT",
+          "fontSize": 15,
+          "bold": true,
+          "align": "center",
+          "colorDark": "#F5F5F7",
+          "colorLight": "#1D1D1F",
+          "overflow": "fit",
+          "format": "PWR  %s kW",
+          "opacity": 100
+        },
+        {
+          "type": "Binding",
+          "source": "vehicle.power"
+        }
+      ]
+    },
+    {
+      "id": "odo_val",
+      "label": "总里程（中文）",
+      "parentId": "",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 15,
+      "transform": {
+        "x": 28,
+        "y": 431,
+        "width": 176,
+        "height": 16,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "TEXT",
+          "fontSize": 11,
+          "bold": true,
+          "align": "center",
+          "colorDark": "#D1D1D6",
+          "colorLight": "#1D1D1F",
+          "overflow": "fit",
+          "opacity": 100,
+          "format": "总里程 %s km"
+        },
+        {
+          "type": "Binding",
+          "source": "vehicle.odo_km"
+        }
+      ]
+    },
+    {
+      "id": "trip_val",
+      "label": "小计里程（中文）",
+      "parentId": "",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 15,
+      "transform": {
+        "x": 28,
+        "y": 447,
+        "width": 176,
+        "height": 16,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "TEXT",
+          "fontSize": 11,
+          "bold": false,
+          "align": "center",
+          "colorDark": "#98989D",
+          "colorLight": "#86868B",
+          "overflow": "fit",
+          "format": "小计里程 %s km",
+          "opacity": 100
+        },
+        {
+          "type": "Binding",
+          "source": "vehicle.trip_km"
+        }
+      ]
+    },
+    {
+      "id": "clock",
+      "label": "时钟",
+      "parentId": "",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 15,
+      "transform": {
+        "x": 1084,
+        "y": 50,
+        "width": 160,
+        "height": 22,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "TEXT",
+          "fontSize": 16,
+          "bold": true,
+          "align": "right",
+          "colorDark": "#F5F5F7",
+          "colorLight": "#1D1D1F",
+          "overflow": "fit",
+          "opacity": 100
+        },
+        {
+          "type": "Binding",
+          "source": "vehicle.clock"
+        }
+      ]
+    },
+    {
+      "id": "ev_group",
+      "label": "纯电能量组",
+      "parentId": "",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 14,
+      "transform": {
+        "x": 0,
+        "y": 0,
+        "width": 1280,
+        "height": 480,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "GROUP",
+          "opacity": 100
+        },
+        {
+          "type": "Visibility",
+          "condition": "powertrain:EV"
+        }
+      ]
+    },
+    {
+      "id": "ev_label",
+      "label": "纯电续航标签",
+      "parentId": "ev_group",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 15,
+      "transform": {
+        "x": 1084,
+        "y": 82,
+        "width": 120,
+        "height": 16,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "TEXT",
+          "fontSize": 12,
+          "bold": false,
+          "align": "left",
+          "colorDark": "#98989D",
+          "colorLight": "#86868B",
+          "overflow": "fit",
+          "opacity": 100,
+          "format": "纯电续航"
+        }
+      ]
+    },
+    {
+      "id": "ev_range",
+      "label": "纯电续航（大号）",
+      "parentId": "ev_group",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 15,
+      "transform": {
+        "x": 1084,
+        "y": 98,
+        "width": 160,
+        "height": 40,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "TEXT",
+          "fontSize": 32,
+          "bold": true,
+          "align": "left",
+          "colorDark": "#30D158",
+          "colorLight": "#248A3D",
+          "overflow": "fit",
+          "opacity": 100,
+          "format": "%s km"
+        },
+        {
+          "type": "Binding",
+          "source": "battery.range"
+        }
+      ]
+    },
+    {
+      "id": "ev_soc_bar",
+      "label": "纯电电量条",
+      "parentId": "ev_group",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 15,
+      "transform": {
+        "x": 1084,
+        "y": 148,
+        "width": 160,
+        "height": 8,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "PROGRESS_BAR",
+          "accentColor": "#34C759",
+          "min": 0,
+          "max": 100,
+          "cornerRadius": 4,
+          "opacity": 100
+        },
+        {
+          "type": "Binding",
+          "source": "battery.soc"
+        }
+      ]
+    },
+    {
+      "id": "ev_soc_label",
+      "label": "电量标签",
+      "parentId": "ev_group",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 15,
+      "transform": {
+        "x": 1084,
+        "y": 162,
+        "width": 80,
+        "height": 16,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "TEXT",
+          "fontSize": 11,
+          "bold": false,
+          "align": "left",
+          "colorDark": "#98989D",
+          "colorLight": "#86868B",
+          "overflow": "fit",
+          "opacity": 100,
+          "format": "电量"
+        }
+      ]
+    },
+    {
+      "id": "ev_soc_value",
+      "label": "电量百分比",
+      "parentId": "ev_group",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 15,
+      "transform": {
+        "x": 1178,
+        "y": 162,
+        "width": 66,
+        "height": 16,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "TEXT",
+          "fontSize": 12,
+          "bold": true,
+          "align": "right",
+          "colorDark": "#30D158",
+          "colorLight": "#248A3D",
+          "overflow": "fit",
+          "opacity": 100,
+          "format": "%s%%"
+        },
+        {
+          "type": "Binding",
+          "source": "battery.soc"
+        }
+      ]
+    },
+    {
+      "id": "phev_group",
+      "label": "混动能量组",
+      "parentId": "",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 14,
+      "transform": {
+        "x": 0,
+        "y": 0,
+        "width": 1280,
+        "height": 480,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "GROUP",
+          "opacity": 100
+        },
+        {
+          "type": "Visibility",
+          "condition": "powertrain:PHEV"
+        }
+      ]
+    },
+    {
+      "id": "phev_ev_label",
+      "label": "混动纯电续航标签",
+      "parentId": "phev_group",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 15,
+      "transform": {
+        "x": 1084,
+        "y": 78,
+        "width": 100,
+        "height": 14,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "TEXT",
+          "fontSize": 11,
+          "bold": false,
+          "align": "left",
+          "colorDark": "#98989D",
+          "colorLight": "#86868B",
+          "overflow": "fit",
+          "opacity": 100,
+          "format": "纯电续航"
+        }
+      ]
+    },
+    {
+      "id": "phev_ev_range",
+      "label": "混动纯电续航",
+      "parentId": "phev_group",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 15,
+      "transform": {
+        "x": 1084,
+        "y": 90,
+        "width": 112,
+        "height": 28,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "TEXT",
+          "fontSize": 22,
+          "bold": true,
+          "align": "left",
+          "colorDark": "#30D158",
+          "colorLight": "#248A3D",
+          "overflow": "fit",
+          "opacity": 100,
+          "format": "%s km"
+        },
+        {
+          "type": "Binding",
+          "source": "battery.range"
+        }
+      ]
+    },
+    {
+      "id": "phev_soc_value",
+      "label": "混动电量百分比",
+      "parentId": "phev_group",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 15,
+      "transform": {
+        "x": 1196,
+        "y": 95,
+        "width": 48,
+        "height": 18,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "TEXT",
+          "fontSize": 12,
+          "bold": true,
+          "align": "right",
+          "colorDark": "#30D158",
+          "colorLight": "#248A3D",
+          "overflow": "fit",
+          "opacity": 100,
+          "format": "%s%%"
+        },
+        {
+          "type": "Binding",
+          "source": "battery.soc"
+        }
+      ]
+    },
+    {
+      "id": "phev_soc_bar",
+      "label": "混动电量条",
+      "parentId": "phev_group",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 15,
+      "transform": {
+        "x": 1084,
+        "y": 122,
+        "width": 160,
+        "height": 6,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "PROGRESS_BAR",
+          "accentColor": "#34C759",
+          "min": 0,
+          "max": 100,
+          "cornerRadius": 3,
+          "opacity": 100
+        },
+        {
+          "type": "Binding",
+          "source": "battery.soc"
+        }
+      ]
+    },
+    {
+      "id": "phev_fuel_label",
+      "label": "燃油续航标签",
+      "parentId": "phev_group",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 15,
+      "transform": {
+        "x": 1084,
+        "y": 134,
+        "width": 100,
+        "height": 14,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "TEXT",
+          "fontSize": 11,
+          "bold": false,
+          "align": "left",
+          "colorDark": "#98989D",
+          "colorLight": "#86868B",
+          "overflow": "fit",
+          "opacity": 100,
+          "format": "燃油续航"
+        }
+      ]
+    },
+    {
+      "id": "phev_fuel_range",
+      "label": "燃油续航",
+      "parentId": "phev_group",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 15,
+      "transform": {
+        "x": 1084,
+        "y": 146,
+        "width": 112,
+        "height": 28,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "TEXT",
+          "fontSize": 22,
+          "bold": true,
+          "align": "left",
+          "colorDark": "#FF9F0A",
+          "colorLight": "#C25E00",
+          "overflow": "fit",
+          "opacity": 100,
+          "format": "%s km"
+        },
+        {
+          "type": "Binding",
+          "source": "fuel.range"
+        }
+      ]
+    },
+    {
+      "id": "phev_fuel_bar",
+      "label": "燃油格数条",
+      "parentId": "phev_group",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 15,
+      "transform": {
+        "x": 1084,
+        "y": 178,
+        "width": 160,
+        "height": 6,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "PROGRESS_BAR",
+          "accentColor": "#FF9F0A",
+          "min": 0,
+          "max": 8,
+          "cornerRadius": 3,
+          "opacity": 100
+        },
+        {
+          "type": "Binding",
+          "source": "fuel.bars"
+        }
+      ]
+    },
+    {
+      "id": "safety_group",
+      "label": "安全置顶分组",
+      "parentId": "",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 30,
+      "transform": {
+        "x": 0,
+        "y": 0,
+        "width": 1280,
+        "height": 480,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "GROUP",
+          "opacity": 100
+        }
+      ]
+    },
+    {
+      "id": "turn_left",
+      "label": "左转向灯（车速卡左侧·不亮隐藏）",
+      "parentId": "safety_group",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 35,
+      "transform": {
+        "x": 30,
+        "y": 52,
+        "width": 26,
+        "height": 24,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "LAMP",
+          "lampKey": "turn_left",
+          "blinkMs": 420,
+          "opacity": 100
+        }
+      ]
+    },
+    {
+      "id": "turn_right",
+      "label": "右转向灯（车速卡右侧·不亮隐藏）",
+      "parentId": "safety_group",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 35,
+      "transform": {
+        "x": 168,
+        "y": 52,
+        "width": 26,
+        "height": 24,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "LAMP",
+          "lampKey": "turn_right",
+          "blinkMs": 420,
+          "opacity": 100
+        }
+      ]
+    },
+    {
+      "id": "headlamp",
+      "label": "大灯图标（续航卡左上・近光）",
+      "parentId": "safety_group",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 35,
+      "transform": {
+        "x": 1086,
+        "y": 50,
+        "width": 30,
+        "height": 24,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "LAMP",
+          "lampKey": "low_beam",
+          "blinkMs": 420,
+          "opacity": 100
+        }
+      ]
+    },
+    {
+      "id": "card_fault",
+      "label": "故障图标胶囊（右下・仅图标）",
+      "parentId": "",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 10,
+      "transform": {
+        "x": 1196,
+        "y": 426,
+        "width": 64,
+        "height": 38,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "BACKGROUND",
+          "colorDark": "#1C1C1E",
+          "colorLight": "#FFFFFF",
+          "cornerRadius": 19,
+          "opacity": 88
+        }
+      ]
+    },
+    {
+      "id": "fault_icon_idle",
+      "label": "故障图标（无故障・常态灰）",
+      "parentId": "",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 15,
+      "transform": {
+        "x": 1215,
+        "y": 432,
+        "width": 26,
+        "height": 26,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "IMAGE",
+          "assetLight": "assets/fault_idle_light.png",
+          "assetDark": "assets/fault_idle_dark.png",
+          "imageFit": "contain",
+          "opacity": 100
+        },
+        {
+          "type": "Visibility",
+          "condition": "lt:vehicle.fault_active:1"
+        }
+      ]
+    },
+    {
+      "id": "fault_icon_warn",
+      "label": "故障图标（有故障位・警示红）",
+      "parentId": "",
+      "locked": false,
+      "visible": true,
+      "topSafety": true,
+      "zIndex": 15,
+      "transform": {
+        "x": 1215,
+        "y": 432,
+        "width": 26,
+        "height": 26,
+        "anchor": 0
+      },
+      "components": [
+        {
+          "type": "IMAGE",
+          "assetLight": "assets/fault_warn_light.png",
+          "assetDark": "assets/fault_warn_dark.png",
+          "imageFit": "contain",
+          "opacity": 100
+        },
+        {
+          "type": "Visibility",
+          "condition": "gt:vehicle.fault_active:0"
+        }
+      ]
+    }
+  ]
+}

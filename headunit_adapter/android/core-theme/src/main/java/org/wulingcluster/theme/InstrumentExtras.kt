@@ -83,6 +83,15 @@ internal class InstrumentExtras {
                     )
                 }
             }
+            ClusterComponent.MAP_FULLBLEED -> navigation.render(
+                canvas, nav, palette, modeKey, elapsedMs, state,
+                navRoadAdvance = roadAdvance,
+                allowNavRoadSimSpeed = allowSimSpeed,
+                allowNavRoadOfflineFallback = allowOfflineFallback,
+                fullBleed = true,
+                visualKey = ThemeVisualRegistry.keyOf(widget),
+                visualParams = widget.paramsValue,
+            )
             ClusterComponent.NAV_TURN -> if (guiding) {
                 canvas.fit(widget, Nav.CONTENT_LEFT, Nav.TBT_TOP, Nav.CONTENT_RIGHT, Nav.TBT_BOTTOM) {
                     navigation.prepareWidgets(palette, modeKey)
