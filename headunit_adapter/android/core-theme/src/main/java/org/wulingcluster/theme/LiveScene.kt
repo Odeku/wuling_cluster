@@ -7,8 +7,29 @@ import org.wulingcluster.sdk.L31MusicSnapshot
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.pow
-import kotlin.math.roundToInt
 import org.wulingcluster.sdk.StandardVehicleState
+
+internal const val NAV_WIDE_THEME_ID = "preset_f510s_nav_wide"
+
+private val L31MusicRenderState?.wideCardVisible: Boolean
+    get() = this != null && snapshot.hasTrack && (snapshot.playbackState == L31MusicSnapshot.PLAYBACK_PLAYING ||
+        snapshot.playbackState == L31MusicSnapshot.PLAYBACK_PAUSED)
+
+/** Only these visuals consume the interpolated speed or power. Text always uses the sample. */
+internal val ThemeWidget.usesGaugeMotion: Boolean
+    get() = type == WidgetType.ARC_GAUGE || type == WidgetType.PROGRESS_BAR ||
+        (type == WidgetType.INSTRUMENT && component?.group == ComponentGroup.GAUGE)
+
+/** Preserve the authored 30 fps feel across frame rates without counting idle time as movement. */
+internal fun gaugeFactor(deltaMs: Long, moving: Boolean, retention: Float): Float {
+    val dt = deltaMs.coerceIn(0L, if (moving) 250L else 33L)
+    return 1f - retention.pow(dt / 33.333f)
+}
+
+internal fun approachGauge(from: Float, target: Float, factor: Float): Float {
+    val value = from + (target - from) * factor
+    return if (abs(value - target) < 0.25f) target else value
+}
 
 /** Turn indicators follow the vehicle bit. Other custom lamps retain their authored period. */
 internal val ThemeWidget.blinksLocally: Boolean
@@ -56,13 +77,32 @@ class LiveScene(val theme: ThemePackage) {
 
     private var speedVisible = false
     private var powerVisible = false
-    private var speedContinuous = false
-    private var powerContinuous = false
+    private var speedAnimated = false
+    private var powerAnimated = false
     private val blinking = ArrayList<Int>()
     private val instruments = ArrayList<Int>()
     internal var navSnapshot = ClusterNavSnapshot.EMPTY
         private set
     internal var media: L31MusicRenderState? = null
+        private set
+    private val wideCard = theme.manifest.id == NAV_WIDE_THEME_ID
+    val usesMusic = wideCard || !index.media.isEmpty || nodes.any { it.widget.component?.group == ComponentGroup.MEDIA }
+    internal var previousMediaValues = ThemeMediaState.empty
+        private set
+    private var mediaValues = ThemeMediaState.empty
+    internal var ambientFrameTime = 0L
+        private set
+    internal var wideCardDirty = false
+        private set
+    internal var wideCardVisible = false
+        private set
+    private var timedMediaVisible = false
+    private var timedRuleActive = false
+    val mediaTickVisible: Boolean get() = timedMediaVisible || timedRuleActive || wideCardVisible
+    val ambientVisible: Boolean get() = drawable.intersects(index.ambient)
+    var navRoadVisible = false
+        private set
+    var navigationVisible = false
         private set
     internal var roadAdvance = false
         private set
@@ -73,9 +113,18 @@ class LiveScene(val theme: ThemePackage) {
     internal var dateText = ""
         private set
     private var nextDateCheck = 0L
-    private var nextMediaCheck = 0L
+    private var lastMotionTime = 0L
+    private var nextMediaCheck = Long.MAX_VALUE
     var moving = false
         private set
+
+    /** Numeric readouts may have an unsettled cache but never require animation ticks. */
+    val needsMotionFrames: Boolean
+        get() {
+            val state = last ?: return false
+            return (speedAnimated && speed != state.speedKmh.toFloat()) ||
+                (powerAnimated && power != state.powerPct.toFloat())
+        }
 
     var nextBlink = Long.MAX_VALUE
         private set
@@ -113,12 +162,15 @@ class LiveScene(val theme: ThemePackage) {
         normal.clear()
         safety.clear()
         ultraSafety.clear()
+        timedMediaVisible = false
+        navRoadVisible = false
+        navigationVisible = false
         blinking.clear()
         instruments.clear()
         speedVisible = false
         powerVisible = false
-        speedContinuous = false
-        powerContinuous = false
+        speedAnimated = false
+        powerAnimated = false
         drawable.clear()
         drawable.or(visible)
         drawable.andNot(baked)
@@ -131,21 +183,29 @@ class LiveScene(val theme: ThemePackage) {
                 safety.add(w)
                 if (w.isSafetyLamp) ultraSafety.add(w)
             } else normal.add(w)
-            if (w.component != null) instruments.add(i)
+            val component = w.component
+            if (component != null) {
+                instruments.add(i)
+                if (component.group == ComponentGroup.NAV) navigationVisible = true
+                if (component.usesRoad) navRoadVisible = true
+                if (component.group == ComponentGroup.MEDIA && component != ClusterComponent.COVER)
+                    timedMediaVisible = true
+            }
+            if (w.binding.isTimedMediaSignal) timedMediaVisible = true
             if (w.blinksLocally && s.hasLamp(w.lampKey)) blinking.add(i)
             if (w.binding == "speed_kmh") {
                 speedVisible = true
-                speedContinuous = speedContinuous || w.type != WidgetType.TEXT || w.precision > 0
+                speedAnimated = speedAnimated || w.usesGaugeMotion
             }
             if (w.binding == "power_pct") {
                 powerVisible = true
-                powerContinuous = powerContinuous || w.type != WidgetType.TEXT || w.precision > 0
+                powerAnimated = powerAnimated || w.usesGaugeMotion
             }
         }
     }
 
     /**
-     * True only when a visual input changed. The caller also wakes at nextBlink and while moving.
+     * True only when a visual input changed. The caller also wakes at nextBlink and while needsMotionFrames is true.
      */
     fun update(
         s: StandardVehicleState, now: Long, reset: Boolean = false,
@@ -155,6 +215,11 @@ class LiveScene(val theme: ThemePackage) {
         navDue: Boolean = false,
         allowSimSpeed: Boolean = false,
         allowOfflineFallback: Boolean = false,
+        advanceMotion: Boolean = true,
+        // Null keeps clients that manually publish ThemeMediaState on the vehicle clock working.
+        mediaDirty: Boolean? = null,
+        ambientDue: Boolean = false,
+        musicIntervalMs: Long = 200L,
     ): Boolean {
         allowNavRoadSimSpeed = allowSimSpeed
         allowNavRoadOfflineFallback = allowOfflineFallback
@@ -168,10 +233,34 @@ class LiveScene(val theme: ThemePackage) {
         dirty.clear()
         visibilityChanges.clear()
         if (changed) selectLayout(s)
-        if (old !== s || reset) {
+        index.select(candidates, old, s, changed)
+        candidates.and(eligible)
+        val oldMedia = media
+        val newMedia = if (usesMusic) music else null
+        val legacySignals = mediaDirty == null && oldMedia == null && newMedia == null
+        val clockPoll = legacySignals && old != null && old.clockText != s.clockText
+        val musicChanged = usesMusic && (mediaDirty == true || oldMedia !== newMedia && oldMedia != newMedia)
+        val playing = newMedia?.snapshot?.let { it.hasTrack && it.playbackState == L31MusicSnapshot.PLAYBACK_PLAYING } == true
+        val progressDue = playing && now >= nextMediaCheck
+        previousMediaValues = mediaValues
+        if (!index.media.isEmpty) {
+            // Read once before applying visibility rules, including inherited media conditions.
+            // A newly eligible page must start at the current position, even while the old page slept.
+            if (!legacySignals) {
+                ThemeMediaState.current = mediaValues
+                if (changed || musicChanged || progressDue || candidates.intersects(index.media)) {
+                    if (newMedia == null) ThemeMediaState.reset()
+                    else ThemeMediaState.update(newMedia, now, copyCover = eligible.intersects(index.covers))
+                }
+            }
+            mediaValues = ThemeMediaState.current
+            if (clockPoll || mediaValues !== previousMediaValues) {
+                candidates.or(index.media)
+                candidates.and(eligible)
+            }
+        }
+        if (changed || !candidates.isEmpty) {
             var rebuild = changed
-            index.select(candidates, old, s, changed)
-            candidates.and(eligible)
             var cursor = candidates.nextSetBit(0)
             while (cursor >= 0) {
                 val i = cursor
@@ -185,28 +274,49 @@ class LiveScene(val theme: ThemePackage) {
                     changed = true
                     rebuild = true
                 }
-                if (shown && old != null && contentChanged(w, old, s)) {
+                if (shown && old != null && (
+                        (old !== s && contentChanged(w, old, s)) ||
+                            (clockPoll && w.binding.startsWith("media_")) ||
+                            (index.media[i] && mediaValues !== previousMediaValues && mediaContentChanged(w))
+                    )) {
                     dirty.set(i)
                     changed = true
                     if (w.blinksLocally) rebuild = true
                 }
             }
             if (rebuild) project(s)
+            if (changed || candidates.intersects(index.timedMediaRules)) {
+                timedRuleActive = timedRuleCanReveal(s)
+            }
         }
+        if (ambientDue && ambientVisible) dirty.or(index.ambient)
+        if (ambientVisible && (repaintAll || dirty.intersects(index.ambient))) ambientFrameTime = now
+        media = newMedia
+        val wasVisible = wideCardVisible
+        wideCardVisible = wideCard && newMedia.wideCardVisible
+        wideCardDirty = wasVisible != wideCardVisible ||
+            (wideCardVisible && (progressDue || musicChanged && musicWidgetChanged(ClusterComponent.MUSIC, oldMedia, newMedia)))
+        if (wideCardDirty) changed = true
 
-        val beforeSpeed = speed
-        val beforePower = power
-        // Preserve the 30 fps smoothing constant at variable frame intervals. Waiting
-        // for a new sample while stationary must not count as time in the animation.
-        val dt = (now - frameTime).coerceIn(0L, if (moving) 250L else 33L)
-        val factor = if (reset || old == null) 1f else 1f - 0.72f.pow(dt / 33.333f)
-        speed = approach(speed, s.speedKmh.toFloat(), if (speedVisible) factor else 1f)
-        power = approach(power, s.powerPct.toFloat(), if (powerVisible) factor else 1f)
+        val animate = advanceMotion || reset || old == null
+        val factor = when {
+            reset || old == null -> 1f
+            !animate -> 0f
+            else -> gaugeFactor(now - lastMotionTime, needsMotionFrames, .72f)
+        }
+        if (animate) lastMotionTime = now
+        speed = approachGauge(speed, s.speedKmh.toFloat(), if (speedVisible) factor else 1f)
+        power = approachGauge(power, s.powerPct.toFloat(), if (powerVisible) factor else 1f)
         moving = speed != s.speedKmh.toFloat() || power != s.powerPct.toFloat()
-        if (speedVisible && differs(beforeSpeed, speed, speedContinuous)) dirty.or(index.speed)
-        if (powerVisible && differs(beforePower, power, powerContinuous)) dirty.or(index.power)
+        if (speedAnimated && previousSpeed != speed) dirty.or(index.speed)
+        if (powerAnimated && previousPower != power) dirty.or(index.power)
 
-        nextBlink = Long.MAX_VALUE
+        nextMediaCheck = when {
+            !mediaTickVisible || !playing -> Long.MAX_VALUE
+            progressDue || repaintAll || nextMediaCheck == Long.MAX_VALUE -> now + musicIntervalMs.coerceAtLeast(1L)
+            else -> nextMediaCheck
+        }
+        nextBlink = nextMediaCheck
         for (i in blinking) {
             val w = nodes[i].widget
             val phase = now / w.blinkMs
@@ -214,7 +324,7 @@ class LiveScene(val theme: ThemePackage) {
             nextBlink = min(nextBlink, (phase + 1) * w.blinkMs)
         }
         if (instruments.isNotEmpty()) {
-            updateInstruments(s, now, nav, music, advanceRoad, navDue, changed)
+            updateInstruments(s, now, nav, oldMedia, advanceRoad, navDue, musicChanged, progressDue)
         }
         frameTime = now
         last = s
@@ -225,31 +335,18 @@ class LiveScene(val theme: ThemePackage) {
     // do not subscribe to a ticker. Only the affected component rectangle is invalidated.
     private fun updateInstruments(
         s: StandardVehicleState, now: Long, nav: ClusterNavSnapshot,
-        music: L31MusicRenderState?, advance: Boolean, navDue: Boolean, reset: Boolean,
+        oldMedia: L31MusicRenderState?, advance: Boolean, navDue: Boolean,
+        musicChanged: Boolean, progressDue: Boolean,
     ) {
         val oldNav = navSnapshot
-        val oldMedia = media
         navSnapshot = nav
-        media = music
         roadAdvance = advance
-        val navChanged = oldNav !== nav && (oldNav.visibleVersion != nav.visibleVersion ||
-            oldNav.routeEpoch != nav.routeEpoch || oldNav.sourceEpoch != nav.sourceEpoch ||
-            oldNav.mode != nav.mode || oldNav.trafficLight != nav.trafficLight ||
-            oldNav.camera != nav.camera || oldNav.safetyAlert != nav.safetyAlert ||
-            oldNav.guide != nav.guide || oldNav.tmc != nav.tmc || oldNav.lanes != nav.lanes ||
-            oldNav.maneuverVector != nav.maneuverVector || oldNav.location != nav.location)
-        val mediaChanged = oldMedia?.stateVersion != music?.stateVersion ||
-            oldMedia?.snapshot != music?.snapshot || oldMedia?.coverRevision != music?.coverRevision ||
-            oldMedia?.lyrics != music?.lyrics
-        val playing = music?.snapshot?.playbackState == L31MusicSnapshot.PLAYBACK_PLAYING
-        val progressDue = now >= nextMediaCheck
-        if (progressDue || mediaChanged) nextMediaCheck = now + if (playing) 200L else 1000L
         fun blink(index: Int, half: Long?) {
             if (half == null) return
             if (now / half != frameTime / half) dirty.set(index)
             nextBlink = min(nextBlink, now + half - now % half)
         }
-        val checkDate = (reset || now >= nextDateCheck) && ClusterComponent.DATE in theme.components
+        val checkDate = (repaintAll || now >= nextDateCheck) && ClusterComponent.DATE in theme.components
         val oldDate = dateText
         if (checkDate) {
             dateText = instrumentDate()
@@ -260,12 +357,12 @@ class LiveScene(val theme: ThemePackage) {
             val type = w.component ?: continue
             when (type.group) {
                 ComponentGroup.NAV -> {
-                    if (navChanged || navDue || advance && type.usesRoad) dirty.set(i)
+                    if ((advance && type.usesRoad) || navWidgetChanged(w, oldNav, nav, now, frameTime, navDue))
+                        dirty.set(i)
                 }
                 ComponentGroup.MEDIA -> {
-                    // The music bridge may publish asynchronously without a vehicle packet.
-                    nextBlink = min(nextBlink, nextMediaCheck)
-                    if (mediaChanged || playing && progressDue && type != ClusterComponent.COVER) dirty.set(i)
+                    if ((musicChanged && musicWidgetChanged(type, oldMedia, media)) ||
+                        (progressDue && type != ClusterComponent.COVER)) dirty.set(i)
                 }
                 else -> when (type) {
                     ClusterComponent.DATE -> {
@@ -285,6 +382,50 @@ class LiveScene(val theme: ThemePackage) {
         }
     }
 
+    // A hidden threshold such as gt:media.progress:50 can become true without another bridge
+    // packet. Ignore it when a different parent condition or the selected page hides the node.
+    private fun timedRuleCanReveal(state: StandardVehicleState): Boolean {
+        var i = index.timedMediaRules.nextSetBit(0)
+        while (i >= 0) {
+            val node = nodes[i]
+            if (eligible[i] && node.widget.lampVisible(state) &&
+                node.rules.all { it.key.isTimedMediaSignal || it.matches(state) }) return true
+            i = index.timedMediaRules.nextSetBit(i + 1)
+        }
+        return false
+    }
+
+    private fun mediaContentChanged(w: ThemeWidget): Boolean {
+        val a = previousMediaValues
+        val b = mediaValues
+        if (w.dynamic == DYNAMIC_COVER || w.dynamic == DYNAMIC_COVER_AMBIENT) {
+            if (a.coverBitmap !== b.coverBitmap || a.coverRevision != b.coverRevision) return true
+            if (w.dynamic == DYNAMIC_COVER_AMBIENT && a.playing != b.playing && b.coverBitmap != null) return true
+        }
+        if (!w.binding.startsWith("media_")) return false
+        return if (w.type == WidgetType.TEXT && w.precision < 0) a.text(w.binding) != b.text(w.binding)
+        else a.number(w.binding) != b.number(w.binding) || a.text(w.binding) != b.text(w.binding)
+    }
+
+    private fun musicWidgetChanged(
+        kind: ClusterComponent, old: L31MusicRenderState?, next: L31MusicRenderState?,
+    ): Boolean {
+        if (old == null || next == null) return old !== next
+        val a = old.snapshot
+        val b = next.snapshot
+        val cover = old.coverBitmap !== next.coverBitmap || old.coverRevision != next.coverRevision
+        if (kind == ClusterComponent.COVER) return cover
+        val position = a.positionMs != b.positionMs || a.positionCapturedElapsedMs != b.positionCapturedElapsedMs ||
+            a.playbackSpeed != b.playbackSpeed || a.durationMs != b.durationMs
+        val playback = a.hasTrack != b.hasTrack || a.playbackState != b.playbackState
+        if (kind == ClusterComponent.MUSIC_PROGRESS) return playback || position
+        val track = a.title != b.title || a.artist != b.artist
+        if (kind == ClusterComponent.TRACK) return track || playback || position && b.playbackState == L31MusicSnapshot.PLAYBACK_PLAYING
+        val lyrics = old.lyrics != next.lyrics || a.lyricsRevision != b.lyricsRevision
+        if (kind == ClusterComponent.LYRICS) return lyrics || position || playback || old.stateVersion != next.stateVersion
+        return cover || playback || position || track || lyrics
+    }
+
     /** A disappearing node still owns pixels on the previous canvas. */
     internal fun dirtyWidgets(
         visit: (widget: ThemeWidget, shown: Boolean, toggled: Boolean) -> Unit
@@ -295,14 +436,6 @@ class LiveScene(val theme: ThemePackage) {
                 visit(nodes[i].widget, visible[i], visibilityChanges[i])
             i = dirty.nextSetBit(i + 1)
         }
-    }
-
-    private fun differs(a: Float, b: Float, continuous: Boolean) =
-        if (continuous) a != b else a.roundToInt() != b.roundToInt()
-
-    private fun approach(from: Float, target: Float, factor: Float): Float {
-        val value = from + (target - from) * factor
-        return if (abs(value - target) < 0.25f) target else value
     }
 
     private fun contentChanged(
@@ -322,9 +455,9 @@ class LiveScene(val theme: ThemePackage) {
         if (w.lampKey.isNotEmpty() && a.hasLamp(w.lampKey) != b.hasLamp(w.lampKey)) return true
         return when (w.binding) {
             "",
-            "page_label",
-            "speed_kmh",
-            "power_pct" -> false
+            "page_label" -> false
+            "speed_kmh" -> w.type == WidgetType.TEXT && a.speedKmh != b.speedKmh
+            "power_pct" -> w.type == WidgetType.TEXT && a.powerPct != b.powerPct
             "gear",
             "gear_strip" -> a.gear != b.gear
             "clock" -> a.clockText != b.clockText
@@ -337,11 +470,6 @@ class LiveScene(val theme: ThemePackage) {
             "lamp_primary" -> a.activeLamps != b.activeLamps || a.driveMode != b.driveMode
             "fault_codes", "fault_active" -> a.lampWord1 != b.lampWord1 || a.lampWord2 != b.lampWord2
             "soc_range" -> a.soc != b.soc || a.evRangeKm != b.evRangeKm
-            // 媒体内容由音乐版本号触发整帧重建（LiveScene.update reset），这里不重复比较
-            "media_title", "media_artist", "media_state", "media_playing", "media_has_track",
-            "media_position_ms", "media_duration_ms", "media_progress", "media_position_text",
-            "media_remaining_text", "media_duration_text", "media_lyric_prev",
-            "media_lyric_current", "media_lyric_next" -> a.clockText != b.clockText
             else -> Signals.number(w.binding, a) != Signals.number(w.binding, b)
         }
     }

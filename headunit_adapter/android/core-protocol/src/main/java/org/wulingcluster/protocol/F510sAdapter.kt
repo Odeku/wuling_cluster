@@ -95,6 +95,7 @@ class F510sAdapter(
 
     private val linkRef = AtomicReference(ClusterLinkSnapshot())
     private val telemetry = VehicleFreshness()
+    private val latency = DeliveryMonitor()
 
     // 胎温四轮轮询缓存与上一帧车况
     private var previousPayload: ByteArray? = null
@@ -291,9 +292,12 @@ class F510sAdapter(
     ): Boolean {
         val seq: Int
         val flags: Int
+        val write: DeliveryMonitor.Write
         synchronized(this) {
+            val link = linkRef.get()
             if (
-                session != activeSession ||
+                session != activeSession || !link.port10010Connected || !link.allowDisp ||
+                    !link.animDone || gateSplashInFlight ||
                     !telemetry.accepts(sample, elapsedMs()) ||
                     length !in 16..minOf(jpegBytes.size, Xg10Protocol.MAX_JPEG_BYTES)
             )
@@ -309,17 +313,20 @@ class F510sAdapter(
                 publishRestartSupport()
             }
             if (firstFrame == null) firstFrame = seq
+            val requireAck = wantAck || !firstFrameConfirmed || probe.status == RestartSupport.PROBING
+            write = latency.begin(seq, sample, requireAck, elapsedMs())
             flags =
-                if (wantAck || !firstFrameConfirmed || probe.status == RestartSupport.PROBING)
+                if (requireAck || write.requestAck)
                     Xg10Protocol.FLAG_WANT_ACK
                 else 0
         }
         // Never hold the vehicle-state monitor across a potentially blocking JPEG write.
         // The single writer rechecks the session under the wire lock before emitting bytes.
-        if (!send10010(Xg10Protocol.MSG_VIDEO_MJPEG, jpegBytes, flags, seq, length, session))
-            return false
+        val ok = send10010(Xg10Protocol.MSG_VIDEO_MJPEG, jpegBytes, flags, seq, length, session)
+        val finished = elapsedMs()
         synchronized(this) {
-            if (session != activeSession) return false
+            latency.complete(write, ok, finished)
+            if (!ok || session != activeSession) return false
             lastFrameKb = length / 1024f
             totalSentFrames++
             fpsWindowFrames++
@@ -330,6 +337,8 @@ class F510sAdapter(
     override fun currentLink(): ClusterLinkSnapshot = linkRef.get()
 
     @Synchronized override fun currentSample(): VehicleSample? = telemetry.current(elapsedMs())
+
+    @Synchronized override fun latencySnapshot(): DeliveryLatency = latency.snapshot()
 
     private fun publishRestartSupport() {
         if (probe.status == linkRef.get().restartSupport) return
@@ -406,7 +415,12 @@ class F510sAdapter(
         synchronized(writeLock10010) {
             val socket = sock10010 ?: return false
             val out = out10010 ?: return false
-            if (expectedSession != null && expectedSession != activeSession) return false
+            if (expectedSession != null) {
+                val link = linkRef.get()
+                if (expectedSession != activeSession || !link.port10010Connected ||
+                    !link.allowDisp || !link.animDone || gateSplashInFlight
+                ) return false
+            }
             val timeout =
                 writeTimer.schedule(
                     { runCatching { socket.close() } },
@@ -629,13 +643,18 @@ class F510sAdapter(
                     firstFrameConfirmed = false
                     fpsWindowStart = elapsedMs()
                     fpsWindowFrames = 0
-                    if (currentSample() == null || !linkRef.get().allowDisp) stopSession()
-                    else updateLink { it.copy(sessionReady = true) }
+                    val baseline = currentSample()
+                    if (baseline == null || !linkRef.get().allowDisp) stopSession()
+                    else {
+                        latency.start(seq, baseline)
+                        updateLink { it.copy(sessionReady = true) }
+                    }
                 } else window = null
             }
             Xg10Protocol.MSG_VIDEO_MJPEG -> {
                 val start = activeSession ?: return
                 if (seq - start <= 0) return
+                latency.acknowledge(start, seq, ok, elapsedMs())
                 probe.acknowledge(start, seq, error)
                 publishRestartSupport()
                 if (ok && seq == firstFrame) firstFrameConfirmed = true
@@ -694,10 +713,16 @@ class F510sAdapter(
                 val frame = Xg10Protocol.readFrame(input)
                 if (frame.msgType != Xg10Protocol.MSG_VEHICLE_STATE || frame.payload.size < 184)
                     continue
+                val received = elapsedMs()
                 val state =
                     synchronized(this) {
                         if (epoch != connEpoch10011.get()) return
-                        decodeVehicleState184(frame.payload)
+                        val decoded = decodeVehicleState184(frame.payload)
+                        // OEM windows do not necessarily display vehicle signals.
+                        if (decoded != null && activeSession != null && window?.mode == ClusterOutputMode.FULL_THEME) {
+                            telemetry.current(elapsedMs())?.let { latency.observe(it, received) }
+                        }
+                        decoded
                     }
                 if (state != null) listener.onVehicleState(state)
             }

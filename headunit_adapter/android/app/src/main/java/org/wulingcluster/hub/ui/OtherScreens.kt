@@ -273,10 +273,6 @@ fun SettingsScreen() {
 
         BizCard(modifier = Modifier.weight(1f).fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp).fillMaxSize()) {
-                RenderDiagnostics()
-                Spacer(Modifier.height(12.dp))
-                Text("协议与基座运行日志", color = BizColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(8.dp))
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
@@ -285,6 +281,11 @@ fun SettingsScreen() {
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    item { RenderDiagnostics() }
+                    item {
+                        Text("协议与基座运行日志", color = BizColors.TextPrimary,
+                            fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    }
                     items(logs.asReversed()) { item ->
                         val col = when (item.level) {
                             "ok" -> BizColors.Ok
@@ -310,6 +311,25 @@ private fun RenderDiagnostics() {
     val history by ClusterHubRuntime.renderStats.collectAsState()
     val stats = history.lastOrNull() ?: return
     val link by ClusterHubRuntime.link.collectAsState()
+    val d = stats.delivery
+    fun latency(count: Long, p95: Long, p99: Long) = if (count == 0L) "—" else "$p95/$p99 ms"
+    val ack = if (d.ackSamples == 0L) "—" else "${d.ackP95Ms} ms"
+    val tier = when (stats.loadTier) { 0 -> "正常"; 1 -> "减载"; else -> "保留关键动态" }
+    Text(
+        "车况变化至写出  P95/P99（最近 128 次）  ·  $tier\n" +
+            "转向 ${latency(d.turnSamples, d.turnP95Ms, d.turnP99Ms)}  覆盖 ${d.turnMissed} 次    " +
+            "关键车况 ${latency(d.criticalSamples, d.criticalP95Ms, d.criticalP99Ms)}  覆盖 ${d.criticalMissed} 次\n" +
+            "视频确认 P95 $ack    发送失败 ${d.sendFailures} 次    输入最大间隔 ${d.inputGapPeakMs} ms",
+        color = BizColors.TextPrimary, fontSize = 14.sp,
+    )
+    Text(
+        "采样 ${stats.windowMs} ms    合成处理 P95/最大 ${stats.frameP95Ms}/${stats.framePeakMs} ms    " +
+            "预览峰值 ${stats.previewPeakMs} ms    Java 堆 ${stats.heapMiB} MiB\n" +
+            "导航排队/超期峰值 ${stats.navWaitMs}/${stats.navOverdueMs} ms    合并 ${stats.coalesced} 次\n" +
+            "队列峰值 ${stats.navPeakQueued} 条    队首已等 ${stats.navOldestMs} ms    " +
+            "重编/失败 ${stats.retries}/${stats.encodeFailures}    替换或丢弃 ${stats.replaced} 帧",
+        color = BizColors.TextSecondary, fontSize = 14.sp,
+    )
     val encoder = if (org.wulingcluster.renderer.NativeYuvConverter.jpegMode() == 3)
         link.restartSupport.label else "常规编码"
     Text(
@@ -330,7 +350,7 @@ private fun RenderDiagnostics() {
     )
     Text(
         "帧均耗时（ms）    绘制 ${stats.drawMs.oneDecimal()}    转换 ${stats.convertMs.oneDecimal()}    " +
-            "编码 ${stats.encodeMs.oneDecimal()}    发送 ${stats.writeMs.oneDecimal()}（近 60 秒最长 ${maxWrite.oneDecimal()}）",
+            "编码 ${stats.encodeMs.oneDecimal()}    发送 ${stats.writeMs.oneDecimal()}（P95 ${stats.writeP95Ms}，近 60 秒最长 ${maxWrite.oneDecimal()}）",
         color = BizColors.TextSecondary, fontSize = 14.sp,
     )
 }

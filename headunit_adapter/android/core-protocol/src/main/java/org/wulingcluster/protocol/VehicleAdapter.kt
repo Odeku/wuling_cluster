@@ -74,10 +74,14 @@ data class VehicleSample(
     val state: StandardVehicleState,
     val generation: Long,
     val receivedAtMs: Long,
-)
+) {
+    val criticalKey = state.criticalKey()
+}
 
 interface VehicleAdapter : ClusterDriver {
     fun currentSample(): VehicleSample?
+
+    fun latencySnapshot(): DeliveryLatency = DeliveryLatency()
 
     fun mayEncodeRestart(sample: VehicleSample): Boolean = false
 }

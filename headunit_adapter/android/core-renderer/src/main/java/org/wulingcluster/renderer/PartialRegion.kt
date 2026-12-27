@@ -1,0 +1,88 @@
+package org.wulingcluster.renderer
+
+import org.wulingcluster.renderer.ClusterCompositorEngine.VisibleFingerprint
+import org.wulingcluster.theme.L31Regions
+
+/** Only listed changes have a bounded repaint. Any other field, including future keys, repaints all. */
+internal fun partialRegion(
+    previous: VisibleFingerprint?, current: VisibleFingerprint, navigation: Boolean,
+    road: Boolean, blink: Boolean, motion: Boolean, musicTick: Boolean,
+): Int = with(L31Regions) {
+    val a = previous ?: return ALL
+    val b = current
+    var mask = 0
+    if (road) mask = mask or CENTER
+    if (blink) mask = mask or TOP or LEFT
+    if (motion) mask = mask or LEFT
+    if (musicTick && b.musicStateVersion != Long.MIN_VALUE) mask = mask or (if (navigation) BAY else CENTER)
+    if (a != b) {
+        // Layout, palette, mode and any unclassified dependency must restore the full background.
+        val known = a.copy(
+            speedKmh = b.speedKmh, powerKw = b.powerKw, powerPct = b.powerPct,
+            soc = b.soc, evRangeKm = b.evRangeKm, fuelRangeKm = b.fuelRangeKm, fuelBars = b.fuelBars,
+            hybridMode = b.hybridMode, fuelIndicator = b.fuelIndicator, odoKm = b.odoKm,
+            tripTenths = b.tripTenths, hevOdoKm = b.hevOdoKm, clockText = b.clockText,
+            lampWord1 = b.lampWord1, lampWord2 = b.lampWord2, activeLamps = b.activeLamps,
+            autoHighBeamMode = b.autoHighBeamMode, hdcState = b.hdcState,
+            adasCollisionState = b.adasCollisionState, brakeRedActive = b.brakeRedActive,
+            brakeYellowActive = b.brakeYellowActive, unknownLampState = b.unknownLampState,
+            tireKpaValues = b.tireKpaValues, tireTempValues = b.tireTempValues, tireAlertValues = b.tireAlertValues,
+            navVisibleVersion = b.navVisibleVersion, navLightRemainingSec = b.navLightRemainingSec,
+            navSafetyAlertHash = b.navSafetyAlertHash, navTrafficLightItemsHash = b.navTrafficLightItemsHash,
+            navCarBodyWord = b.navCarBodyWord, navWorkingIndicator = b.navWorkingIndicator,
+            navSetSpeedStyle = b.navSetSpeedStyle, navSetSpeedKmh = b.navSetSpeedKmh,
+            musicStateVersion = b.musicStateVersion,
+        )
+        if (known != b) return ALL
+        if (a.speedKmh != b.speedKmh || a.powerKw != b.powerKw || a.powerPct != b.powerPct ||
+            a.navWorkingIndicator != b.navWorkingIndicator || a.navSetSpeedKmh != b.navSetSpeedKmh ||
+            a.navSetSpeedStyle != b.navSetSpeedStyle
+        ) mask = mask or LEFT
+        if (a.soc != b.soc || a.evRangeKm != b.evRangeKm || a.fuelRangeKm != b.fuelRangeKm ||
+            a.fuelBars != b.fuelBars || a.hybridMode != b.hybridMode || a.fuelIndicator != b.fuelIndicator
+        ) mask = mask or ENERGY
+        if (a.odoKm != b.odoKm || a.tripTenths != b.tripTenths || a.hevOdoKm != b.hevOdoKm)
+            mask = mask or ODO or BAY
+        if (a.clockText != b.clockText) mask = mask or TOP
+        if (a.navVisibleVersion != b.navVisibleVersion || a.navLightRemainingSec != b.navLightRemainingSec ||
+            a.navSafetyAlertHash != b.navSafetyAlertHash || a.navTrafficLightItemsHash != b.navTrafficLightItemsHash ||
+            a.navCarBodyWord != b.navCarBodyWord || navigation && (a.speedKmh <= 0) != (b.speedKmh <= 0)
+        ) mask = mask or CENTER
+        if (a.musicStateVersion != b.musicStateVersion) {
+            // A disappearing track can also change the automatic panel.
+            mask = mask or BAY
+            if (!navigation) mask = mask or CENTER
+        }
+        val lamps = a.lampWord1 != b.lampWord1 || a.lampWord2 != b.lampWord2 ||
+            a.activeLamps != b.activeLamps || a.autoHighBeamMode != b.autoHighBeamMode ||
+            a.hdcState != b.hdcState || a.adasCollisionState != b.adasCollisionState ||
+            a.brakeRedActive != b.brakeRedActive || a.brakeYellowActive != b.brakeYellowActive ||
+            a.unknownLampState != b.unknownLampState
+        if (lamps) mask = mask or TOP
+        // The two arrows live in TOP. The car's independent turn lights are keyed by
+        // navCarBodyWord above. All other lamp transitions may switch to a warning panel.
+        val panelLampChange = lamps && !onlyTurnChange(a, b)
+        if (panelLampChange || a.tireKpaValues != b.tireKpaValues || a.tireTempValues != b.tireTempValues ||
+            a.tireAlertValues != b.tireAlertValues
+        ) mask = mask or BAY or CENTER
+    }
+    if (mask == 0) ALL else mask
+}
+
+private fun onlyTurnChange(a: VisibleFingerprint, b: VisibleFingerprint): Boolean {
+    if ((a.lampWord1 xor b.lampWord1) and 0xc0L.inv() != 0L ||
+        a.lampWord2 != b.lampWord2 || a.autoHighBeamMode != b.autoHighBeamMode ||
+        a.hdcState != b.hdcState || a.adasCollisionState != b.adasCollisionState ||
+        a.brakeRedActive != b.brakeRedActive || a.brakeYellowActive != b.brakeYellowActive ||
+        a.unknownLampState != b.unknownLampState
+    ) return false
+    fun String.isTurn() = this == "turn_left" || this == "turn_right"
+    var j = 0
+    for (lamp in a.activeLamps) {
+        if (lamp.isTurn()) continue
+        while (j < b.activeLamps.size && b.activeLamps[j].isTurn()) j++
+        if (b.activeLamps.getOrNull(j++) != lamp) return false
+    }
+    while (j < b.activeLamps.size && b.activeLamps[j].isTurn()) j++
+    return j == b.activeLamps.size
+}

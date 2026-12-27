@@ -24,11 +24,38 @@ data class RenderStats(
     val candidateStrips: Int = 0,
     val encodedStrips: Int = 0,
     val skippedFrames: Int = 0,
+    val windowMs: Long = 0,
+    val frameP95Ms: Long = 0,
+    val writeP95Ms: Long = 0,
+    val framePeakMs: Long = 0,
+    val previewPeakMs: Long = 0,
+    val heapMiB: Long = 0,
+    val retries: Int = 0,
+    val encodeFailures: Int = 0,
+    val navWaitMs: Long = 0,
+    val navOverdueMs: Long = 0,
+    val coalesced: Int = 0,
+    val navPeakQueued: Int = 0,
+    val navOldestMs: Long = 0,
+    val replaced: Int = 0,
+    val loadTier: Int = 0,
+    val delivery: org.wulingcluster.protocol.DeliveryLatency = org.wulingcluster.protocol.DeliveryLatency(),
 )
 
 /** Mutated on the compositor thread except for the atomic telemetry counter. */
 internal class Performance(private val inputs: AtomicInteger, now: Long) {
     private var start = now
+    private val work = FrameTimings()
+    private val writeTimes = FrameTimings()
+    private var attempts = 0
+    var previewPeakNs = 0L
+    var retries = 0
+    var encodeFailures = 0
+    var replaced = 0
+    var loadTier = 0
+    var rendered = false
+    fun frame(durationNs: Long) = work.record(durationNs)
+
     val deadline
         get() = start + 1000L
 
@@ -62,18 +89,23 @@ internal class Performance(private val inputs: AtomicInteger, now: Long) {
     private fun gcTotal() = Debug.getRuntimeStat("art.gc.gc-count")?.toIntOrNull() ?: 0
 
     fun draw(nanos: Long) {
+        rendered = true
         draws++
         drawNs += nanos
     }
 
     fun encode(convert: Long, encode: Long) {
+        rendered = true
         encodes++
         convertNs += convert
         encodeNs += encode
     }
 
-    fun sent(nanos: Long) {
-        writes++
+    fun write(nanos: Long, success: Boolean) {
+        // An unsuccessful write can be the longest stall. Only successes contribute to fps.
+        attempts++
+        writeTimes.record(nanos)
+        if (success) writes++
         writeNs += nanos
         maxWriteNs = maxOf(maxWriteNs, nanos)
     }
@@ -93,7 +125,7 @@ internal class Performance(private val inputs: AtomicInteger, now: Long) {
                 drawNs / 1e6f / draws.coerceAtLeast(1),
                 convertNs / 1e6f / encodes.coerceAtLeast(1),
                 encodeNs / 1e6f / encodes.coerceAtLeast(1),
-                writeNs / 1e6f / writes.coerceAtLeast(1),
+                writeNs / 1e6f / attempts.coerceAtLeast(1),
                 maxWriteNs / 1e6f,
                 pings,
                 restarts,
@@ -102,10 +134,27 @@ internal class Performance(private val inputs: AtomicInteger, now: Long) {
                 candidates,
                 encoded,
                 skipped,
+                windowMs = now - start,
+                frameP95Ms = work.p95(),
+                writeP95Ms = writeTimes.p95(),
+                framePeakMs = work.peak,
+                previewPeakMs = previewPeakNs / 1_000_000L,
+                heapMiB = Runtime.getRuntime().let { (it.totalMemory() - it.freeMemory()) / 1_048_576 },
+                retries = retries,
+                encodeFailures = encodeFailures,
+                replaced = replaced,
+                loadTier = loadTier,
             )
         cpu = nextCpu
         gc = nextGc
         start = now
+        work.clear()
+        writeTimes.clear()
+        attempts = 0
+        previewPeakNs = 0L
+        retries = 0
+        encodeFailures = 0
+        replaced = 0
         draws = 0
         encodes = 0
         writes = 0

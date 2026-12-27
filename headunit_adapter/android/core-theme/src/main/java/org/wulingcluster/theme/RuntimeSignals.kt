@@ -99,71 +99,94 @@ object RuntimeSignals {
         if (s.lampWord1 != 0L || s.lampWord2 != 0L) 1f else 0f
 }
 
-/**
- * `media.*` 信号的最新可渲染值。由 [ThemeCanvasRenderer.syncMusicSignals] 在渲染线程写入；
- * 可见性条件（如 `lt:media.playing:1`）与数值绑定读取同一份快照，保证同一帧一致。
- */
-object ThemeMediaState {
-    @Volatile var version: Long = Long.MIN_VALUE
-        private set
-    @Volatile var hasTrack: Boolean = false
-        private set
-    @Volatile var playing: Boolean = false
-        private set
-    @Volatile var title: String = "--"
-        private set
-    @Volatile var artist: String = "--"
-        private set
-    @Volatile var stateText: String = "无音乐"
-        private set
-    @Volatile var positionMs: Long = 0L
-        private set
-    @Volatile var durationMs: Long = 0L
-        private set
-    @Volatile var progress: Float = 0f
-        private set
-    @Volatile var positionText: String = "--:--"
-        private set
-    @Volatile var remainingText: String = "--:--"
-        private set
-    @Volatile var durationText: String = "--:--"
-        private set
-    @Volatile var lyricPrev: String = ""
-        private set
-    @Volatile var lyricCurrent: String = ""
-        private set
-    @Volatile var lyricNext: String = ""
-        private set
-    /** 当前曲目实时封面的副本（音乐桥会回收旧位图，这里保留独立副本供动态封面/氛围底图缓存使用）。 */
-    @Volatile var coverBitmap: Bitmap? = null
-        private set
-    @Volatile var coverRevision: Long = 0L
-        private set
-    private var coverSource: Bitmap? = null
+/** One immutable signal projection. Retain the old numeric values for incremental gauge damage. */
+internal class MediaValues(
+    val version: Long = Long.MIN_VALUE,
+    val hasTrack: Boolean = false,
+    val playing: Boolean = false,
+    val title: String = "--",
+    val artist: String = "--",
+    val stateText: String = "无音乐",
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val progress: Float = 0f,
+    val positionText: String = "--:--",
+    val remainingText: String = "--:--",
+    val durationText: String = "--:--",
+    val lyricPrev: String = "",
+    val lyricCurrent: String = "",
+    val lyricNext: String = "",
+    val coverBitmap: Bitmap? = null,
+    val coverRevision: Long = 0L,
+    val coverSource: Bitmap? = null,
+) {
+    fun text(key: String): String? =
+        when (key) {
+            "media_title" -> title
+            "media_artist" -> artist
+            "media_state" -> stateText
+            "media_playing" -> if (playing) "1" else "0"
+            "media_has_track" -> if (hasTrack) "1" else "0"
+            "media_position_ms" -> positionMs.toString()
+            "media_duration_ms" -> durationMs.toString()
+            "media_progress" -> progress.roundToIntString()
+            "media_position_text" -> positionText
+            "media_remaining_text" -> remainingText
+            "media_duration_text" -> durationText
+            "media_lyric_prev" -> lyricPrev
+            "media_lyric_current" -> lyricCurrent
+            "media_lyric_next" -> lyricNext
+            else -> null
+        }
 
-    fun reset() {
-        version = Long.MIN_VALUE
-        hasTrack = false
-        playing = false
-        title = "--"
-        artist = "--"
-        stateText = "无音乐"
-        positionMs = 0L
-        durationMs = 0L
-        progress = 0f
-        positionText = "--:--"
-        remainingText = "--:--"
-        durationText = "--:--"
-        lyricPrev = ""
-        lyricCurrent = ""
-        lyricNext = ""
-        coverBitmap = null
-        coverRevision = 0L
-        coverSource = null
-    }
+    fun number(key: String): Float? =
+        when (key) {
+            "media_playing" -> if (playing) 1f else 0f
+            "media_has_track" -> if (hasTrack) 1f else 0f
+            "media_position_ms" -> positionMs.toFloat()
+            "media_duration_ms" -> durationMs.toFloat()
+            "media_progress" -> progress
+            else -> null
+        }
+
+    private fun Float.roundToIntString(): String = kotlin.math.round(this).toInt().toString()
+}
+
+/** Conditions, text and gauges share a snapshot. UI previews must never overwrite the compositor. */
+object ThemeMediaState {
+    internal val empty = MediaValues()
+    private val local = ThreadLocal<MediaValues>()
+    internal var current: MediaValues
+        get() = local.get() ?: empty
+        set(value) { local.set(value) }
+
+    val version: Long get() = current.version
+    val hasTrack: Boolean get() = current.hasTrack
+    val playing: Boolean get() = current.playing
+    val title: String get() = current.title
+    val artist: String get() = current.artist
+    val stateText: String get() = current.stateText
+    val positionMs: Long get() = current.positionMs
+    val durationMs: Long get() = current.durationMs
+    val progress: Float get() = current.progress
+    val positionText: String get() = current.positionText
+    val remainingText: String get() = current.remainingText
+    val durationText: String get() = current.durationText
+    val lyricPrev: String get() = current.lyricPrev
+    val lyricCurrent: String get() = current.lyricCurrent
+    val lyricNext: String get() = current.lyricNext
+    val coverBitmap: Bitmap? get() = current.coverBitmap
+    val coverRevision: Long get() = current.coverRevision
+
+    fun reset() = local.remove()
+    fun text(key: String): String? = current.text(key)
+    fun number(key: String): Float? = current.number(key)
 
     /** 写入最新音乐快照；返回可见内容是否变化（版本变化但画面内容相同返回 false）。 */
-    fun update(render: L31MusicRenderState, nowElapsedMs: Long): Boolean {
+    fun update(render: L31MusicRenderState, nowElapsedMs: Long): Boolean =
+        update(render, nowElapsedMs, copyCover = true)
+
+    internal fun update(render: L31MusicRenderState, nowElapsedMs: Long, copyCover: Boolean): Boolean {
         val snap = render.snapshot
         val has = snap.hasTrack
         val dur = if (has) snap.durationMs.coerceAtLeast(0L) else 0L
@@ -197,77 +220,43 @@ object ThemeMediaState {
         }
         val t = if (has) snap.title.ifBlank { "--" } else "--"
         val ar = if (has) snap.artist.ifBlank { "--" } else "--"
-        val posTxt = if (has) mmss(pos) else "--:--"
-        val remTxt = if (has && dur > 0L) "-" + mmss((dur - pos).coerceAtLeast(0L)) else "--:--"
-        val durTxt = if (has && dur > 0L) mmss(dur) else "--:--"
-
-        val nextSource = if (has) render.coverBitmap?.takeIf { !it.isRecycled } else null
-        val coverChanged =
-            nextSource !== coverSource || (nextSource != null && render.coverRevision != coverRevision)
-        if (coverChanged) {
-            coverBitmap =
-                if (nextSource != null) {
-                    runCatching { nextSource.copy(Bitmap.Config.ARGB_8888, false) }
-                        .getOrNull()
-                        ?.takeIf { !it.isRecycled }
-                } else null
-            coverRevision = if (nextSource != null) render.coverRevision else 0L
-            coverSource = nextSource
+        // Reuse the formatted labels until the displayed second changes.
+        val old = current
+        val posTxt = when {
+            !has -> "--:--"
+            old.hasTrack && pos / 1000L == old.positionMs / 1000L -> old.positionText
+            else -> mmss(pos)
         }
-
-        val changed =
-            has != hasTrack || isPlaying != playing || t != title || ar != artist || state != stateText ||
-                pos != positionMs || dur != durationMs || prog != progress || posTxt != positionText ||
-                remTxt != remainingText || durTxt != durationText ||
-                p != lyricPrev || c != lyricCurrent || n != lyricNext || coverChanged
-        hasTrack = has
-        playing = isPlaying
-        title = t
-        artist = ar
-        stateText = state
-        positionMs = pos
-        durationMs = dur
-        progress = prog
-        positionText = posTxt
-        remainingText = remTxt
-        durationText = durTxt
-        lyricPrev = p
-        lyricCurrent = c
-        lyricNext = n
-        version = render.stateVersion
+        val remTxt = when {
+            !has || dur == 0L -> "--:--"
+            old.durationMs > 0 && (dur - pos) / 1000L == (old.durationMs - old.positionMs) / 1000L -> old.remainingText
+            else -> "-" + mmss(dur - pos)
+        }
+        val durTxt = when {
+            !has || dur == 0L -> "--:--"
+            dur == old.durationMs -> old.durationText
+            else -> mmss(dur)
+        }
+        val source = if (copyCover && has) render.coverBitmap?.takeUnless { it.isRecycled } else null
+        val revision = if (source != null) render.coverRevision else 0L
+        val coverChanged = source !== old.coverSource || revision != old.coverRevision
+        val copy = if (!coverChanged) old.coverBitmap else source?.let {
+            runCatching { it.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()?.takeUnless { it.isRecycled }
+        }
+        val changed = has != old.hasTrack || isPlaying != old.playing || t != old.title || ar != old.artist ||
+            state != old.stateText || pos != old.positionMs || dur != old.durationMs ||
+            p != old.lyricPrev || c != old.lyricCurrent || n != old.lyricNext || coverChanged
+        if (changed || render.stateVersion != old.version) {
+            current = MediaValues(
+                version = render.stateVersion, hasTrack = has, playing = isPlaying,
+                title = t, artist = ar, stateText = state, positionMs = pos, durationMs = dur,
+                progress = prog, positionText = posTxt, remainingText = remTxt, durationText = durTxt,
+                lyricPrev = p, lyricCurrent = c, lyricNext = n,
+                coverBitmap = copy, coverRevision = revision, coverSource = source,
+            )
+        }
         return changed
     }
-
-    fun text(key: String): String? =
-        when (key) {
-            "media_title" -> title
-            "media_artist" -> artist
-            "media_state" -> stateText
-            "media_playing" -> if (playing) "1" else "0"
-            "media_has_track" -> if (hasTrack) "1" else "0"
-            "media_position_ms" -> positionMs.toString()
-            "media_duration_ms" -> durationMs.toString()
-            "media_progress" -> progress.roundToIntString()
-            "media_position_text" -> positionText
-            "media_remaining_text" -> remainingText
-            "media_duration_text" -> durationText
-            "media_lyric_prev" -> lyricPrev
-            "media_lyric_current" -> lyricCurrent
-            "media_lyric_next" -> lyricNext
-            else -> null
-        }
-
-    fun number(key: String): Float? =
-        when (key) {
-            "media_playing" -> if (playing) 1f else 0f
-            "media_has_track" -> if (hasTrack) 1f else 0f
-            "media_position_ms" -> positionMs.toFloat()
-            "media_duration_ms" -> durationMs.toFloat()
-            "media_progress" -> progress
-            else -> null
-        }
-
-    private fun Float.roundToIntString(): String = kotlin.math.round(this).toInt().toString()
 
     private fun mmss(ms: Long): String {
         val totalSec = ms.coerceAtLeast(0L) / 1000L

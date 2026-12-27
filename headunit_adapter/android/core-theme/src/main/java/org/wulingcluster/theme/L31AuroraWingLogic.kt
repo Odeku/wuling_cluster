@@ -241,10 +241,8 @@ object L31AuroraWingLogic {
     internal fun isCritical(state: StandardVehicleState): Boolean =
         state.brakeRedActive || CRITICAL_FAULT_KEYS.any { state.hasLamp(it) }
 
-    internal fun isTireAbnormal(state: StandardVehicleState, index: Int): Boolean {
-        val kpa = state.tireKpa.getOrElse(index) { 0 }
-        return state.tireAlert.getOrElse(index) { 0 } > 0 || kpa in 1..199 || kpa > 295
-    }
+    internal fun isTireAbnormal(state: StandardVehicleState, index: Int): Boolean =
+        state.isTireAbnormal(index)
 
     fun hasAlert(state: StandardVehicleState): Boolean =
         isCritical(state) || state.hasLamp("tire_pressure") || (0..3).any { isTireAbnormal(state, it) }
@@ -323,6 +321,18 @@ object L31AuroraWingLogic {
                 else -> L31RightBayMode.TRIP
             }
         }
+    }
+
+    fun driveLabel(state: StandardVehicleState): String = state.driveModeDisplay.label
+
+    /** Keep AUTO transitions responsive without invalidating hidden music on every position update. */
+    fun visibleMusicVersion(
+        state: StandardVehicleState, prefs: L31VisualPrefs, nav: Boolean, music: L31MusicRenderState?,
+    ): Long {
+        if (music == null || !hasValidMedia(music)) return Long.MIN_VALUE
+        val stage = resolveStageMode(state, prefs, nav, music)
+        return if (stage == L31StageMode.S2 || resolveRightBayMode(stage, prefs, music, nav) == L31RightBayMode.MUSIC)
+            music.stateVersion else Long.MIN_VALUE
     }
 
     /** 校验安全顶栏完整性；任一待绘关键灯缺图或非法挡位/未知灯态均返回 ok=false 触发立即让位。 */

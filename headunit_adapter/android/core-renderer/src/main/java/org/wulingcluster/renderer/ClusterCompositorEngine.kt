@@ -21,6 +21,9 @@ import org.wulingcluster.sdk.ClusterNavSnapshot
 import org.wulingcluster.sdk.ClusterThemeCapabilities
 import org.wulingcluster.sdk.DriverAssistState
 import org.wulingcluster.sdk.L31MusicDataSource
+import org.wulingcluster.sdk.L31MusicRenderState
+import org.wulingcluster.theme.L31AuroraWingLogic
+import org.wulingcluster.theme.L31Regions
 import org.wulingcluster.sdk.L31VisualPrefs
 import org.wulingcluster.sdk.NavChannelSource
 import org.wulingcluster.sdk.NavSafetyAlertData
@@ -427,9 +430,9 @@ class ClusterCompositorEngine(
         val brakeRedActive: Boolean,
         val brakeYellowActive: Boolean,
         val unknownLampState: Boolean,
-        val tireKpaHash: Int,
-        val tireTempHash: Int,
-        val tireAlertHash: Int,
+        val tireKpaValues: Long,
+        val tireTempValues: Long,
+        val tireAlertValues: Long,
         val animDone: Boolean,
         val allowDisp: Boolean,
         val screenWidth: Int,
@@ -441,6 +444,7 @@ class ClusterCompositorEngine(
         val navSafetyAlertHash: Int = 0,
         val navTrafficLightItemsHash: Int = 0,
         val navCarModelId: String = "",
+        val driveLabel: String = "",
         val navCarBodyWord: Int = 0,
         val navWorkingIndicator: Int = 0,
         val navSetSpeedStyle: Int = 0,
@@ -484,8 +488,8 @@ class ClusterCompositorEngine(
         nowMs: Long,
         l31Prefs: L31VisualPrefs,
         navSnapshot: ClusterNavSnapshot,
+        music: L31MusicRenderState?,
     ): VisibleFingerprint {
-        val musicSrc = if (caps.supportsL31VisualPrefs) l31MusicDataSourceRef.get() else null
         return buildVisibleFingerprint(
             themeId = activeTheme?.manifest?.id.orEmpty(),
             themeIdentityHash = if (activeTheme != null) System.identityHashCode(activeTheme) else 0,
@@ -500,12 +504,29 @@ class ClusterCompositorEngine(
             allowDisp = allowDisp,
             screenWidth = screenW,
             screenHeight = screenH,
-            musicStateVersion = musicSrc?.musicStateVersion() ?: 0L,
+            musicStateVersion = L31AuroraWingLogic.visibleMusicVersion(state, l31Prefs, caps.usesNavProtocol, music),
             l31Prefs = l31Prefs,
             navSnapshot = navSnapshot,
             nowMs = nowMs,
         )
     }
+
+    private data class FrameTicket(
+        val revision: Long,
+        val epoch: Long,
+        val session: Int,
+        val quality: Int,
+        val requestedQuality: Int,
+        val sample: VehicleSample,
+        val pages: ThemePages,
+        val page: Int,
+        val restart: Boolean,
+        val layers: ExternalVideoManager.DrawnLayers,
+        val assets: Long,
+        val safety: Boolean,
+        val bar: Boolean,
+        val prefs: L31VisualPrefs,
+    )
 
     private inner class Worker {
         private val thread = Thread.currentThread()
@@ -551,8 +572,15 @@ class ClusterCompositorEngine(
         }
 
         private fun releaseIdle() {
+            invalidateOutput()
+            writer?.close()
+            writer = null
             releasePixels()
             renderer.clearCache()
+            musicFrame.reset()
+            ThemeMediaState.reset()
+            lastMusicSignalVersion = Long.MIN_VALUE
+            nextMediaAmbientTickMs = 0L
             live = null
             drawn = ExternalVideoManager.DrawnLayers(0, null, null)
             layers = emptyList()
@@ -566,6 +594,9 @@ class ClusterCompositorEngine(
             lastL31DynamicTickMs = 0L
             nextNavRoadTickMs = 0L
             nextRetryAllowedMs = 0L
+            lastEvaluated = null
+            earliestFrame = 0L
+            nextMotion = 0L
             jpegBudgetController.resetFailureStreak()
             idleAt = Long.MAX_VALUE
         }
@@ -576,6 +607,14 @@ class ClusterCompositorEngine(
         private val renderer = ThemeCanvasRenderer()
         private val stats = Performance(inputs, SystemClock.elapsedRealtime())
         private val delivery = FrameSchedule()
+        private val deliveredJpeg = DeliveredJpeg()
+        private var writer: LatestFrameWriter<FrameTicket>? = null
+        private var submitted: FrameTicket? = null
+        @Volatile private var outputEpoch = 0L
+        private val load = AdaptiveRenderLoad()
+        private var lastEvaluated: VehicleSample? = null
+        private var earliestFrame = 0L
+        private var nextMotion = 0L
         private val jpegBudgetController = JpegBudgetController(initialBaseQuality = jpegQuality)
         private val placeholder = StandardVehicleState()
 
@@ -586,7 +625,7 @@ class ClusterCompositorEngine(
         private var lastSafety = false
         private var lastBarEnabled = false
         private var lastLampPreview: LocalLampPreviewKey? = null
-        private var sentFrames = 0L
+        private val sentFrames = AtomicLong()
         private var lastSamplePresent: Boolean? = null
         private var videoRevision = -1L
         private var layers = emptyList<LayerStamp>()
@@ -601,6 +640,8 @@ class ClusterCompositorEngine(
         private var lastAssetInvalidationSeq = assetInvalidationSeq.get()
         private var lastBoundIconProvider: ClusterIconProvider? = null
         private var lastBoundMusicSource: L31MusicDataSource? = null
+        // Pin one immutable bridge state for both the visible key and all drawing passes.
+        private val musicFrame = MusicFrameSource()
         private var lastMusicSignalVersion = Long.MIN_VALUE
         private var nextMediaAmbientTickMs = 0L
         private var lastBoundL31Prefs: L31VisualPrefs? = null
@@ -636,7 +677,7 @@ class ClusterCompositorEngine(
             caps.usesL31SafetyTopBar ||
                 renderer.isFullscreenPreviewTheme(activeTheme)
 
-        private fun syncRendererConfig(caps: ClusterThemeCapabilities, desiredPrefs: L31VisualPrefs): Boolean {
+        private fun syncRendererConfig(desiredPrefs: L31VisualPrefs): Boolean {
             var assetsInvalidated = false
             val seq = assetInvalidationSeq.get()
             if (seq != lastAssetInvalidationSeq) {
@@ -650,13 +691,17 @@ class ClusterCompositorEngine(
             }
             val desiredIcon = iconProviderRef
             if (desiredIcon !== lastBoundIconProvider) {
+                assetsInvalidated = true
                 lastBoundIconProvider = desiredIcon
                 renderer.setIconProvider(desiredIcon)
             }
             val desiredMusic = l31MusicDataSourceRef.get()
             if (desiredMusic !== lastBoundMusicSource) {
+                assetsInvalidated = true
                 lastBoundMusicSource = desiredMusic
-                renderer.setL31MusicDataSource(desiredMusic)
+                lastMusicSignalVersion = Long.MIN_VALUE
+                musicFrame.reset()
+                renderer.setL31MusicDataSource(if (desiredMusic != null) musicFrame else null)
             }
             if (desiredPrefs != lastBoundL31Prefs) {
                 lastBoundL31Prefs = desiredPrefs
@@ -670,7 +715,11 @@ class ClusterCompositorEngine(
             try {
                 while (worker === thread) {
                     val now = SystemClock.elapsedRealtime()
-                    if (now >= stats.deadline) onStats(stats.sample(now))
+                    if (now >= stats.deadline) {
+                        val window = stats.sample(now).copy(delivery = adapter.latencySnapshot())
+                        stats.loadTier = load.observe(window)
+                        onStats(window.copy(loadTier = stats.loadTier))
+                    }
                     val expiry = videoManager.expireStalledLayers(now)
                     val deadline = minOf(expiry, stats.deadline, tick(now))
                     val delay = deadline - SystemClock.elapsedRealtime()
@@ -682,6 +731,7 @@ class ClusterCompositorEngine(
         }
 
         private fun tick(now: Long): Long {
+            collectWrite(now)
             val sample = adapter.currentSample()
             val link = adapter.currentLink()
             if (directSession != null && directSession == link.rejectedSession) {
@@ -702,11 +752,13 @@ class ClusterCompositorEngine(
                 previewVisible && surface != null && (!link.port10010Connected || sample != null)
             val trim = trimRequested.getAndSet(0) != 0
             if (trim) {
+                lastFingerprint = null
+                deliveredJpeg.clear()
                 renderer.trimMemory()
                 pixels?.encoder?.releaseCompression()
             }
             if (!sending) {
-                delivery.invalidate()
+                invalidateOutput()
                 nextRetryAllowedMs = 0L
                 jpegBudgetController.resetFailureStreak()
                 if (previewWanted) pixels?.releaseEncoder()
@@ -755,7 +807,7 @@ class ClusterCompositorEngine(
                 baseCaps.copy(usesNavProtocol = true) else baseCaps
             // 副舱按键可能在合成中途到达。绘制与变化检测必须使用同一份偏好。
             val l31Prefs = l31VisualPrefsRef.get()
-            val assetsInvalidated = syncRendererConfig(caps, l31Prefs)
+            val assetsInvalidated = syncRendererConfig(l31Prefs)
             val procedural = full != null && isProceduralTheme(full, caps)
             // 同一帧的布局、变化检测和绘制都使用逻辑页。会话及发送端仍使用原始 sample。
             val rawState = sample?.state ?: placeholder
@@ -763,6 +815,9 @@ class ClusterCompositorEngine(
             // 同帧原子读取一次导航快照，同时供指纹/调度判定与主题渲染消费，杜绝跨代撕裂
             val frameNavSnapshot = resolveFormalNavSnapshot(caps, link.port10010Connected)
 
+            // 仅正式道路示意图不消费定位。地图、预览和模拟保留完整快照。
+            val roadOnly = procedural && caps.usesL31SafetyTopBar && caps.usesNavProtocol &&
+                sending && link.port10010Connected && !frameNavSnapshot.isSimulation && !allowSimulationNavOnCluster
             val samplePresent = sample != null
             val samplePresenceChanged = lastSamplePresent != null && samplePresent != lastSamplePresent
             val blinkDeadlineMs = minOf(lastBlinkDeadlineMs ?: Long.MAX_VALUE,
@@ -775,9 +830,12 @@ class ClusterCompositorEngine(
                     lastTheme !== active ||
                     (full != null && !procedural && live?.theme !== full)
 
-            if (now < nextFrame && !blinkDue && !samplePresenceChanged && !reset) {
+            val admission = if (full != null && sending)
+                CriticalFrames.admission(now, nextFrame, earliestFrame, lastEvaluated, sample)
+            else nextFrame
+            if (now < admission && !blinkDue && !samplePresenceChanged && !reset) {
                 val earlyBlink = blinkDeadlineMs?.takeIf { it > now } ?: Long.MAX_VALUE
-                val next = minOf(nextFrame, earlyBlink)
+                val next = minOf(admission, earlyBlink)
                 // At 5 fps the base image can be throttled for 200 ms, longer than a 125 ms blink.
                 // Reuse only a completed non-navigation frame and leave the output schedule untouched.
                 if (previewWanted && surface != null && !procedural && !frameNavSnapshot.isSimulation &&
@@ -789,6 +847,8 @@ class ClusterCompositorEngine(
                 return next
             }
 
+            lastEvaluated = sample
+            val dynamicInterval = maxOf(L31_DYNAMIC_TICK_INTERVAL_MS, load.musicMs)
             if (full != null && !procedural) {
                 if (live?.theme !== full) {
                     renderer.clearCache()
@@ -800,8 +860,11 @@ class ClusterCompositorEngine(
             }
 
             val navDeadlineMs =
-                if (caps.usesNavProtocol) frameNavSnapshot.nextVisualDeadlineElapsedMs
-                else Long.MAX_VALUE
+                when {
+                    roadOnly -> frameNavSnapshot.roadDeadlineElapsedMs ?: frameNavSnapshot.nextVisualDeadlineElapsedMs
+                    caps.usesNavProtocol -> frameNavSnapshot.nextVisualDeadlineElapsedMs
+                    else -> Long.MAX_VALUE
+                }
             if (navDeadlineMs == Long.MAX_VALUE) {
                 lastTriggeredNavDeadlineMs = Long.MIN_VALUE
             }
@@ -809,6 +872,10 @@ class ClusterCompositorEngine(
                 navDeadlineMs < Long.MAX_VALUE &&
                     now >= navDeadlineMs &&
                     lastTriggeredNavDeadlineMs != navDeadlineMs
+            val musicBound = caps.supportsL31VisualPrefs || live?.usesMusic == true
+            val music = if (musicBound) lastBoundMusicSource?.snapshotMusic()?.let {
+                musicFrame.select(it, now, load.musicMs)
+            } else null
             val l31DynamicActive =
                 currentMode == ClusterOutputMode.FULL_THEME &&
                     full != null &&
@@ -819,12 +886,13 @@ class ClusterCompositorEngine(
             }
             val l31TickDue =
                 l31DynamicActive &&
-                    (lastL31DynamicTickMs == 0L || (now - lastL31DynamicTickMs) >= L31_DYNAMIC_TICK_INTERVAL_MS)
+                    (lastL31DynamicTickMs == 0L || (now - lastL31DynamicTickMs) >= dynamicInterval)
             val inBackoff = isInSendBackoff(sending, now, nextRetryAllowedMs)
             val hasOutputConsumer = sending || previewWanted
             val allowOfflineFallback = !link.port10010Connected
             val allowSimSpeed = allowSimulationNavOnCluster || !link.port10010Connected
-            val navRoadActive =
+            val roadVisible = procedural || reset || live?.navRoadVisible == true
+            val navRoadActive = roadVisible &&
                 isNavRoadTickActive(
                     mode = currentMode,
                     caps = caps,
@@ -843,7 +911,7 @@ class ClusterCompositorEngine(
                 jpegBudgetController.currentEffectiveQuality() < jpegBudgetController.currentBaseQuality() ||
                     jpegBudgetController.currentConsecutiveFailures() > 0 ||
                     lastFrameDurationMs >= JpegBudgetController.DEFAULT_RETRY_BUDGET_MS
-            val navRoadIntervalMs = resolveNavRoadTickIntervalMs(targetFps, degraded = navRoadDegraded)
+            val navRoadIntervalMs = maxOf(load.roadMs, resolveNavRoadTickIntervalMs(targetFps, degraded = navRoadDegraded))
             if (!navRoadActive) {
                 nextNavRoadTickMs = 0L
             } else if (nextNavRoadTickMs <= 0L) {
@@ -863,29 +931,16 @@ class ClusterCompositorEngine(
                     100L
                 }
 
+            val motionInterval = maxOf(interval, load.motionMs)
             val tickStartNs = System.nanoTime()
-            var didWorkThisTick = false
+            stats.rendered = false
             val scene = live
 
-            // 路线 A：通用 V2 主题的 media.* 信号。音乐桥接版本变化时强制重建一帧（含歌词/歌名/暂停遮罩），
-            // 并在歌曲播放期间按 MUSIC_SIGNAL_POLL_MS 轮询，保证进度切歌与歌词换行能及时刷新。
-            val liveMusicSource = l31MusicDataSourceRef.get()
-            val liveMusicVersion = liveMusicSource?.musicStateVersion() ?: Long.MIN_VALUE
-            val musicSignalTheme = !procedural && full != null && full.manifest.requiredSignals.any { it.startsWith("media.") }
-            val musicSignalsActive = musicSignalTheme && liveMusicSource != null
-            val musicSignalsDirty =
-                if (musicSignalsActive) {
-                    val visualChanged = renderer.syncMusicSignals(now)
-                    val versionChanged = liveMusicVersion != lastMusicSignalVersion
-                    lastMusicSignalVersion = liveMusicVersion
-                    visualChanged || versionChanged
-                } else false
-            // 动态氛围底图（media.cover_ambient）：有曲目播放时按固定节拍重绘以驱动光晕漂移。
-            val mediaAmbientActive =
-                !procedural && full != null && full.usesMediaAmbient && musicSignalsActive && ThemeMediaState.playing
-            val mediaAmbientDue = mediaAmbientActive && now >= nextMediaAmbientTickMs
-            if (mediaAmbientDue) nextMediaAmbientTickMs = now + MEDIA_AMBIENT_TICK_MS
-            if (!mediaAmbientActive) nextMediaAmbientTickMs = 0L
+            val musicVersion = music?.stateVersion ?: Long.MIN_VALUE
+            val musicSignalsDirty = musicVersion != lastMusicSignalVersion
+            lastMusicSignalVersion = musicVersion
+            val mediaAmbientDue = scene?.ambientVisible == true && now >= nextMediaAmbientTickMs &&
+                ThemeMediaState.playing && ThemeMediaState.coverBitmap != null
 
             if (procedural && full != null) {
                 val fingerprint =
@@ -901,10 +956,15 @@ class ClusterCompositorEngine(
                         nowMs = now,
                         l31Prefs = l31Prefs,
                         navSnapshot = frameNavSnapshot,
-                    )
+                        music = music,
+                    ).let { key ->
+                        val version = frameNavSnapshot.roadVisibleVersion
+                        if (roadOnly && version != null && version != key.navVisibleVersion)
+                            key.copy(navVisibleVersion = version) else key
+                    }
                 val fingerprintChanged = fingerprint != lastFingerprint
                 val motionActive =
-                    !renderer.isFullscreenPreviewTheme(full) && renderer.isSmoothingActive()
+                    !renderer.isFullscreenPreviewTheme(full) && renderer.isSmoothingActive() && now >= nextMotion
                 val needDraw =
                     fingerprintChanged ||
                         lastSafety != safety ||
@@ -920,7 +980,6 @@ class ClusterCompositorEngine(
                         pixels == null
 
                 if (needDraw) {
-                    didWorkThisTick = true
                     val begin = System.nanoTime()
                     val resetMotion =
                         generation != sample?.generation || lastTheme !== active || assetsInvalidated
@@ -939,21 +998,33 @@ class ClusterCompositorEngine(
                     if (navDeadlineMs < Long.MAX_VALUE && now >= navDeadlineMs) {
                         lastTriggeredNavDeadlineMs = navDeadlineMs
                     }
-                    if (l31DynamicActive) {
+                    if (l31TickDue || resetMotion) {
                         lastL31DynamicTickMs = now
                     }
 
-                    damage.reset(true)
                     val snapshot =
                         if (videoRevision == revision) layers
                         else videoManager.snapshot()
                     val buffer = ensurePixels()
+                    val regions = if (caps.usesL31SafetyTopBar && width == 1280 && height == 480 &&
+                        buffer.complete && !reset && !restorePreview && !trim && !videoChanged &&
+                        !samplePresenceChanged && lastSafety == safety && lastBarError == null &&
+                        !showSlotGuidesInPreview && !l31Prefs.inspectAll45Lamps &&
+                        layers.isEmpty() && snapshot.isEmpty() && drawn.top == null && drawn.jpeg == null &&
+                        !renderer.l31PalettePending()
+                    ) partialRegion(
+                        lastFingerprint, fingerprint, caps.usesNavProtocol,
+                        road = navRoadTickDue || navDeadlineDue, blink = blinkDue,
+                        motion = renderer.isSmoothingActive(), musicTick = l31TickDue,
+                    ) else L31Regions.ALL
+                    L31Regions.addDamage(regions, damage)
+                    if (!damage.full) stats.partial++
                     if (lastMode != currentMode) buffer.releaseEncoder()
                     buffer.encoder?.invalidate(damage)
 
                     // Full-frame themes use the same channel order as incremental themes.
                     synchronized(latestBitmapLock) {
-                        buffer.canvas.drawColor(Color.BLACK)
+                        if (regions == L31Regions.ALL) buffer.canvas.drawColor(Color.BLACK)
                         renderer.render(
                             canvas = buffer.canvas,
                             theme = full,
@@ -968,6 +1039,7 @@ class ClusterCompositorEngine(
                             navRoadResetToken = navRoadResetToken,
                             allowNavRoadSimSpeed = allowSimSpeed,
                             allowNavRoadOfflineFallback = allowOfflineFallback,
+                            regions = regions,
                         )
                         fun drawWidgets(protect: Boolean) {
                             renderer.render(
@@ -992,7 +1064,7 @@ class ClusterCompositorEngine(
                             },
                             overlay = { normal ->
                                 if (safety) drawWidgets(normal.count > 0)
-                                renderTopBar {
+                                if (regions and L31Regions.TOP != 0) renderTopBar {
                                     renderer.renderSafetyOverlay(
                                         canvas = buffer.canvas,
                                         state = state,
@@ -1031,10 +1103,11 @@ class ClusterCompositorEngine(
                     advanceNavRoadTickDeadline(nextNavRoadTickMs, now, navRoadIntervalMs)
                 if (navDeadlineDue) lastTriggeredNavDeadlineMs = navDeadlineMs
                 val changed = scene?.update(
-                    state, now, reset || musicSignalsDirty || mediaAmbientDue, frameNavSnapshot,
-                    if (full?.usesMusicWidgets == true) l31MusicDataSourceRef.get()?.snapshotMusic() else null,
-                    advanceRoad = navRoadTickDue && !(reset || musicSignalsDirty || mediaAmbientDue), navDue = navDeadlineDue,
+                    state, now, reset, frameNavSnapshot, music,
+                    advanceRoad = navRoadTickDue && !reset, navDue = navDeadlineDue,
+                    mediaDirty = musicSignalsDirty, ambientDue = mediaAmbientDue, musicIntervalMs = load.musicMs,
                     allowSimSpeed = allowSimSpeed, allowOfflineFallback = allowOfflineFallback,
+                    advanceMotion = now >= nextMotion,
                 ) == true
                 val safetyEnabled = scene != null && barEnabled
                 val safetyTopBarKey =
@@ -1053,8 +1126,6 @@ class ClusterCompositorEngine(
                 val safetyTopBarDirty = safetyEnabled && (safetyTopBarChanged || barBlinkDue)
                 val needDraw =
                     changed ||
-                        musicSignalsDirty ||
-                        mediaAmbientDue ||
                         reset ||
                         restorePreview ||
                         lastSafety != safety ||
@@ -1064,7 +1135,6 @@ class ClusterCompositorEngine(
                         samplePresenceChanged
 
                 if (needDraw) {
-                    didWorkThisTick = true
                     val begin = System.nanoTime()
                     // OEM_PIP 直通层仅在非 FULL_THEME 时启用
                     val direct =
@@ -1191,23 +1261,33 @@ class ClusterCompositorEngine(
                 }
             }
 
-            var next = scene?.nextBlink ?: Long.MAX_VALUE
-            if (scene?.moving == true) next = minOf(next, now + interval)
-            if (musicSignalsActive) next = minOf(next, now + MUSIC_SIGNAL_POLL_MS)
-            if (mediaAmbientActive) {
-                next = minOf(next, if (nextMediaAmbientTickMs <= 0L) now + MEDIA_AMBIENT_TICK_MS else nextMediaAmbientTickMs)
+            if (stats.rendered) {
+                earliestFrame = now + MIN_DYNAMIC_INTERVAL_MS
             }
+            if ((procedural && stats.rendered) || (scene?.needsMotionFrames == true && now >= nextMotion)) {
+                nextMotion = now + motionInterval
+            }
+            var next = scene?.nextBlink ?: Long.MAX_VALUE
+            if (scene?.needsMotionFrames == true) next = minOf(next, maxOf(now + 1L, nextMotion))
+            // Bridge versions may change without a vehicle packet. Polling metadata never forces a paint.
+            if (musicBound && lastBoundMusicSource != null) next = minOf(next, now + load.musicMs)
+            if (scene?.ambientVisible == true && ThemeMediaState.playing && ThemeMediaState.coverBitmap != null) {
+                if (nextMediaAmbientTickMs <= now) nextMediaAmbientTickMs = now + load.ambientMs
+                next = minOf(next, nextMediaAmbientTickMs)
+            } else nextMediaAmbientTickMs = 0L
+            if (!roadVisible && scene?.navRoadVisible == true) next = minOf(next, now + 1L)
             if (procedural && full != null && !renderer.isFullscreenPreviewTheme(full) && renderer.isSmoothingActive()) {
-                next = minOf(next, now + interval)
+                next = minOf(next, maxOf(now + 1L, nextMotion))
             }
             lastBlinkDeadlineMs?.let { next = minOf(next, it) }
-            if (l31DynamicActive) {
+            if (l31DynamicActive || (procedural && stats.rendered && caps.supportsL31VisualPrefs &&
+                    renderer.isL31DynamicTickNeeded(now))) {
                 val nextL31At =
-                    if (lastL31DynamicTickMs == 0L) now + L31_DYNAMIC_TICK_INTERVAL_MS
-                    else lastL31DynamicTickMs + L31_DYNAMIC_TICK_INTERVAL_MS
+                    if (lastL31DynamicTickMs == 0L) now + dynamicInterval
+                    else lastL31DynamicTickMs + dynamicInterval
                 next = minOf(next, nextL31At)
             }
-            if (lastTriggeredNavDeadlineMs != navDeadlineMs) {
+            if ((procedural || scene?.navigationVisible == true) && lastTriggeredNavDeadlineMs != navDeadlineMs) {
                 computeNavDeadlineDelayMs(caps.usesNavProtocol, navDeadlineMs, now)?.let { delayMs ->
                     next = minOf(next, now + delayMs)
                 }
@@ -1222,7 +1302,7 @@ class ClusterCompositorEngine(
                     !allowSimulationNavOnCluster &&
                     adapter.currentLink().port10010Connected
 
-            if (sending && sample != null && active === theme && currentMode == mode) {
+            if (sending && sample != null && pages === themePages && currentMode == mode) {
                 if (simBlockedOn10010) {
                     wake()
                     next = minOf(next, now + MIN_DYNAMIC_INTERVAL_MS)
@@ -1238,11 +1318,13 @@ class ClusterCompositorEngine(
                                 }
                         }
                     if (window == null) {
+                        invalidateOutput()
                         adapter.stopSession()
-                        delivery.invalidate()
                         jpegBudgetController.resetFailureStreak()
+                    } else if (inBackoff) {
+                        // Still evaluate STOP and refresh the local preview. No encode, retry or PING.
+                        next = minOf(next, nextRetryAllowedMs)
                     } else {
-                        didWorkThisTick = true
                         next =
                             minOf(
                                 next,
@@ -1250,6 +1332,9 @@ class ClusterCompositorEngine(
                                     window = window,
                                     sample = sample,
                                     active = active,
+                                    pages = pages,
+                                    page = state.curPage,
+                                    barEnabled = barEnabled,
                                     frameNavSnapshot = frameNavSnapshot,
                                     caps = caps,
                                     frameStartNs = tickStartNs,
@@ -1260,8 +1345,10 @@ class ClusterCompositorEngine(
                 }
             }
 
-            if (didWorkThisTick) {
-                lastFrameDurationMs = (System.nanoTime() - tickStartNs) / 1_000_000L
+            if (stats.rendered) {
+                val duration = System.nanoTime() - tickStartNs
+                stats.frame(duration)
+                lastFrameDurationMs = duration / 1_000_000L
             }
 
             if (previewWanted && surface != null && !simBlockedOn10010) {
@@ -1294,8 +1381,10 @@ class ClusterCompositorEngine(
                 pendingPreview = true
             }
             if (pendingPreview && now >= nextPreview) {
+                val start = System.nanoTime()
                 pendingPreview = !postPreview(surface, state, now, lampPreview)
-                nextPreview = now + 100L
+                stats.previewPeakNs = maxOf(stats.previewPeakNs, System.nanoTime() - start)
+                nextPreview = now + load.previewMs
             }
             val blink = lampPreview?.nextBlinkMs ?: Long.MAX_VALUE
             return if (pendingPreview) minOf(blink, nextPreview) else blink
@@ -1372,19 +1461,94 @@ class ClusterCompositorEngine(
                 theme === active &&
                 (drawn.top == null || videoManager.stillActive(drawn))
 
+        private fun invalidateOutput() {
+            outputEpoch++
+            submitted = null
+            if (writer?.cancelPending() == true) stats.replaced++
+            deliveredJpeg.clear()
+            delivery.invalidate()
+        }
+
+        private fun writeLatest(ticket: FrameTicket, bytes: ByteArray, length: Int): LatestFrameWriter.Result {
+            // Never read Worker-owned mutable canvas/encoder state from this thread.
+            val link = adapter.currentLink()
+            val latest = adapter.currentSample() ?: return LatestFrameWriter.Result.STALE
+            if (worker !== thread || ticket.epoch != outputEpoch || mode != ClusterOutputMode.FULL_THEME ||
+                themePages !== ticket.pages || jpegQuality != ticket.requestedQuality ||
+                (ticket.pages.order.isNotEmpty() && ticket.pages.project(latest.state).curPage != ticket.page) ||
+                ticket.assets != assetInvalidationSeq.get() || ticket.safety != widgetsAboveNormalVideo ||
+                ticket.bar != showSafetyOverlay || ticket.prefs != l31VisualPrefsRef.get() ||
+                !link.vehicleFresh || !link.port10010Connected || !link.allowDisp || !link.animDone ||
+                !link.sessionReady || link.deviceInfo.screenWidth != width || link.deviceInfo.screenHeight != height ||
+                (ticket.layers.top != null && !videoManager.stillActive(ticket.layers)) ||
+                !CriticalFrames.current(ticket.sample, latest)
+            ) return LatestFrameWriter.Result.STALE
+            val ok = adapter.sendVideoFrame(
+                ticket.session, ticket.sample, bytes, wantAck = sentFrames.getAndIncrement() % 90L == 0L,
+                length = length, restart = ticket.restart,
+            )
+            return if (ok) LatestFrameWriter.Result.SENT else LatestFrameWriter.Result.FAILED
+        }
+
+        private fun collectWrite(now: Long) {
+            val done = writer?.poll() ?: return
+            val ticket = done.ticket
+            val latest = submitted === ticket
+            if (latest) submitted = null
+            if (done.result != LatestFrameWriter.Result.STALE) {
+                stats.write(done.nanos, done.result == LatestFrameWriter.Result.SENT)
+            }
+            if (ticket.epoch != outputEpoch) return
+            when (done.result) {
+                LatestFrameWriter.Result.SENT -> {
+                    val finished = now - ((System.nanoTime() - done.finishedNs).coerceAtLeast(0L) / 1_000_000L)
+                    val current = delivery.completeFrame(
+                        ticket.revision, latest, ticket.session, ticket.quality, finished,
+                        deliveredJpeg, done.bytes, done.length,
+                    )
+                    if (current) nextRetryAllowedMs = 0L
+                }
+                LatestFrameWriter.Result.STALE -> {
+                    stats.replaced++
+                    if (latest && ticket.revision == delivery.revision) {
+                        invalidateOutput()
+                        lastMode = null
+                        nextFrame = 0L
+                    }
+                }
+                LatestFrameWriter.Result.FAILED -> {
+                    invalidateOutput()
+                    lastMode = null
+                    nextRetryAllowedMs = now + RETRY_BACKOFF_MS
+                }
+            }
+        }
+
         private fun output(
             window: VideoWindow,
             sample: VehicleSample,
             active: ThemePackage?,
+            pages: ThemePages?,
+            page: Int,
+            barEnabled: Boolean,
             frameNavSnapshot: ClusterNavSnapshot,
             caps: ClusterThemeCapabilities,
             frameStartNs: Long,
             now: Long,
         ): Long {
-            if (!sourceValid(window, active)) return now + 33L
+            if (!sourceValid(window, active) || themePages !== pages) return now + 33L
+            val fullOutput = window.mode == ClusterOutputMode.FULL_THEME && pages != null && drawn.jpeg == null
+            val busy = writer?.busy == true
+            if (busy && !fullOutput) {
+                invalidateOutput()
+                return now + MIN_DYNAMIC_INTERVAL_MS
+            }
+            if (window.mode == ClusterOutputMode.FULL_THEME && !CriticalFrames.current(sample, adapter.currentSample())) {
+                return resample()
+            }
             val session = adapter.prepareSession(window, sample)
             if (session == null) {
-                delivery.invalidate()
+                invalidateOutput()
                 return now + 100L // ACK normally wakes us earlier
             }
             val requestedQuality = jpegQuality
@@ -1392,6 +1556,13 @@ class ClusterCompositorEngine(
             val scheduleQuality = jpegBudgetController.currentEffectiveQuality()
             var deliveredQuality = scheduleQuality
             var action = delivery.action(session, scheduleQuality, now)
+            if (busy) {
+                val ticket = submitted
+                if (action != FrameSchedule.Action.FRAME ||
+                    (ticket?.revision == delivery.revision && ticket.session == session &&
+                        ticket.requestedQuality == requestedQuality && ticket.quality == scheduleQuality)
+                ) return Long.MAX_VALUE // completion unparks the compositor
+            }
 
             if (action == FrameSchedule.Action.FRAME && drawn.jpeg == null) {
                 val buffer = pixels ?: return now + 33L
@@ -1417,21 +1588,26 @@ class ClusterCompositorEngine(
                             }
                         },
                     )
+                if (encodeOutcome.retried) stats.retries++
                 if (!encodeOutcome.ok) {
+                    stats.encodeFailures++
                     if (convertFailed) {
                         // A conversion failure may leave only part of the RGBA surface valid.
                         lastMode = null
                     }
-                    delivery.invalidate()
+                    invalidateOutput()
                     nextRetryAllowedMs = SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
                     return nextRetryAllowedMs
                 }
                 deliveredQuality = encodeOutcome.qualityUsed
                 if (!sourceValid(window, active)) {
-                    delivery.invalidate()
+                    invalidateOutput()
                     return SystemClock.elapsedRealtime() + 100L
                 }
-                if (encoder.duplicate && delivery.reuse(session, deliveredQuality)) {
+                // Compare with an actual successful write. JNI may have encoded a frame we superseded.
+                val identical = !busy && fullOutput &&
+                    deliveredJpeg.matches(session, deliveredQuality, encoder.bytes, encoder.length)
+                if (identical && delivery.reuse(session, deliveredQuality)) {
                     stats.skipped++
                     action = delivery.action(session, deliveredQuality, SystemClock.elapsedRealtime())
                 }
@@ -1443,11 +1619,32 @@ class ClusterCompositorEngine(
                     !allowSimulationNavOnCluster &&
                     adapter.currentLink().port10010Connected
             if (simBlockedBeforeSend) {
-                delivery.invalidate()
+                invalidateOutput()
                 wake()
                 return SystemClock.elapsedRealtime() + MIN_DYNAMIC_INTERVAL_MS
             }
 
+            if (action == FrameSchedule.Action.FRAME && window.mode == ClusterOutputMode.FULL_THEME &&
+                !CriticalFrames.current(sample, adapter.currentSample())
+            ) return resample()
+            if (action == FrameSchedule.Action.FRAME && fullOutput && pages != null) {
+                val encoder = checkNotNull(pixels?.encoder)
+                // A capability probe must stay synchronous until the receiver accepts that encoding.
+                val probe = encoder.restart && adapter.currentLink().restartSupport != RestartSupport.ACCEPTED
+                if (!probe) {
+                    val ticket = FrameTicket(
+                        delivery.revision, outputEpoch, session, deliveredQuality, requestedQuality, sample, pages,
+                        page, encoder.restart, drawn, lastAssetInvalidationSeq, lastSafety, barEnabled,
+                        checkNotNull(lastBoundL31Prefs),
+                    )
+                    val queue = writer ?: LatestFrameWriter(::writeLatest) { LockSupport.unpark(thread) }
+                        .also { writer = it }
+                    if (queue.offer(ticket, encoder.bytes, encoder.length)) stats.replaced++
+                    submitted = ticket
+                    return Long.MAX_VALUE
+                }
+                if (busy) return now + MIN_DYNAMIC_INTERVAL_MS
+            }
             val ok =
                 when (action) {
                     FrameSchedule.Action.WAIT -> return delivery.pingAt
@@ -1456,13 +1653,27 @@ class ClusterCompositorEngine(
                     FrameSchedule.Action.FRAME -> sendFrame(window, sample, active, session)
                 }
             if (!ok) {
-                delivery.invalidate()
+                invalidateOutput()
                 nextRetryAllowedMs = SystemClock.elapsedRealtime() + RETRY_BACKOFF_MS
                 return nextRetryAllowedMs
             }
             nextRetryAllowedMs = 0L
+            if (action == FrameSchedule.Action.FRAME) {
+                val encoder = pixels?.encoder
+                if (window.mode == ClusterOutputMode.FULL_THEME && drawn.jpeg == null && encoder != null && !encoder.restart)
+                    deliveredJpeg.record(session, deliveredQuality, encoder.bytes, encoder.length)
+                else deliveredJpeg.clear()
+            }
             delivery.delivered(session, deliveredQuality, SystemClock.elapsedRealtime())
             return delivery.pingAt
+        }
+
+        private fun resample(): Long {
+            // A burst of changes must not make us spin or associate new telemetry with stale pixels.
+            invalidateOutput()
+            stats.replaced++
+            nextFrame = earliestFrame
+            return maxOf(earliestFrame, SystemClock.elapsedRealtime())
         }
 
         private fun sendFrame(
@@ -1477,7 +1688,7 @@ class ClusterCompositorEngine(
                 directSession = session
                 directOwner = drawn.token
                 val ok = adapter.sendVideoFrame(session, sample, packet, wantAck = true)
-                if (ok) stats.sent(System.nanoTime() - start)
+                stats.write(System.nanoTime() - start, ok)
                 return ok
             }
             if (!sourceValid(window, active)) return false
@@ -1487,11 +1698,11 @@ class ClusterCompositorEngine(
                     session,
                     sample,
                     encoder.bytes,
-                    wantAck = sentFrames++ % 90L == 0L,
+                    wantAck = sentFrames.getAndIncrement() % 90L == 0L,
                     length = encoder.length,
                     restart = encoder.restart,
                 )
-            if (ok) stats.sent(System.nanoTime() - start)
+            stats.write(System.nanoTime() - start, ok)
             return ok
         }
     }
@@ -1656,6 +1867,14 @@ class ClusterCompositorEngine(
         }
 
         /** 按主题能力构建可见指纹，严格隔离非导航/非飞屏主题字段并剔除诊断计数与收包时间戳。 */
+        // Four XG10 channels, each derived from one byte. Signed temperatures and
+        // scaled pressures fit in 16 bits. A polynomial array hash can hide a warning.
+        private fun IntArray.wheelValues(): Long {
+            var result = 0L
+            for (i in 0..3) result = (result shl 16) or (getOrElse(i) { 0 }.toLong() and 0xffffL)
+            return result
+        }
+
         internal fun buildVisibleFingerprint(
             themeId: String,
             themeIdentityHash: Int,
@@ -1717,9 +1936,9 @@ class ClusterCompositorEngine(
                 brakeRedActive = state.brakeRedActive,
                 brakeYellowActive = state.brakeYellowActive,
                 unknownLampState = state.unknownLampState,
-                tireKpaHash = state.tireKpa.contentHashCode(),
-                tireTempHash = state.tireTempC.contentHashCode(),
-                tireAlertHash = state.tireAlert.contentHashCode(),
+                tireKpaValues = state.tireKpa.wheelValues(),
+                tireTempValues = state.tireTempC.wheelValues(),
+                tireAlertValues = state.tireAlert.wheelValues(),
                 animDone = animDone,
                 allowDisp = allowDisp,
                 screenWidth = screenWidth,
@@ -1732,6 +1951,7 @@ class ClusterCompositorEngine(
                 navTrafficLightItemsHash =
                     if (useNav) computeTrafficLightItemsHash(navSnapshot.trafficLight, nowMs) else 0,
                 navCarModelId = navCarModelId,
+                driveLabel = if (caps.usesL31SafetyTopBar) L31AuroraWingLogic.driveLabel(state) else "",
                 navCarBodyWord = NavCarSignals.visibleWord(navCarModelId, state.carBodyWord),
                 navWorkingIndicator = NavDriverAssist.visibleIndicator(assist),
                 navSetSpeedStyle = speedStyle,

@@ -335,7 +335,14 @@ object ClusterHubRuntime {
             adapter = adapter,
             videoManager = videoManager,
             onStats = { stats ->
-                _renderStats.value = _renderStats.value.takeLast(59) + stats
+                val nav = navBridgeClient.timings.sample(SystemClock.elapsedRealtime())
+                val measured = stats.copy(
+                    navWaitMs = nav.waitMs, navOverdueMs = nav.overdueMs, coalesced = nav.merged,
+                    navPeakQueued = nav.peakQueued, navOldestMs = nav.oldestMs,
+                )
+                val previous = _renderStats.value
+                _renderStats.value = previous.takeLast(59) + measured
+                recordSlowFrame(measured, previous.lastOrNull())
                 _wsClientCount.value = telemetryWs.clientCount()
             },
         ).apply {
@@ -817,6 +824,20 @@ object ClusterHubRuntime {
         }
     }
 
+    private var lastSlowReportMs = -60_000L
+    private fun recordSlowFrame(s: RenderStats, prev: RenderStats?) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastSlowReportMs < 30_000L) return
+        if (s.framePeakMs < 150 && maxOf(s.navWaitMs, s.navOldestMs, s.navOverdueMs) < 200 && s.longestWriteMs < 150 &&
+            s.previewPeakMs < 150 && s.windowMs < 1500 &&
+            s.delivery.sendFailures <= (prev?.delivery?.sendFailures ?: 0L) &&
+            s.delivery.turnMissed <= (prev?.delivery?.turnMissed ?: 0L)) return
+        lastSlowReportMs = now
+        addLog("warn", "性能采样 · 帧峰值 ${prev?.framePeakMs ?: 0}→${s.framePeakMs} ms " +
+            "导航队列峰值 ${s.navPeakQueued} 等待 ${maxOf(s.navWaitMs, s.navOldestMs)} ms 发送 ${s.longestWriteMs.toInt()} ms 预览 ${s.previewPeakMs} ms " +
+            "GC ${s.gcCount} 堆 ${s.heapMiB} MiB 转向覆盖 ${s.delivery.turnMissed}")
+    }
+
     fun getStatusSummary(): String {
         if (!initialized) return "initialized=false"
         val l = adapter.currentLink()
@@ -979,7 +1000,7 @@ object ClusterHubRuntime {
         }
     }
 
-    fun addLog(level: String, msg: String) {
+    fun addLog(level: String, msg: String) = synchronized(timeFmt) {
         val entry = LogEntry(timeFmt.format(Date()), level, msg)
         val cur = _logs.value
         val next = if (cur.size >= 150) cur.drop(cur.size - 149) + entry else cur + entry

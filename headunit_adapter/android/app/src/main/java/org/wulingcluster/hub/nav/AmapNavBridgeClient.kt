@@ -37,8 +37,8 @@ class AmapNavBridgeClient(
     private val author = appContext.packageName
     private val connLock = Any()
 
-    // 仅允许在 reducerHandler 线程访问
-    private val reducer = AmapNavStateReducer()
+    @Volatile private var pump: NavReducerPump? = null
+    internal val timings = NavTiming()
 
     @Volatile private var started = false
     @Volatile private var cachedSnapshot: ClusterNavSnapshot = ClusterNavSnapshot.EMPTY
@@ -64,17 +64,6 @@ class AmapNavBridgeClient(
         attemptBindOnIo()
     }
 
-    private val tickRunnable = Runnable {
-        if (!started) return@Runnable
-        val now = SystemClock.elapsedRealtime()
-        val updated = reducer.onTick(now)
-        cachedSnapshot = reducer.currentSnapshot()
-        if (updated != null) {
-            onSnapshotChanged(updated)
-        }
-        rescheduleTickOnReducer(now)
-    }
-
     override fun snapshot(): ClusterNavSnapshot = cachedSnapshot
 
     fun start() {
@@ -94,15 +83,28 @@ class AmapNavBridgeClient(
             red = Handler(newReducerThread.looper)
             ioHandler = io
             reducerHandler = red
+            pump = NavReducerPump(
+                timings, SystemClock::elapsedRealtime,
+                post = { red.post(it) },
+                schedule = { task, delay -> red.postDelayed(task, delay) },
+                cancel = { red.removeCallbacks(it) },
+            ) { snapshot, changed ->
+                synchronized(connLock) {
+                    if (started && reducerHandler === red) {
+                        cachedSnapshot = snapshot
+                        if (changed) onSnapshotChanged(snapshot)
+                    }
+                }
+            }
+            pump?.connection { reducer ->
+                reducer.updateConnectionState(NavConnectionState.STOPPED, aidlBound = false, lastError = "")
+                true
+            }
         }
 
-        red.post {
-            val snap = reducer.updateConnectionState(NavConnectionState.STOPPED, aidlBound = false, lastError = "")
-            cachedSnapshot = snap
-            onSnapshotChanged(snap)
-        }
         io.post {
-            registerBroadcastReceiverOnIo()
+            val session = synchronized(connLock) { if (io === ioHandler) pump else null } ?: return@post
+            registerBroadcastReceiverOnIo(session)
             attemptBindOnIo()
         }
         onLog("info", "高德 9.5 双通道导航客户端已启动")
@@ -139,15 +141,18 @@ class AmapNavBridgeClient(
             ioThread = null
             reducerHandler = null
             reducerThread = null
+            pump?.close()
+            pump = null
             activeBinder = null
             activeCallbackBinder = null
             activeDeathRecipient = null
             activeServiceConn = null
             broadcastReceiver = null
             receiverRegistered = false
+            cachedSnapshot = ClusterNavSnapshot.EMPTY
+            onSnapshotChanged(cachedSnapshot)
         }
 
-        cachedSnapshot = ClusterNavSnapshot.EMPTY
         oldIoHandler?.removeCallbacksAndMessages(null)
         oldReducerHandler?.removeCallbacksAndMessages(null)
 
@@ -165,14 +170,6 @@ class AmapNavBridgeClient(
         }
         oldIoThread?.quitSafely()
 
-        if (oldReducerHandler != null) {
-            oldReducerHandler.post {
-                val cleared = reducer.reset()
-                onSnapshotChanged(cleared)
-            }
-        } else {
-            onSnapshotChanged(ClusterNavSnapshot.EMPTY)
-        }
         oldReducerThread?.quitSafely()
         onLog("info", "高德 9.5 双通道导航客户端已停止")
     }
@@ -203,23 +200,13 @@ class AmapNavBridgeClient(
         }
     }
 
-    private fun registerBroadcastReceiverOnIo() {
-        if (!started) return
+    private fun registerBroadcastReceiverOnIo(session: NavReducerPump) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
-                if (!started || intent?.action != AmapNavProtocolParser.ACTION_AMAP_BROADCAST) return
+                if (pump !== session || intent?.action != AmapNavProtocolParser.ACTION_AMAP_BROADCAST) return
                 val reader = extractSafeExtras(intent) ?: return
-                val now = SystemClock.elapsedRealtime()
-                postEventToReducer {
-                    val event = AmapNavProtocolParser.parseBroadcast(reader, NavChannelSource.BROADCAST)
-                    if (event != null) {
-                        val snap = reducer.applyEvent(event, now)
-                        cachedSnapshot = snap
-                        if (reducer.lastEventChangedVisible) {
-                            onSnapshotChanged(snap)
-                        }
-                        rescheduleTickOnReducer(now)
-                    }
+                session.event {
+                    AmapNavProtocolParser.parseBroadcast(reader, NavChannelSource.BROADCAST)
                 }
             }
         }
@@ -234,7 +221,7 @@ class AmapNavBridgeClient(
         }
         if (ok) {
             synchronized(connLock) {
-                if (started) {
+                if (pump === session) {
                     broadcastReceiver = receiver
                     receiverRegistered = true
                 } else {
@@ -272,10 +259,10 @@ class AmapNavBridgeClient(
     private fun attemptBindOnIo() {
         val epoch: Long
         synchronized(connLock) {
-            if (!started) return
+            if (!started || Thread.currentThread() !== ioThread) return
             epoch = ++connectionEpoch
         }
-        postConnectionState(NavConnectionState.BINDING, aidlBound = false, lastError = "")
+        postConnectionState(epoch, NavConnectionState.BINDING, aidlBound = false, lastError = "")
 
         val conn = createServiceConnection(epoch)
         val intent = Intent(AMAP_ACTION).apply {
@@ -393,24 +380,16 @@ class AmapNavBridgeClient(
     private fun dispatchAidlJson(epoch: Long, json: String?) {
         if (json.isNullOrBlank() || json.length > AmapNavProtocolParser.MAX_JSON_LENGTH) return
         if (!isEpochActive(epoch)) return
-        val now = SystemClock.elapsedRealtime()
-        postEventToReducer {
-            if (!isEpochActive(epoch)) return@postEventToReducer
+        pump?.event {
+            if (!isEpochActive(epoch)) return@event null
             val event = AmapNavProtocolParser.parseAidlJson(json, NavChannelSource.AIDL)
-            if (event != null) {
-                val snap = reducer.applyEvent(event, now)
-                cachedSnapshot = snap
-                if (reducer.lastEventChangedVisible) {
-                    onSnapshotChanged(snap)
-                }
-                rescheduleTickOnReducer(now)
-            }
+            event.takeIf { isEpochActive(epoch) }
         }
     }
 
     private fun registerAndSyncOnIo(epoch: Long, binder: IBinder, callbackBinder: IBinder) {
         if (!isEpochActive(epoch)) return
-        postConnectionState(NavConnectionState.REGISTERING, aidlBound = true, lastError = "")
+        postConnectionState(epoch, NavConnectionState.REGISTERING, aidlBound = true, lastError = "")
 
         val registered = try {
             transactRegister(binder, author, callbackBinder)
@@ -437,7 +416,7 @@ class AmapNavBridgeClient(
             }
         }
 
-        postConnectionState(NavConnectionState.READY, aidlBound = true, lastError = "", bumpSourceEpoch = true)
+        postConnectionState(epoch, NavConnectionState.READY, aidlBound = true, lastError = "", bumpSourceEpoch = true)
         onLog("ok", "高德 9.5 JsonProtocolService 注册成功 (epoch=$epoch)")
 
         if (shouldAutoQuery) {
@@ -555,6 +534,7 @@ class AmapNavBridgeClient(
             io.post { cleanupRemoteOnIo(oldBinder, oldCb, oldDeath, oldConn) }
         }
         postConnectionState(
+            epoch + 1L,
             if (scheduleReconnect) NavConnectionState.BACKOFF else NavConnectionState.STOPPED,
             aidlBound = false,
             lastError = reason,
@@ -584,42 +564,23 @@ class AmapNavBridgeClient(
     }
 
     private fun postConnectionState(
+        epoch: Long,
         state: NavConnectionState,
         aidlBound: Boolean,
         lastError: String,
         bumpSourceEpoch: Boolean = false,
     ) {
-        postEventToReducer {
+        pump?.connection { reducer ->
+            if (!isEpochActive(epoch)) return@connection false
             val prevConn = reducer.currentSnapshot().diagnostics
-            val snap = reducer.updateConnectionState(
+            reducer.updateConnectionState(
                 state = state,
                 aidlBound = aidlBound,
                 lastError = lastError,
                 bumpSourceEpoch = bumpSourceEpoch,
             )
-            cachedSnapshot = snap
-            if (prevConn.connectionState != state || prevConn.aidlBound != aidlBound || bumpSourceEpoch) {
-                onSnapshotChanged(snap)
-            }
+            prevConn.connectionState != state || prevConn.aidlBound != aidlBound || bumpSourceEpoch
         }
-    }
-
-    private fun postEventToReducer(block: () -> Unit) {
-        val handler = reducerHandler ?: return
-        handler.post {
-            if (!started) return@post
-            block()
-        }
-    }
-
-    private fun rescheduleTickOnReducer(nowElapsedMs: Long) {
-        val handler = reducerHandler ?: return
-        handler.removeCallbacks(tickRunnable)
-        if (!started) return
-        val deadline = reducer.nextDeadlineElapsedMs()
-        if (deadline == Long.MAX_VALUE) return
-        val delayMs = (deadline - nowElapsedMs).coerceAtLeast(MIN_TICK_DELAY_MS)
-        handler.postDelayed(tickRunnable, delayMs)
     }
 
     private fun isEpochActive(epoch: Long): Boolean = synchronized(connLock) {
@@ -642,7 +603,6 @@ class AmapNavBridgeClient(
 
         private val BACKOFF_MS = longArrayOf(1_000L, 2_000L, 4_000L, 8_000L, 16_000L, 30_000L)
         private const val MANUAL_SYNC_COOLDOWN_MS = 1_000L
-        private const val MIN_TICK_DELAY_MS = 50L
         private const val MAX_BROADCAST_KEYS = 64
         private const val MAX_BROADCAST_STR_LEN = 64 * 1024
     }

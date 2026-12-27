@@ -29,8 +29,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-private const val NAV_WIDE_THEME_ID = "preset_f510s_nav_wide"
-
 /**
  * 声明式资产主题渲染器：
  * - 支持加载主题目录中的真实原厂 PNG 资产（黑/白双模式）与 TTF 字体
@@ -74,14 +72,15 @@ class ThemeCanvasRenderer {
 
     private var smoothSpeed = 0f
     private var smoothPower = 0f
-    private var lastTargetSpeed = 0f
-    private var lastTargetPower = 0f
+    private var legacyFrameMs = Long.MIN_VALUE
+    private var legacyNeedsMotion = false
     @Volatile private var iconProvider: ClusterIconProvider? = null
     @Volatile var showAllIconsPreview: Boolean = true
     private val l31Renderer = L31AuroraWingRenderer()
     @Volatile private var l31VisualPrefs: L31VisualPrefs = L31VisualPrefs()
     @Volatile private var l31MusicDataSource: L31MusicDataSource? = null
-    private var legacyNavWideCardVisible = false
+    private var legacySignalTheme: ThemePackage? = null
+    private var legacyUsesSignals = false
     @Volatile private var lastRenderKind: ActiveRenderKind = ActiveRenderKind.LEGACY
     @Volatile private var lastNavVectorMode: Boolean = false
     @Volatile private var lastSafetyState: StandardVehicleState? = null
@@ -115,7 +114,7 @@ class ThemeCanvasRenderer {
     /** 供合成引擎判断当前活动渲染器插值是否仍在收敛中，收敛后即可降频进入 1fps 静态保活。 */
     fun isSmoothingActive(): Boolean = resolveSmoothingActive(
         activeKind = lastRenderKind,
-        legacySmoothing = { smoothSpeed != lastTargetSpeed || smoothPower != lastTargetPower },
+        legacySmoothing = { legacyNeedsMotion },
         l31Smoothing = { l31Renderer.isSmoothingActive() },
     )
 
@@ -125,8 +124,8 @@ class ThemeCanvasRenderer {
         if (prevKind == nextKind && prevNavVector == nextNavVector) return
         l31Renderer.resetMotionState()
         if (nextKind == ActiveRenderKind.LEGACY) {
-            smoothSpeed = lastTargetSpeed
-            smoothPower = lastTargetPower
+            legacyFrameMs = Long.MIN_VALUE
+            legacyNeedsMotion = false
         }
         lastRenderKind = nextKind
         lastNavVectorMode = nextNavVector
@@ -168,7 +167,7 @@ class ThemeCanvasRenderer {
 
     /**
      * 路线 A：把音乐桥接快照换算成 `media.*` 信号值（歌名/歌手/状态/进度/时间/三行歌词）。
-     * 合成器在每帧 LiveScene.update 之前调用；返回 true 表示可见内容有变化，需要标脏重绘。
+     * 直接渲染与预览使用此入口。实时合成由 LiveScene 按当前页面的媒体依赖统一更新。
      */
     fun syncMusicSignals(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean {
         val source = l31MusicDataSource ?: return false
@@ -177,6 +176,8 @@ class ThemeCanvasRenderer {
 
     fun isL31DynamicTickNeeded(nowElapsedMs: Long): Boolean =
         l31Renderer.isDynamicTickNeeded(nowElapsedMs, l31MusicDataSource)
+
+    fun l31PalettePending(): Boolean = l31Renderer.palettePending()
 
     /**
      * 绘制 45 灯顶栏，随后由合成器绘制 TOP 视频。
@@ -237,10 +238,6 @@ class ThemeCanvasRenderer {
         navRoadFrozenPhase: Float? = null,
         fixedDateText: String? = null,
     ) {
-        smoothSpeed = state.speedKmh.toFloat()
-        smoothPower = state.powerPct.toFloat()
-        lastTargetSpeed = smoothSpeed
-        lastTargetPower = smoothPower
         canvas.save()
         canvas.scale(canvas.width.toFloat() / theme.manifest.width, canvas.height.toFloat() / theme.manifest.height)
         render(
@@ -316,6 +313,9 @@ class ThemeCanvasRenderer {
     }
 
     fun clearCache() {
+        legacyFrameMs = Long.MIN_VALUE
+        legacyNeedsMotion = false
+        legacySignalTheme = null
         trimMemory()
         bakedOnce.clear()
         darkMode = null
@@ -408,7 +408,8 @@ class ThemeCanvasRenderer {
                 val before = when (w.binding) {
                     "speed_kmh" -> frame.previousSpeed
                     "power_pct" -> frame.previousPower
-                    else -> Signals.number(w.binding, previous)
+                    else -> if (w.binding.startsWith("media_")) frame.previousMediaValues.number(w.binding)
+                        else Signals.number(w.binding, previous)
                 }
                 damage.gauge(w, before, numeric(w, state))
             } else {
@@ -485,17 +486,9 @@ class ThemeCanvasRenderer {
         canvas.drawBitmap(checkNotNull(backdrop), 0f, 0f, null)
     }
 
-    /**
-     * Legacy live output is incremental: keep the music strip in the damaged area while it
-     * is visible, and repaint its region once more when playback stops so the old card is erased.
-     */
+    /** Erase the old strip once when playback stops. Other updates only paint intersecting patches. */
     fun invalidateLegacyMusicOverlay(theme: ThemePackage, damage: DirtyRects) {
-        if (theme.manifest.id != NAV_WIDE_THEME_ID) return
-        val music = l31MusicDataSource?.snapshotMusic()
-        val visible = NavWideMusicCard.isVisible(music)
-        val snap = music?.snapshot
-        if (damage.full) return
-        if (!visible && !legacyNavWideCardVisible) return
+        if (theme.manifest.id != NAV_WIDE_THEME_ID || live?.wideCardDirty != true || damage.full) return
         damage.add(
             NavWideMusicCard.LEFT.toInt() - 2,
             NavWideMusicCard.TOP.toInt() - 2,
@@ -504,19 +497,18 @@ class ThemeCanvasRenderer {
         )
     }
 
-    /** Draw the nav-wide music strip on the normal legacy layer, below external video and safety widgets. */
-    private fun drawLegacyMusicOverlay(canvas: Canvas, theme: ThemePackage, state: StandardVehicleState) {
-        if (theme.manifest.id != NAV_WIDE_THEME_ID) {
-            legacyNavWideCardVisible = false
-            return
-        }
-        val music = l31MusicDataSource?.snapshotMusic()
-        val snap = music?.snapshot
-        legacyNavWideCardVisible = NavWideMusicCard.draw(
+    private fun touchesMusicOverlay(frame: LiveScene, damage: DirtyRects) =
+        frame.wideCardVisible && damage.intersects(
+            NavWideMusicCard.LEFT.toInt() - 2, NavWideMusicCard.TOP.toInt() - 2,
+            NavWideMusicCard.RIGHT.toInt() + 2, NavWideMusicCard.BOTTOM.toInt() + 2,
+        )
+
+    private fun drawLegacyMusicOverlay(canvas: Canvas, frame: LiveScene, state: StandardVehicleState) {
+        if (frame.wideCardVisible) NavWideMusicCard.draw(
             canvas = canvas,
-            music = music,
+            music = frame.media,
             dark = state.themeDark,
-            nowElapsedMs = SystemClock.elapsedRealtime(),
+            nowElapsedMs = frame.frameTime,
         )
     }
 
@@ -537,13 +529,18 @@ class ThemeCanvasRenderer {
     ): T {
         if (damage.full) {
             renderLive(canvas, frame, state, false)
-            drawLegacyMusicOverlay(canvas, frame.theme, state)
+            drawLegacyMusicOverlay(canvas, frame, state)
             if (!safetyOverlay) renderLive(canvas, frame, state, true)
             val result = video(canvas)
             if (safetyOverlay) renderLive(canvas, frame, state, true, lampOnlySafety)
             return result
         }
-        val fits = collect(frame, damage, !scratchOnly, lampOnlySafety && safetyOverlay)
+        val paintMusic = touchesMusicOverlay(frame, damage)
+        val fits = collect(frame, damage, !scratchOnly, lampOnlySafety && safetyOverlay) &&
+            (!paintMusic || damage.contains(
+                NavWideMusicCard.LEFT.toInt() - 2, NavWideMusicCard.TOP.toInt() - 2,
+                NavWideMusicCard.RIGHT.toInt() + 2, NavWideMusicCard.BOTTOM.toInt() + 2,
+            ))
         // With no preview, the previous NV21 frame owns pixels outside the patch.
         // The encoder only reads the rectangles below, so overdraw is harmless.
         val target = if (scratchOnly || fits) canvas else stagingCanvas ?: run {
@@ -560,8 +557,8 @@ class ThemeCanvasRenderer {
             target.restore()
         }
         for (w in normalPatch) drawItem(target, frame.theme, w, state, false)
+        if (paintMusic) drawLegacyMusicOverlay(target, frame, state)
         if (!safetyOverlay) for (w in safetyPatch) drawItem(target, frame.theme, w, state, false)
-        drawLegacyMusicOverlay(target, frame.theme, state)
         val result = video(target)
         if (safetyOverlay) for (w in safetyPatch) drawItem(target, frame.theme, w, state, false)
         if (target === canvas) return result
@@ -648,21 +645,8 @@ class ThemeCanvasRenderer {
         fixedDateText: String? = null,
         allowNavRoadSimSpeed: Boolean = false,
         allowNavRoadOfflineFallback: Boolean = false,
+        regions: Int = L31Regions.ALL,
     ) {
-        if (!safetyPassOnly) syncMusicSignals(if (nowElapsedMs > 0L) nowElapsedMs else elapsedMs)
-        lastTargetSpeed = state.speedKmh.toFloat()
-        lastTargetPower = state.powerPct.toFloat()
-        if (frozen) {
-            smoothSpeed = lastTargetSpeed
-            smoothPower = lastTargetPower
-        } else if (!safetyPassOnly) {
-            // 平滑车速和功率读数。
-            smoothSpeed += (state.speedKmh - smoothSpeed) * 0.32f
-            smoothPower += (state.powerPct - smoothPower) * 0.32f
-            if (kotlin.math.abs(state.speedKmh - smoothSpeed) < 0.25f) smoothSpeed = lastTargetSpeed
-            if (kotlin.math.abs(state.powerPct - smoothPower) < 0.25f) smoothPower = lastTargetPower
-        }
-
         val caps = resolveThemeCapabilities(theme.manifest.id)
         val navVector = caps.usesNavProtocol
         if (caps.usesL31SafetyTopBar) {
@@ -691,6 +675,7 @@ class ThemeCanvasRenderer {
                     fixedDateText = fixedDateText,
                     allowNavRoadSimSpeed = allowNavRoadSimSpeed,
                     allowNavRoadOfflineFallback = allowNavRoadOfflineFallback,
+                    regions = regions,
                 )
                 if (showVideoSlotGuides) {
                     for (w in theme.scene.ordered) {
@@ -721,8 +706,8 @@ class ThemeCanvasRenderer {
                     protectWithBackdrop = protectSpeedBackdrop,
                 )
             } else {
-                smoothSpeed = lastTargetSpeed
-                smoothPower = lastTargetPower
+                legacyFrameMs = Long.MIN_VALUE
+                legacyNeedsMotion = false
                 F510sSafetyOverlayRenderer.drawFullscreenPreviewBody(
                     canvas = canvas,
                     state = state,
@@ -740,10 +725,33 @@ class ThemeCanvasRenderer {
             return
         }
 
+        if (!safetyPassOnly) {
+            if (legacySignalTheme !== theme) {
+                legacySignalTheme = theme
+                legacyUsesSignals = theme.widgets.any {
+                    it.binding.startsWith("media_") || it.dynamic == DYNAMIC_COVER || it.dynamic == DYNAMIC_COVER_AMBIENT ||
+                        (it.condition.isNotEmpty() && VisibilityRule(it).key.startsWith("media_"))
+                }
+            }
+            if (legacyUsesSignals) syncMusicSignals(if (nowElapsedMs > 0L) nowElapsedMs else elapsedMs)
+        }
+        // Advance once per frame. Safety overlays reuse the same gauge positions.
+        if (!safetyPassOnly || frozen || legacyFrameMs == Long.MIN_VALUE) {
+            val factor = if (frozen || legacyFrameMs == Long.MIN_VALUE) 1f
+                else gaugeFactor(elapsedMs - legacyFrameMs, legacyNeedsMotion, .68f)
+            smoothSpeed = approachGauge(smoothSpeed, state.speedKmh.toFloat(), factor)
+            smoothPower = approachGauge(smoothPower, state.powerPct.toFloat(), factor)
+            legacyFrameMs = elapsedMs
+            legacyNeedsMotion = false
+        }
         components.preview(elapsedMs, navSnapshot, l31MusicDataSource, fixedDateText)
         val scene = theme.scene
         for (w in scene.ordered) {
             if (w.topSafety != safetyPassOnly || !scene.shown(w, state)) continue
+            if (w.usesGaugeMotion && (
+                    (w.binding == "speed_kmh" && smoothSpeed != state.speedKmh.toFloat()) ||
+                    (w.binding == "power_pct" && smoothPower != state.powerPct.toFloat())
+                )) legacyNeedsMotion = true
             drawItem(canvas, theme, w, state, showVideoSlotGuides)
             if (selectedWidgetId != null && w.id == selectedWidgetId) {
                 strokePaint.color = Color.parseColor("#38BDF8")
@@ -757,7 +765,7 @@ class ThemeCanvasRenderer {
                 )
             }
         }
-        if (!safetyPassOnly && theme.manifest.id == "preset_f510s_nav_wide") {
+        if (!safetyPassOnly && theme.manifest.id == NAV_WIDE_THEME_ID) {
             NavWideMusicCard.draw(
                 canvas = canvas,
                 music = l31MusicDataSource?.snapshotMusic(),
@@ -1081,14 +1089,14 @@ class ThemeCanvasRenderer {
 
     /**
      * `media.cover_ambient` 实时氛围底图：当前曲目封面 -> 低分辨率模糊底（换封面即重算）-> 日夜遮罩 + 两团主色光晕
-     * （播放时随 [LiveScene.frameTime] 缓慢漂移，暂停冻结）。无曲目/无封面时回退静态素材 `assets/stage_*.png`。
+     * （播放时随 [LiveScene.ambientFrameTime] 缓慢漂移，暂停冻结）。无曲目/无封面时回退静态素材 `assets/stage_*.png`。
      */
     private fun drawMediaAmbient(canvas: Canvas, theme: ThemePackage, w: ThemeWidget, dst: RectF, state: StandardVehicleState) {
         val dark = state.themeDark
         val playing = ThemeMediaState.playing
         val cover =
             ThemeMediaState.coverBitmap?.takeIf { !it.isRecycled && ThemeMediaState.hasTrack }
-        val now = live?.frameTime?.takeIf { it > 0L } ?: SystemClock.elapsedRealtime()
+        val now = live?.ambientFrameTime ?: SystemClock.elapsedRealtime()
         val t = mediaAnimationSeconds(now, playing && cover != null)
         val ambient = if (cover != null) ensureAmbientBitmap(cover) else null
         canvas.save()
@@ -1636,56 +1644,6 @@ class ThemeCanvasRenderer {
         else -> Signals.number(w.binding, s)
     }
 
-    private fun resolveBindingText(w: ThemeWidget, st: StandardVehicleState): String {
-        val raw: Any = when (w.binding) {
-            "" -> return w.format
-            "speed_kmh" -> smoothSpeed.roundToInt()
-            "power_pct" -> {
-                val v = smoothPower.roundToInt()
-                if (v > 0) "+$v" else "$v"
-            }
-            "power_kw" -> if (st.powerKw > 0) "+${st.powerKw}" else "${st.powerKw}"
-            "soc" -> st.soc
-            "soc_range" -> return "SOC ${st.soc}% · 纯电 ${st.evRangeKm} km"
-            "ev_range" -> st.evRangeKm
-            "fuel_bars" -> Signals.number(w.binding, st)?.toInt() ?: "--"
-            "fuel_range" -> if (st.powertrain == "PHEV") st.fuelRangeKm else "--"
-            "gear" -> st.gear
-            "gear_strip" -> st.gear
-            "clock" -> st.clockText
-            "odo_km" -> st.odoKm
-            "odo_short" -> return "ODO ${st.odoKm} km"
-            "trip_km" -> "%.1f".format(st.tripKm)
-            "odo_trip" -> return "ODO ${st.odoKm} km   TRIP ${"%.1f".format(st.tripKm)} km"
-            "powertrain_mode" -> {
-                val mode = st.driveModeDisplay
-                val dm = if (mode == DriveModeDisplay.UNKNOWN) mode.label else "${mode.english} ${mode.label}"
-                return "${st.powertrain}  ·  $dm"
-            }
-            "page_label" -> return "PAGE ${st.curPage} · ${pageTitle(st.curPage)}"
-            "drive_mode" -> RuntimeSignals.driveModeText(st.driveMode)
-            "lamp_primary" -> RuntimeSignals.primaryLamp(st)
-            "fault_codes" -> RuntimeSignals.faultCodes(st)
-            "media_title", "media_artist", "media_state", "media_playing", "media_has_track",
-            "media_position_ms", "media_duration_ms", "media_progress", "media_position_text",
-            "media_remaining_text", "media_duration_text", "media_lyric_prev",
-            "media_lyric_current", "media_lyric_next" -> ThemeMediaState.text(w.binding) ?: ""
-            "tire_kpa_0" -> st.tireKpa[0]
-            "tire_kpa_1" -> st.tireKpa[1]
-            "tire_kpa_2" -> st.tireKpa[2]
-            "tire_kpa_3" -> st.tireKpa[3]
-            "tire_temp_0" -> st.tireTempC[0]
-            "tire_temp_1" -> st.tireTempC[1]
-            "tire_temp_2" -> st.tireTempC[2]
-            "tire_temp_3" -> st.tireTempC[3]
-            else -> InstrumentSignals.text(w.binding, st) ?: ""
-        }
-        val value = if (w.precision < 0) raw.toString() else numeric(w, st)?.let {
-            String.format(java.util.Locale.ROOT, "%.${w.precision}f", it)
-        } ?: raw.toString()
-        return if (w.format == "%s") value else w.format.replace("%s", value).replace("%%", "%")
-    }
-
     private fun loadThemeBitmap(theme: ThemePackage, relPath: String): Bitmap? {
         if (relPath.isBlank() || theme.rootDirPath.isBlank()) return null
         val indexed = livePaths[relPath]
@@ -1748,13 +1706,63 @@ class ThemeCanvasRenderer {
         val b = min(255, max(0, (Color.blue(color) * factor).roundToInt()))
         return Color.rgb(r, g, b)
     }
+}
 
-    private fun pageTitle(p: Int): String = when (p) {
-        0 -> "行车总览"
-        1 -> "能耗续航"
-        2 -> "胎压监测"
-        4 -> "驾驶辅助"
-        5 -> "车辆信息"
-        else -> "分页 $p"
+internal fun resolveBindingText(w: ThemeWidget, st: StandardVehicleState): String {
+    val raw: Any = when (w.binding) {
+        "" -> return w.format
+        "speed_kmh" -> st.speedKmh
+        "power_pct" -> {
+            val v = st.powerPct
+            if (v > 0) "+$v" else "$v"
+        }
+        "power_kw" -> if (st.powerKw > 0) "+${st.powerKw}" else "${st.powerKw}"
+        "soc" -> st.soc
+        "soc_range" -> return "SOC ${st.soc}% · 纯电 ${st.evRangeKm} km"
+        "ev_range" -> st.evRangeKm
+        "fuel_bars" -> Signals.number(w.binding, st)?.toInt() ?: "--"
+        "fuel_range" -> if (st.powertrain == "PHEV") st.fuelRangeKm else "--"
+        "gear" -> st.gear
+        "gear_strip" -> st.gear
+        "clock" -> st.clockText
+        "odo_km" -> st.odoKm
+        "odo_short" -> return "ODO ${st.odoKm} km"
+        "trip_km" -> "%.1f".format(st.tripKm)
+        "odo_trip" -> return "ODO ${st.odoKm} km   TRIP ${"%.1f".format(st.tripKm)} km"
+        "powertrain_mode" -> {
+            val mode = st.driveModeDisplay
+            val dm = if (mode == DriveModeDisplay.UNKNOWN) mode.label else "${mode.english} ${mode.label}"
+            return "${st.powertrain}  ·  $dm"
+        }
+        "page_label" -> return "PAGE ${st.curPage} · ${pageTitle(st.curPage)}"
+        "drive_mode" -> RuntimeSignals.driveModeText(st.driveMode)
+        "lamp_primary" -> RuntimeSignals.primaryLamp(st)
+        "fault_codes" -> RuntimeSignals.faultCodes(st)
+        "media_title", "media_artist", "media_state", "media_playing", "media_has_track",
+        "media_position_ms", "media_duration_ms", "media_progress", "media_position_text",
+        "media_remaining_text", "media_duration_text", "media_lyric_prev",
+        "media_lyric_current", "media_lyric_next" -> ThemeMediaState.text(w.binding) ?: ""
+        "tire_kpa_0" -> st.tireKpa[0]
+        "tire_kpa_1" -> st.tireKpa[1]
+        "tire_kpa_2" -> st.tireKpa[2]
+        "tire_kpa_3" -> st.tireKpa[3]
+        "tire_temp_0" -> st.tireTempC[0]
+        "tire_temp_1" -> st.tireTempC[1]
+        "tire_temp_2" -> st.tireTempC[2]
+        "tire_temp_3" -> st.tireTempC[3]
+        else -> InstrumentSignals.text(w.binding, st) ?: ""
     }
+    val value = if (w.precision < 0) raw.toString() else Signals.number(w.binding, st)?.let {
+        String.format(java.util.Locale.ROOT, "%.${w.precision}f", it)
+    } ?: raw.toString()
+    return if (w.format == "%s") value else w.format.replace("%s", value).replace("%%", "%")
+}
+
+private fun pageTitle(p: Int): String = when (p) {
+    0 -> "行车总览"
+    1 -> "能耗续航"
+    2 -> "胎压监测"
+    4 -> "驾驶辅助"
+    5 -> "车辆信息"
+    else -> "分页 $p"
 }

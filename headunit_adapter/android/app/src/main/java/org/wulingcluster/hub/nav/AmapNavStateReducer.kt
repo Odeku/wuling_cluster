@@ -112,6 +112,8 @@ class AmapNavStateReducer {
     private var broadcastLightRevokeWatermarkElapsedMs = Long.MIN_VALUE
 
     private val trailBuffer = ArrayDeque<NavTrailPoint>()
+    private var cachedTrail: List<NavTrailPoint>? = null
+    private var roadDeadline = Long.MAX_VALUE
     private var lastCommittedLightSignature: List<LightVisibleItem> = emptyList()
     private var cachedSnapshot = ClusterNavSnapshot.EMPTY
     private var lastNextDeadlineElapsedMs = Long.MAX_VALUE
@@ -142,16 +144,18 @@ class AmapNavStateReducer {
         }
         val diagnostics = buildDiagnostics()
         val isStandby = !isNavigating && !isCruising
-        val standbyConnChanged = isStandby && prevState != state
-        if (standbyConnChanged) {
+        // A new source resets the road animation even when the vehicle is stationary.
+        val connectionVisible = (isStandby && prevState != state) || bumpSourceEpoch
+        if (connectionVisible) {
             visibleVersion++
         }
         cachedSnapshot = cachedSnapshot.copy(
             sourceEpoch = sourceEpoch,
             visibleVersion = visibleVersion,
+            roadVisibleVersion = if (connectionVisible) visibleVersion else cachedSnapshot.roadVisibleVersion ?: 0L,
             diagnostics = diagnostics,
         )
-        lastEventChangedVisible = standbyConnChanged
+        lastEventChangedVisible = connectionVisible
         return cachedSnapshot
     }
 
@@ -174,12 +178,15 @@ class AmapNavStateReducer {
         clearNavSubdomains()
         locationSlot.clear()
         trailBuffer.clear()
+        cachedTrail = null
         lastCommittedLightSignature = emptyList()
         lastNextDeadlineElapsedMs = Long.MAX_VALUE
         val next = ClusterNavSnapshot(
             sourceEpoch = sourceEpoch,
             routeEpoch = routeEpoch,
             visibleVersion = visibleVersion + 1L,
+            roadVisibleVersion = visibleVersion + 1L,
+            roadDeadlineElapsedMs = Long.MAX_VALUE,
             mode = NavMode.STANDBY,
             diagnostics = buildDiagnostics(),
         )
@@ -187,6 +194,15 @@ class AmapNavStateReducer {
         cachedSnapshot = next
         lastEventChangedVisible = true
         return next
+    }
+
+    /** Called only between deadlines, for consecutive points on the same input channel.
+     * Preserve arbitration, timestamps and trajectory. The pump calls onTick before any
+     * other event or publication to build a single immutable snapshot for this batch. */
+    internal fun accumulateLocation(event: ParsedNavEvent.LocationUpdate, atMs: Long) {
+        check(atMs < lastNextDeadlineElapsedMs)
+        recordDiagnostics(event, atMs)
+        putLocationCandidate(event.source, event.location, atMs)
     }
 
     fun applyEvent(event: ParsedNavEvent, nowElapsedMs: Long): ClusterNavSnapshot {
@@ -812,11 +828,13 @@ class AmapNavStateReducer {
             if (dt > TRAIL_REANCHOR_GAP_MS || dist > TRAIL_REANCHOR_JUMP_M) {
                 // 断档或大跳变时重新锚定，清空旧尾迹避免永久冻结
                 trailBuffer.clear()
+                cachedTrail = null
                 trailBuffer.addLast(point)
                 return
             }
             if (dist < TRAIL_MIN_STEP_M) return
         }
+        cachedTrail = null
         trailBuffer.addLast(point)
         trimTrailByDistanceAndCount()
     }
@@ -827,6 +845,7 @@ class AmapNavStateReducer {
             val head = trailBuffer.peekFirst() ?: break
             if (nowElapsedMs - head.timestampElapsedMs > TRAIL_MAX_AGE_MS) {
                 trailBuffer.removeFirst()
+                cachedTrail = null
                 removed = true
             } else {
                 break
@@ -840,16 +859,17 @@ class AmapNavStateReducer {
             trailBuffer.removeFirst()
         }
         if (trailBuffer.size <= 1) return
-        val list = ArrayList(trailBuffer)
+        val points = trailBuffer.descendingIterator()
+        var newer = points.next()
         var acc = 0.0
-        var keepFrom = list.lastIndex
-        for (i in list.lastIndex downTo 1) {
-            val seg = haversineMeters(list[i - 1].lat, list[i - 1].lon, list[i].lat, list[i].lon)
-            if (acc + seg > TRAIL_MAX_DISTANCE_M) {
-                break
-            }
+        var keepFrom = trailBuffer.size - 1
+        while (points.hasNext()) {
+            val older = points.next()
+            val seg = haversineMeters(older.lat, older.lon, newer.lat, newer.lon)
+            if (acc + seg > TRAIL_MAX_DISTANCE_M) break
+            newer = older
             acc += seg
-            keepFrom = i - 1
+            keepFrom--
         }
         repeat(keepFrom) {
             trailBuffer.removeFirst()
@@ -975,7 +995,9 @@ class AmapNavStateReducer {
         val overview = pickActive(overviewSlot, nowElapsedMs, { it.updatedAtElapsedMs }, { it.expiresAtElapsedMs })
             ?.takeIf { isNavigating && it.routeEpoch == routeEpoch }
         val rawLoc = pickActive(locationSlot, nowElapsedMs, { it.updatedAtElapsedMs }, { it.expiresAtElapsedMs })
-        val location = rawLoc?.copy(trail = trailBuffer.toList())
+        val location = rawLoc?.copy(
+            trail = cachedTrail ?: trailBuffer.toList().also { cachedTrail = it },
+        )
 
         val deadline = computeNextDeadline(nowElapsedMs, light)
         lastNextDeadlineElapsedMs = deadline
@@ -998,19 +1020,22 @@ class AmapNavStateReducer {
             routeOverview = overview,
             location = location,
             nextVisualDeadlineElapsedMs = deadline,
+            roadDeadlineElapsedMs = roadDeadline,
+            roadVisibleVersion = cachedSnapshot.roadVisibleVersion ?: 0L,
             diagnostics = buildDiagnostics(),
             safetyAlert = safety,
         )
 
-        val visibleChanged = hasVisibleChange(cachedSnapshot, candidate, lastCommittedLightSignature, lightSigNow)
-        if (visibleChanged) {
+        val roadChanged = hasRoadChange(cachedSnapshot, candidate, lastCommittedLightSignature, lightSigNow)
+        val visibleChanged = roadChanged || !sameLocationVisible(cachedSnapshot.location, candidate.location)
+        cachedSnapshot = if (visibleChanged) {
             visibleVersion++
             lastCommittedLightSignature = lightSigNow
-            cachedSnapshot = candidate.copy(visibleVersion = visibleVersion)
-        } else {
-            // 诊断计数与内部调度期限仍更新，但不推进 visibleVersion
-            cachedSnapshot = candidate.copy(visibleVersion = visibleVersion)
-        }
+            candidate.copy(
+                visibleVersion = visibleVersion,
+                roadVisibleVersion = if (roadChanged) visibleVersion else candidate.roadVisibleVersion,
+            )
+        } else candidate
         return cachedSnapshot to visibleChanged
     }
 
@@ -1083,7 +1108,6 @@ class AmapNavStateReducer {
         d = contributeSwitchAndExpiryDeadline(safetySlot, nowElapsedMs, d, { it.updatedAtElapsedMs }, { it.expiresAtElapsedMs })
         d = contributeSwitchAndExpiryDeadline(tmcSlot, nowElapsedMs, d, { it.updatedAtElapsedMs }, { it.expiresAtElapsedMs })
         d = contributeSwitchAndExpiryDeadline(overviewSlot, nowElapsedMs, d, { it.updatedAtElapsedMs }, { it.expiresAtElapsedMs })
-        d = contributeSwitchAndExpiryDeadline(locationSlot, nowElapsedMs, d, { it.updatedAtElapsedMs }, { it.expiresAtElapsedMs })
 
         if (curRoadFallback.isNotEmpty() && curRoadExpiresAtMs > nowElapsedMs) {
             d = minOf(d, curRoadExpiresAtMs)
@@ -1105,6 +1129,8 @@ class AmapNavStateReducer {
                 d = minOf(d, activeLight.expiresAtElapsedMs)
             }
         }
+        roadDeadline = d
+        d = contributeSwitchAndExpiryDeadline(locationSlot, nowElapsedMs, d, { it.updatedAtElapsedMs }, { it.expiresAtElapsedMs })
         if (trailBuffer.isNotEmpty() && (locationSlot.aidl != null || locationSlot.broadcast != null)) {
             val oldest = trailBuffer.peekFirst()
             if (oldest != null) {
@@ -1117,7 +1143,7 @@ class AmapNavStateReducer {
         return d
     }
 
-    private fun hasVisibleChange(
+    private fun hasRoadChange(
         prev: ClusterNavSnapshot,
         next: ClusterNavSnapshot,
         prevLightSig: List<LightVisibleItem>,
@@ -1136,7 +1162,6 @@ class AmapNavStateReducer {
         if (!sameSafetyVisible(prev.safetyAlert, next.safetyAlert)) return true
         if (!sameTmcVisible(prev.tmc, next.tmc)) return true
         if (!sameOverviewVisible(prev.routeOverview, next.routeOverview)) return true
-        if (!sameLocationVisible(prev.location, next.location)) return true
         return false
     }
 

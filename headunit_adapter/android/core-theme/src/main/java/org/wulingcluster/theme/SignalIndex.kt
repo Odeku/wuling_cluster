@@ -66,10 +66,8 @@ internal enum class Input {
                 "lamp_primary" -> LAMPS.bit or MODE.bit
                 "fault_codes", "fault_active" -> LAMPS.bit
                 "clock" -> CLOCK.bit
-                // 音乐内容由版本号触发整帧重建；这里挂到 CLOCK 位只作低速兜底复查
                 else -> when {
                     key in InstrumentSignals.names -> instrumentFields
-                    key.startsWith("media_") -> CLOCK.bit
                     key.startsWith("tire_") -> TIRES.bit
                     else -> 0
                 }
@@ -111,6 +109,13 @@ internal enum class Input {
         }
     }
 }
+
+internal val String.isTimedMediaSignal: Boolean
+    get() = when (this) {
+        "media_progress", "media_position_ms", "media_position_text", "media_remaining_text",
+        "media_lyric_prev", "media_lyric_current", "media_lyric_next" -> true
+        else -> false
+    }
 
 internal class VisibilityRule(private val w: ThemeWidget) {
     val op = w.condition.substringBefore(':')
@@ -156,19 +161,30 @@ internal class SignalIndex(nodes: List<BakedNode>) {
     private val subscribers = Array(Input.entries.size) { BitSet() }
     val speed = BitSet()
     val power = BitSet()
+    // Include inherited conditions even for hidden children. A bridge event can reveal them.
+    val media = BitSet()
+    val timedMediaRules = BitSet()
+    val ambient = BitSet()
+    val covers = BitSet()
 
     init {
         for ((i, node) in nodes.withIndex()) {
             val w = node.widget
             all.set(i)
+            if (w.dynamic == DYNAMIC_COVER_AMBIENT) ambient.set(i)
+            if (w.dynamic == DYNAMIC_COVER || ambient[i]) covers.set(i)
+            if (w.binding.startsWith("media_") || covers[i] || node.rules.any { it.key.startsWith("media_") })
+                media.set(i)
+            if (node.rules.any { it.key.isTimedMediaSignal }) timedMediaRules.set(i)
             var bits = node.inputs
             if (w.lampKey.isNotEmpty()) bits = bits or Input.LAMPS.bit
             if (w.modeTint || w.binding == "powertrain_mode") bits = bits or Input.MODE.bit or Input.CARD.bit
             if (w.type == WidgetType.PAGE_CARD) bits = -1
             if (w.component != null) bits = bits or Input.forComponent(w.component)
-            when (w.binding) {
-                "speed_kmh" -> speed.set(i)
-                "power_pct" -> power.set(i)
+            // Gauge ticks invalidate only interpolated visuals. Text subscribes to the raw signal.
+            when {
+                w.binding == "speed_kmh" && w.usesGaugeMotion -> speed.set(i)
+                w.binding == "power_pct" && w.usesGaugeMotion -> power.set(i)
                 else -> bits = bits or Input.forBinding(w.binding)
             }
             for (input in Input.entries) if (bits and input.bit != 0)

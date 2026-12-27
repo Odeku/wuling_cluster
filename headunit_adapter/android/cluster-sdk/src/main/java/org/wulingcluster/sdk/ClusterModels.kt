@@ -148,6 +148,12 @@ data class StandardVehicleState(
 ) {
     fun hasLamp(key: String): Boolean = activeLamps.contains(key)
 
+    /** 同一套阈值用于仪表渲染和关键状态调度。无读数（0）不单独触发低压。 */
+    fun isTireAbnormal(index: Int): Boolean {
+        val kpa = tireKpa.getOrElse(index) { 0 }
+        return tireAlert.getOrElse(index) { 0 } > 0 || kpa in 1..199 || kpa > 295
+    }
+
     val hybridMode: Int
         get() = if (powertrainCode == 1 && DriverAssistState.supports(modelId))
             ((lampWord2 ushr 17) and 7).toInt().takeIf { it in 1..3 } ?: 0 else 0

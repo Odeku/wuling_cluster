@@ -11,10 +11,13 @@ internal class FrameSchedule {
     private var sentSession: Int? = null
     private var sentQuality = -1
     private var pending = false
+    var revision = 0L
+        private set
     var pingAt = Long.MAX_VALUE
         private set
 
     fun changed() {
+        revision++
         pending = true
     }
 
@@ -26,6 +29,7 @@ internal class FrameSchedule {
     }
 
     fun invalidate() {
+        revision++
         pending = false
         sentSession = null
         pingAt = Long.MAX_VALUE
@@ -37,6 +41,18 @@ internal class FrameSchedule {
             now >= pingAt -> Action.PING
             else -> Action.WAIT
         }
+
+    /** Every successful write in this epoch changes the receiver's pixels, even if a
+     * newer frame is pending. Only the latest submission can satisfy pending work. */
+    fun completeFrame(
+        ticket: Long, latest: Boolean, session: Int, quality: Int, now: Long,
+        baseline: DeliveredJpeg, bytes: ByteArray, length: Int,
+    ): Boolean {
+        baseline.record(session, quality, bytes, length)
+        if (!latest || ticket != revision) return false
+        delivered(session, quality, now)
+        return true
+    }
 
     fun delivered(session: Int, quality: Int, now: Long) {
         pending = false

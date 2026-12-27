@@ -277,6 +277,9 @@ data class ClusterNavSnapshot(
     val nextVisualDeadlineElapsedMs: Long = Long.MAX_VALUE,
     val diagnostics: NavDiagnostics = NavDiagnostics(),
     val safetyAlert: NavSafetyAlertData? = null,
+    /** 仅供不绘制定位 / 轨迹的道路视图选用。其他数据源缺省时使用完整版本与期限。 */
+    val roadVisibleVersion: Long? = null,
+    val roadDeadlineElapsedMs: Long? = null,
 ) {
     /**
      * 委托 NavTrafficLightData.effectiveLightRemainingSec 统一过期与倒计时边界（now >= expiresAt 过期，黄灯返回 0）。

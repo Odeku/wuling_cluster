@@ -47,7 +47,14 @@ class DirtyRects(private val width: Int, private val height: Int) {
         val a = coordinates
         var i = 0
         while (i < count * 4) {
-            if (left > a[i + 2] || right < a[i] || top > a[i + 3] || bottom < a[i + 1]) {
+            // Touching arms of an L (e.g. the lamp bar and speedometer) are disjoint.
+            // Merge them only if the result is itself a rectangle without any extra pixels.
+            val touchX = left == a[i + 2] || right == a[i]
+            val touchY = top == a[i + 3] || bottom == a[i + 1]
+            if (left > a[i + 2] || right < a[i] || top > a[i + 3] || bottom < a[i + 1] ||
+                touchX && (top != a[i + 1] || bottom != a[i + 3]) ||
+                touchY && (left != a[i] || right != a[i + 2])
+            ) {
                 i += 4
                 continue
             }
