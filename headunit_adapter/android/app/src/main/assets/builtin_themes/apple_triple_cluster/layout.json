@@ -333,7 +333,7 @@
         {
           "type": "IMAGE",
           "dynamic": "media.cover",
-          "cornerRadius": 18,
+          "cornerRadius": 10,
           "assetDark": "assets/cover.png",
           "assetLight": "assets/cover.png",
           "imageFit": "stretch",
@@ -497,34 +497,6 @@
         {
           "type": "Binding",
           "source": "media.lyric_next"
-        }
-      ]
-    },
-    {
-      "id": "center_hint",
-      "label": "歌词说明",
-      "locked": false,
-      "visible": true,
-      "topSafety": false,
-      "zIndex": 9,
-      "transform": {
-        "x": 366,
-        "y": 384,
-        "width": 492,
-        "height": 16,
-        "anchor": 0
-      },
-      "components": [
-        {
-          "type": "TEXT",
-          "fontSize": 11,
-          "bold": false,
-          "align": "left",
-          "colorDark": "#FFFFFF",
-          "colorLight": "#1D1D1F",
-          "overflow": "fit",
-          "opacity": 38,
-          "format": "实时封面 · 封面派生氛围光 · 同步歌词"
         }
       ]
     },

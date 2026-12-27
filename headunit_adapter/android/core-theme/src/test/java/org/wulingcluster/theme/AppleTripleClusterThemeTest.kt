@@ -26,7 +26,7 @@ class AppleTripleClusterThemeTest {
         assumeTrue("缺少设计稿主题包 ${zip.absolutePath}", zip.isFile)
         val pkg = zip.inputStream().use { ThemeArchive(temp.newFolder()).importZip(it) }
         assertEquals("1.0.0", pkg.manifest.version)
-        assertEquals(84, pkg.widgets.size)
+        assertEquals(83, pkg.widgets.size)
         assertTrue(pkg.usesMediaCover)
         assertTrue(pkg.usesMediaAmbient)
 

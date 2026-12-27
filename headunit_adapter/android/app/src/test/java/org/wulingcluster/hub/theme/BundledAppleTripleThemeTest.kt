@@ -33,7 +33,7 @@ class BundledAppleTripleThemeTest {
         assertEquals(2, manifest.schemaVersion)
 
         val widgets = ThemePackage.parseWidgets(JSONObject(File(dir, "layout.json").readText()), manifest.schemaVersion)
-        assertEquals(84, widgets.size)
+        assertEquals(83, widgets.size)
         val byId = widgets.associateBy { it.id }
         assertEquals(DYNAMIC_COVER_AMBIENT, byId.getValue("bg").dynamic)
         assertEquals(DYNAMIC_COVER, byId.getValue("cover").dynamic)
