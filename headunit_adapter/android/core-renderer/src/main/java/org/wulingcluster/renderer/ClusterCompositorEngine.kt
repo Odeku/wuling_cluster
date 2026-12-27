@@ -632,7 +632,7 @@ class ClusterCompositorEngine(
             caps.usesL31SafetyTopBar ||
                 renderer.isFullscreenPreviewTheme(activeTheme)
 
-        private fun syncRendererConfig(caps: ClusterThemeCapabilities): Boolean {
+        private fun syncRendererConfig(caps: ClusterThemeCapabilities, desiredPrefs: L31VisualPrefs): Boolean {
             var assetsInvalidated = false
             val seq = assetInvalidationSeq.get()
             if (seq != lastAssetInvalidationSeq) {
@@ -654,7 +654,6 @@ class ClusterCompositorEngine(
                 lastBoundMusicSource = desiredMusic
                 renderer.setL31MusicDataSource(desiredMusic)
             }
-            val desiredPrefs = l31VisualPrefsRef.get()
             if (desiredPrefs != lastBoundL31Prefs) {
                 lastBoundL31Prefs = desiredPrefs
                 renderer.setL31VisualPrefs(desiredPrefs)
@@ -749,10 +748,11 @@ class ClusterCompositorEngine(
             val baseCaps = resolveThemeCapabilities(active?.manifest?.id)
             val caps = if (full?.usesNavigationWidgets == true && !baseCaps.usesNavProtocol)
                 baseCaps.copy(usesNavProtocol = true) else baseCaps
-            val assetsInvalidated = syncRendererConfig(caps)
+            // 副舱按键可能在合成中途到达。绘制与变化检测必须使用同一份偏好。
+            val l31Prefs = l31VisualPrefsRef.get()
+            val assetsInvalidated = syncRendererConfig(caps, l31Prefs)
             val procedural = full != null && isProceduralTheme(full, caps)
             val state = sample?.state ?: placeholder
-            val l31Prefs = l31VisualPrefsRef.get()
             // 同帧原子读取一次导航快照，同时供指纹/调度判定与主题渲染消费，杜绝跨代撕裂
             val frameNavSnapshot = resolveFormalNavSnapshot(caps, link.port10010Connected)
 

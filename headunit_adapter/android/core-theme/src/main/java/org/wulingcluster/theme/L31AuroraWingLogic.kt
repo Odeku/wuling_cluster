@@ -246,7 +246,7 @@ object L31AuroraWingLogic {
         return state.tireAlert.getOrElse(index) { 0 } > 0 || kpa in 1..199 || kpa > 295
     }
 
-    internal fun hasAlert(state: StandardVehicleState): Boolean =
+    fun hasAlert(state: StandardVehicleState): Boolean =
         isCritical(state) || state.hasLamp("tire_pressure") || (0..3).any { isTireAbnormal(state, it) }
 
     /** 判定媒体快照是否处于有效可呈现态（播放中或暂停中）。 */
@@ -284,33 +284,37 @@ object L31AuroraWingLogic {
             return if (hasNavigation) L31StageMode.S5_NAV else L31StageMode.S5_FULL
         }
         val mediaValid = hasValidMedia(music)
+        if (hasNavigation) {
+            val panel = prefs.navPanels.resolve(prefs.subPanelMode, mediaValid)
+            return if (panel == L31SubPanelMode.MUSIC) L31StageMode.S3 else L31StageMode.S4
+        }
         val wantMedia = mediaValid &&
             (prefs.subPanelMode == L31SubPanelMode.AUTO || prefs.subPanelMode == L31SubPanelMode.MUSIC)
-        if (hasNavigation) {
-            return if (wantMedia) L31StageMode.S3 else L31StageMode.S4
-        }
         return if (wantMedia) L31StageMode.S2 else L31StageMode.S1
     }
+
+    private fun navigationBay(prefs: L31VisualPrefs, music: L31MusicRenderState?): L31RightBayMode =
+        when (prefs.navPanels.resolve(prefs.subPanelMode, hasValidMedia(music))) {
+            L31SubPanelMode.MUSIC -> L31RightBayMode.MUSIC
+            L31SubPanelMode.TRIP -> L31RightBayMode.TRIP
+            L31SubPanelMode.AUTO, L31SubPanelMode.TPMS -> L31RightBayMode.TPMS
+        }
 
     /** 根据舞台态与用户副舱偏好解析右翼下半区内容（S5 解除后纯函数自动恢复原副舱）。 */
     fun resolveRightBayMode(
         stageMode: L31StageMode,
         prefs: L31VisualPrefs,
         music: L31MusicRenderState?,
+        hasNavigation: Boolean = false,
     ): L31RightBayMode = when (stageMode) {
         L31StageMode.S5_NAV, L31StageMode.S5_FULL -> L31RightBayMode.ALERT_S5
-        L31StageMode.S3 -> L31RightBayMode.MUSIC
+        L31StageMode.S3, L31StageMode.S4 -> navigationBay(prefs, music)
         L31StageMode.S2 -> L31RightBayMode.TPMS
-        L31StageMode.S4 -> when (prefs.subPanelMode) {
-            L31SubPanelMode.TRIP -> L31RightBayMode.TRIP
-            L31SubPanelMode.TPMS -> L31RightBayMode.TPMS
-            L31SubPanelMode.AUTO, L31SubPanelMode.MUSIC -> L31RightBayMode.TPMS
-        }
         L31StageMode.S1 -> when (prefs.subPanelMode) {
             L31SubPanelMode.TPMS -> L31RightBayMode.TPMS
             L31SubPanelMode.TRIP, L31SubPanelMode.AUTO, L31SubPanelMode.MUSIC -> L31RightBayMode.TRIP
         }
-        L31StageMode.S6 -> {
+        L31StageMode.S6 -> if (hasNavigation) navigationBay(prefs, music) else {
             val wantMedia = hasValidMedia(music) &&
                 (prefs.subPanelMode == L31SubPanelMode.AUTO || prefs.subPanelMode == L31SubPanelMode.MUSIC)
             when {

@@ -4,7 +4,7 @@ package org.wulingcluster.protocol
  * 多仪表固件车型档案（一个车机 App 适配多个仪表固件）。
  *
  * 所有已支持固件都走 XG10 v1 双端口统一通道（10010 控制+视频 / 10011 车身遥测），
- * 1280×480、分页 [0,1,2,4,5] 与 45 项灯位表沿用同一协议定义；差异集中在车型标识、
+ * 1280×480 和 45 项灯位表沿用同一协议定义。原车实际轮转的分页可能少于主题支持的页码。差异包括车型标识、
  * 软件号特征与能力位提示，便于自动识别和人工指定。新增车型只需在这里登记一条。
  */
 enum class InstrumentTarget(
@@ -49,8 +49,27 @@ object TargetRegistry {
     fun lampLabels(): Map<String, String> =
         Xg10Protocol.F510S_LAMP_TABLE.associate { it.key to it.label }
 
+    internal val pageCycle = listOf(0, 1, 2, 4, 5)
+    internal val f510cEvPages = listOf(0, 1, 2)
+
     @Suppress("UNUSED_PARAMETER")
-    fun pages(target: InstrumentTarget?): List<Int> = listOf(0, 1, 2, 4, 5)
+    fun pages(target: InstrumentTarget?): List<Int> = pageCycle.toList()
+
+    /** 只认当前循环内的相邻页。F510C 纯电实车在 2 和 0 之间直接回绕。 */
+    fun pageDirection(previous: Int, current: Int, threePages: Boolean = false): Int? =
+        pageDirection(previous, current, if (threePages) f510cEvPages else pageCycle)
+
+    internal fun pageDirection(previous: Int, current: Int, cycle: List<Int>): Int? {
+        if (previous == current) return null
+        val from = cycle.indexOf(previous)
+        val to = cycle.indexOf(current)
+        if (from < 0 || to < 0) return null
+        return when {
+            (from + 1) % cycle.size == to -> 1
+            (to + 1) % cycle.size == from -> -1
+            else -> null
+        }
+    }
 
     data class Resolution(
         val target: InstrumentTarget?,

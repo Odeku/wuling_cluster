@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.ApplicationInfo;
 import android.os.Binder;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
@@ -187,7 +188,12 @@ public final class VendorMediaCenterClient {
             p.writeInt(1);
             p.writeString(null);
             p.writeInt(0);
-            p.writeBoolean(false);
+            // Android 9 encodes the media centre's boolean field as a Parcel int.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                p.writeBoolean(false);
+            } else {
+                p.writeInt(0);
+            }
             p.writeDouble(0.0);
             p.writeLong(0L);
             p.writeString(TOKEN);
@@ -219,7 +225,11 @@ public final class VendorMediaCenterClient {
         Parsed x = new Parsed();
         x.dataStr = p.readString();
         p.readInt();
-        p.readBoolean();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            p.readBoolean();
+        } else {
+            p.readInt();
+        }
         p.readDouble();
         p.readLong();
         x.url = p.readString();

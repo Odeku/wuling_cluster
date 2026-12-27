@@ -45,6 +45,7 @@ class F510sAdapter(
     private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
     /** 多固件车型档案：TargetRegistry.AUTO 或具体 InstrumentTarget.id（F510S/F510C/ICV224_XG10）。 */
     private val targetSelection: () -> String = { TargetRegistry.AUTO },
+    pageCycleStore: PageCycleStore? = null,
 ) : VehicleAdapter {
 
     private val running = AtomicBoolean(false)
@@ -95,12 +96,11 @@ class F510sAdapter(
     private val linkRef = AtomicReference(ClusterLinkSnapshot())
     private val telemetry = VehicleFreshness()
 
-    // 胎温四轮轮询缓存 & 分页历史
+    // 胎温四轮轮询缓存与上一帧车况
     private var previousPayload: ByteArray? = null
     private var previousSelection: String? = null
+    private val pageTracker = InstrumentPageTracker(pageCycleStore)
     private val tireTempCache = intArrayOf(25, 25, 25, 25)
-    @Volatile private var lastKnownPage = -1
-    private val pageCycle = intArrayOf(0, 1, 2, 4, 5)
 
     // 发送帧率统计
     private var fpsWindowStart = 0L
@@ -376,7 +376,6 @@ class F510sAdapter(
         val wasFresh = linkRef.get().vehicleFresh
         telemetry.reset(keepTick = !disconnect)
         stopSession()
-        lastKnownPage = -1
         tireTempCache.fill(25)
         updateLink {
             it.copy(
@@ -854,14 +853,20 @@ class F510sAdapter(
             updateLink { it.copy(dispMode = dispMode) }
         }
 
-        // 方向盘分页键变化与方向检测
-        if (lastKnownPage != -1 && curPage != lastKnownPage) {
-            val dir = computePageDirection(lastKnownPage, curPage)
-            listener.onPageKeyEvent(lastKnownPage, curPage, dir)
-        }
-        lastKnownPage = curPage
-
         val device = linkRef.get().deviceInfo
+        // 断线、超时或换车型时重新建立起点，避免跨车况周期推断按键。
+        val previousPage = old?.takeIf {
+            it.modelId == device.modelId && it.powertrainCode == powertrainCode && it.swVersion == swVersion
+        }?.curPage
+        val threePages = device.modelId == "F510C" && powertrainCode == 0
+        val cacheKey = if (previousPage == null) {
+            InstrumentPageTracker.cacheKey(device.modelId, powertrainCode, swVersion)
+        } else null
+        val direction = pageTracker.observe(previousPage, curPage, threePages, cacheKey)
+        if (previousPage != null && direction != null) {
+            listener.onPageKeyEvent(previousPage, curPage, direction)
+        }
+
         // F510C 2.25/2.26 未证实 HDC 位定义，保留 lampWord2 原值。
         val hdcState = if (device.modelId == "F510C") 0 else ((word2 ushr 22) and 3).toInt()
         val assist = if (DriverAssistState.supports(device.modelId)) {
@@ -927,12 +932,5 @@ class F510sAdapter(
             restoreGateIfNeeded()
         }
         return st
-    }
-
-    private fun computePageDirection(prev: Int, curr: Int): Int {
-        val iPrev = pageCycle.indexOf(prev)
-        val iCurr = pageCycle.indexOf(curr)
-        if (iPrev < 0 || iCurr < 0) return 1
-        return if ((iPrev + 1) % pageCycle.size == iCurr) 1 else -1
     }
 }

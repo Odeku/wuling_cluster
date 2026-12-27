@@ -39,7 +39,7 @@ class AndroidHeadUnit(private val context: Context) : PlatformAdapter {
         targetSelection = id
     }
 
-    // 一个 App 适配多个 XG10 仪表固件：三款目标同为 1280×480、分页 [0,1,2,4,5]、45 项灯位表。
+    // 主题页列表与原车实际翻页顺序独立，方向盘的分页顺序由协议层识别。
     override val profile: TargetProfile
         get() {
             val t = TargetRegistry.byId(targetSelection)
@@ -57,6 +57,12 @@ class AndroidHeadUnit(private val context: Context) : PlatformAdapter {
             listener = listener,
             elapsedMs = android.os.SystemClock::elapsedRealtime,
             targetSelection = { targetSelection },
+            pageCycleStore = object : PageCycleStore {
+                override fun read(key: String) = prefs.getString(key, null)
+                override fun write(key: String, value: String) {
+                    prefs.edit().putString(key, value).apply()
+                }
+            },
         )
 
     override val leftOverlayDp: Int
