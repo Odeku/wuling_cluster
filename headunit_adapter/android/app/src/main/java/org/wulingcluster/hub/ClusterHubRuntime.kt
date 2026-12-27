@@ -212,7 +212,7 @@ object ClusterHubRuntime {
     private val _whitelistEnabled = MutableStateFlow(false)
     val whitelistEnabled: StateFlow<Boolean> = _whitelistEnabled.asStateFlow()
 
-    private lateinit var navPager: NavSubPanelPager
+    private lateinit var themePager: ThemePager
     private val _l31VisualPrefs = MutableStateFlow(L31VisualPrefs())
     val l31VisualPrefs: StateFlow<L31VisualPrefs> = _l31VisualPrefs.asStateFlow()
 
@@ -255,8 +255,8 @@ object ClusterHubRuntime {
             onLog = { lvl, msg -> addLog(lvl, msg) },
         )
 
-        navPager = NavSubPanelPager(loadL31Prefs(appContext))
-        _l31VisualPrefs.value = navPager.effective
+        themePager = ThemePager(loadL31Prefs(appContext))
+        _l31VisualPrefs.value = themePager.effective
         adapter = platform.connect(
             object : VehicleAdapterListener {
                 override fun onLinkChanged(snapshot: ClusterLinkSnapshot) {
@@ -264,7 +264,7 @@ object ClusterHubRuntime {
                         val old = _link.value
                         _link.value = snapshot
                         val changedModel = old.deviceInfo.modelId != snapshot.deviceInfo.modelId
-                        navPager.onLink(snapshot, changedModel)
+                        themePager.onLink(snapshot, changedModel)
                         publishL31PrefsLocked()
                         if (old.port10010Connected != snapshot.port10010Connected ||
                             old.vehicleFresh != snapshot.vehicleFresh || changedModel)
@@ -284,7 +284,7 @@ object ClusterHubRuntime {
                         val link = _link.value
                         if (!link.vehicleFresh || state.modelId != link.deviceInfo.modelId) return
                         if (started) {
-                            navPager.onFrame(state, _activeTheme.value?.manifest?.id, _outputMode.value, onlineMusicClient)
+                            themePager.onFrame(state, _outputMode.value, onlineMusicClient)
                             publishL31PrefsLocked()
                         }
                         _vehicle.value = state
@@ -296,7 +296,7 @@ object ClusterHubRuntime {
 
                 override fun onPageKeyEvent(prevPage: Int, newPage: Int, direction: Int) {
                     synchronized(vehicleLock) {
-                        if (started) navPager.onPageKey(newPage, direction)
+                        if (started) themePager.onPageKey(prevPage, newPage, direction)
                     }
                     addLog("info", "方向盘分页键: $prevPage -> $newPage (${if (direction > 0) "下翻" else "上翻"})")
                     dispatchPageKeyToOpenBus(prevPage, newPage, direction)
@@ -402,7 +402,7 @@ object ClusterHubRuntime {
     fun stopServices() {
         if (!started) return
         started = false
-        synchronized(vehicleLock) { resetNavPagerLocked() }
+        synchronized(vehicleLock) { resetThemePagerLocked() }
         setFullWidthNavPreview(false)
         compositor.setPreviewVisible(false)
         compositor.stop()
@@ -445,9 +445,10 @@ object ClusterHubRuntime {
     }
 
     private fun applyTheme(theme: ThemePackage) = synchronized(vehicleLock) {
-        resetNavPagerLocked()
+        val pages = themePager.bind(theme, platform.profile.pages)
+        publishL31PrefsLocked()
         _activeTheme.value = theme
-        compositor.setTheme(theme)
+        compositor.setTheme(pages)
     }
 
     @Synchronized fun selectThemeById(themeId: String) {
@@ -511,7 +512,7 @@ object ClusterHubRuntime {
 
     fun setOutputMode(mode: ClusterOutputMode) {
         synchronized(vehicleLock) {
-            if (_outputMode.value != mode) resetNavPagerLocked()
+            if (_outputMode.value != mode) resetThemePagerLocked()
             _outputMode.value = mode
             compositor.setOutputMode(mode)
         }
@@ -671,13 +672,13 @@ object ClusterHubRuntime {
         if (initialized && started) onlineMusicClient.refreshNow()
     }
 
-    private fun resetNavPagerLocked() {
-        navPager.reset()
+    private fun resetThemePagerLocked() {
+        themePager.reset()
         publishL31PrefsLocked()
     }
 
     private fun publishL31PrefsLocked() {
-        val prefs = navPager.effective
+        val prefs = themePager.effective
         if (_l31VisualPrefs.value == prefs) return
         _l31VisualPrefs.value = prefs
         if (initialized) compositor.setL31VisualPrefs(prefs)
@@ -688,10 +689,10 @@ object ClusterHubRuntime {
         transform: (L31VisualPrefs) -> L31VisualPrefs,
     ) {
         val saved = synchronized(vehicleLock) {
-            val previous = navPager.saved
+            val previous = themePager.saved
             val next = transform(previous)
             // 即便点回已保存的同一项，也要撤销方向盘的临时选页。
-            navPager.updatePreferences(next, selectPanel)
+            themePager.updatePreferences(next, selectPanel)
             publishL31PrefsLocked()
             if (next == previous) return
             next
