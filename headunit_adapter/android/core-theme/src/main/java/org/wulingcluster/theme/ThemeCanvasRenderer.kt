@@ -26,6 +26,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+private const val NAV_WIDE_THEME_ID = "preset_f510s_nav_wide"
+
 /**
  * 声明式资产主题渲染器：
  * - 支持加载主题目录中的真实原厂 PNG 资产（黑/白双模式）与 TTF 字体
@@ -76,6 +78,7 @@ class ThemeCanvasRenderer {
     private val l31Renderer = L31AuroraWingRenderer()
     @Volatile private var l31VisualPrefs: L31VisualPrefs = L31VisualPrefs()
     @Volatile private var l31MusicDataSource: L31MusicDataSource? = null
+    private var legacyNavWideCardVisible = false
     @Volatile private var lastRenderKind: ActiveRenderKind = ActiveRenderKind.LEGACY
     @Volatile private var lastNavVectorMode: Boolean = false
     @Volatile private var lastSafetyState: StandardVehicleState? = null
@@ -460,6 +463,41 @@ class ThemeCanvasRenderer {
     }
 
     /**
+     * Legacy live output is incremental: keep the music strip in the damaged area while it
+     * is visible, and repaint its region once more when playback stops so the old card is erased.
+     */
+    fun invalidateLegacyMusicOverlay(theme: ThemePackage, damage: DirtyRects) {
+        if (theme.manifest.id != NAV_WIDE_THEME_ID) return
+        val music = l31MusicDataSource?.snapshotMusic()
+        val visible = NavWideMusicCard.isVisible(music)
+        val snap = music?.snapshot
+        if (damage.full) return
+        if (!visible && !legacyNavWideCardVisible) return
+        damage.add(
+            NavWideMusicCard.LEFT.toInt() - 2,
+            NavWideMusicCard.TOP.toInt() - 2,
+            NavWideMusicCard.RIGHT.toInt() + 2,
+            NavWideMusicCard.BOTTOM.toInt() + 2,
+        )
+    }
+
+    /** Draw the nav-wide music strip on the normal legacy layer, below external video and safety widgets. */
+    private fun drawLegacyMusicOverlay(canvas: Canvas, theme: ThemePackage, state: StandardVehicleState) {
+        if (theme.manifest.id != NAV_WIDE_THEME_ID) {
+            legacyNavWideCardVisible = false
+            return
+        }
+        val music = l31MusicDataSource?.snapshotMusic()
+        val snap = music?.snapshot
+        legacyNavWideCardVisible = NavWideMusicCard.draw(
+            canvas = canvas,
+            music = music,
+            dark = state.themeDark,
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+        )
+    }
+
+    /**
      * Clipping a path before rasterization changes Skia's antialiasing at the cut.
      * Paint each intersecting node once with the same clip as a full frame. Only
      * the damaged pixels of the reusable staging surface are ever read back.
@@ -476,6 +514,7 @@ class ThemeCanvasRenderer {
     ): T {
         if (damage.full) {
             renderLive(canvas, frame, state, false)
+            drawLegacyMusicOverlay(canvas, frame.theme, state)
             if (!safetyOverlay) renderLive(canvas, frame, state, true)
             val result = video(canvas)
             if (safetyOverlay) renderLive(canvas, frame, state, true, lampOnlySafety)
@@ -499,6 +538,7 @@ class ThemeCanvasRenderer {
         }
         for (w in normalPatch) drawItem(target, frame.theme, w, state, false)
         if (!safetyOverlay) for (w in safetyPatch) drawItem(target, frame.theme, w, state, false)
+        drawLegacyMusicOverlay(target, frame.theme, state)
         val result = video(target)
         if (safetyOverlay) for (w in safetyPatch) drawItem(target, frame.theme, w, state, false)
         if (target === canvas) return result
@@ -693,6 +733,14 @@ class ThemeCanvasRenderer {
                     strokePaint,
                 )
             }
+        }
+        if (!safetyPassOnly && theme.manifest.id == "preset_f510s_nav_wide") {
+            NavWideMusicCard.draw(
+                canvas = canvas,
+                music = l31MusicDataSource?.snapshotMusic(),
+                dark = state.themeDark,
+                nowElapsedMs = if (nowElapsedMs > 0L) nowElapsedMs else elapsedMs,
+            )
         }
     }
 
