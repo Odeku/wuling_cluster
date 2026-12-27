@@ -1545,8 +1545,7 @@ class ThemeCanvasRenderer {
         textPaint.color = accent
         canvas.drawText("● 分页 ${state.curPage} · $title", dst.left + 22f, dst.top + 32f, textPaint)
 
-        // 5 页指示点
-        val pages = intArrayOf(0, 1, 2, 4, 5)
+        val pages = ThemePages.CARD_PAGES
         for (i in pages.indices) {
             fillPaint.color = if (pages[i] == state.curPage) accent else (if (dark) 0xFF334155.toInt() else 0xFFCBD5E1.toInt())
             canvas.drawCircle(dst.right - 92f + i * 16f, dst.top + 26f, if (pages[i] == state.curPage) 5f else 3.5f, fillPaint)

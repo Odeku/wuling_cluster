@@ -37,6 +37,7 @@ import org.wulingcluster.theme.SafetyRenderResult
 import org.wulingcluster.theme.ThemeCanvasRenderer
 import org.wulingcluster.theme.ThemeMediaState
 import org.wulingcluster.theme.ThemePackage
+import org.wulingcluster.theme.ThemePages
 
 /** One worker owns both live and full-frame rendering. Session policy lives in the vehicle adapter. */
 class ClusterCompositorEngine(
@@ -46,7 +47,8 @@ class ClusterCompositorEngine(
     private val videoManager: ExternalVideoManager,
     private val onStats: (RenderStats) -> Unit,
 ) {
-    @Volatile private var theme: ThemePackage? = null
+    @Volatile private var themePages: ThemePages? = null
+    private val theme get() = themePages?.theme
     @Volatile private var mode = ClusterOutputMode.FULL_THEME
     @Volatile private var worker: Thread? = null
     @Volatile private var previewVisible = false
@@ -154,8 +156,10 @@ class ClusterCompositorEngine(
         wake()
     }
 
-    fun setTheme(value: ThemePackage) {
-        theme = value
+    fun setTheme(value: ThemePackage) = setTheme(ThemePages(value))
+
+    fun setTheme(value: ThemePages) {
+        themePages = value
         wake()
     }
 
@@ -742,17 +746,20 @@ class ClusterCompositorEngine(
             val currentMode = mode
             val safety = widgetsAboveNormalVideo
             val barEnabled = showSafetyOverlay
-            val active = theme
+            val pages = themePages
+            val active = pages?.theme
             val full = active?.takeIf { currentMode == ClusterOutputMode.FULL_THEME }
             // Custom navigation nodes need the data bridge but retain the V2 compositor.
-            val baseCaps = resolveThemeCapabilities(active?.manifest?.id)
+            val baseCaps = pages?.capabilities ?: resolveThemeCapabilities(null)
             val caps = if (full?.usesNavigationWidgets == true && !baseCaps.usesNavProtocol)
                 baseCaps.copy(usesNavProtocol = true) else baseCaps
             // 副舱按键可能在合成中途到达。绘制与变化检测必须使用同一份偏好。
             val l31Prefs = l31VisualPrefsRef.get()
             val assetsInvalidated = syncRendererConfig(caps, l31Prefs)
             val procedural = full != null && isProceduralTheme(full, caps)
-            val state = sample?.state ?: placeholder
+            // 同一帧的布局、变化检测和绘制都使用逻辑页。会话及发送端仍使用原始 sample。
+            val rawState = sample?.state ?: placeholder
+            val state = if (full != null && sending) pages.project(rawState) else rawState
             // 同帧原子读取一次导航快照，同时供指纹/调度判定与主题渲染消费，杜绝跨代撕裂
             val frameNavSnapshot = resolveFormalNavSnapshot(caps, link.port10010Connected)
 

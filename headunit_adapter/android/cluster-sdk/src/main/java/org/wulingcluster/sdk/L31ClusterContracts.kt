@@ -63,6 +63,13 @@ enum class L31SubPanelMode(val label: String, val alwaysAvailable: Boolean = tru
 
 private val registeredPanels = L31SubPanelMode.entries.filterNot { it == L31SubPanelMode.AUTO }
 
+/** 布局页和副舱共用循环规则。方向由仪表协议识别，与主题页码和页数无关。 */
+fun <T> List<T>.nextPage(current: T, direction: Int): T? {
+    if (size < 2 || (direction != 1 && direction != -1)) return null
+    val index = indexOf(current)
+    return if (index < 0) null else this[(index + direction + size) % size]
+}
+
 data class NavPanelSettings(
     val order: List<L31SubPanelMode> = registeredPanels,
     val disabled: Set<L31SubPanelMode> = emptySet(),
@@ -85,10 +92,7 @@ data class NavPanelSettings(
 
     fun next(preferred: L31SubPanelMode, hasMedia: Boolean, direction: Int): L31SubPanelMode? {
         val available = order.filter { it !in disabled && it.isAvailable(hasMedia) }
-        if (available.size < 2 || (direction != 1 && direction != -1)) return null
-        val index = available.indexOf(resolve(preferred, hasMedia))
-        if (index < 0) return null
-        return available[(index + direction + available.size) % available.size]
+        return available.nextPage(resolve(preferred, hasMedia), direction)
     }
 }
 
