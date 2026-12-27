@@ -14,7 +14,7 @@ object Signals {
                 "soc" to "电量",
                 "ev_range" to "纯电续航",
                 "fuel_range" to "燃油续航",
-                "fuel_bars" to "燃油格数",
+                "fuel_bars" to "油量原始值",
                 "gear" to "挡位",
                 "gear_strip" to "挡位条",
                 "trip_km" to "小计里程",
@@ -112,7 +112,7 @@ object Signals {
             "soc" -> s.soc.toFloat()
             "ev_range" -> s.evRangeKm.toFloat()
             "fuel_range" -> if (s.powertrain == "PHEV") s.fuelRangeKm.toFloat() else null
-            "fuel_bars" -> if (s.powertrain == "PHEV") s.fuelBars.toFloat() else null
+            "fuel_bars" -> if (s.powertrain == "PHEV" && FuelGauge.valid(s.fuelBars)) s.fuelBars.toFloat() else null
             "trip_km" -> s.tripKm.toFloat()
             "odo_km" -> s.odoKm.toFloat()
             "media_playing",

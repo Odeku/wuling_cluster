@@ -1057,7 +1057,7 @@ object F510sSafetyOverlayRenderer {
         s.text.typeface = s.boldTypeface
         s.text.textSize = 12f
         s.text.textAlign = Paint.Align.LEFT
-        s.text.color = COLOR_TEXT_SECONDARY
+        s.text.color = if (FuelGauge.low(state.fuelBars)) COLOR_M_RED else COLOR_TEXT_SECONDARY
         canvas.drawText("FUEL RANGE", left, top + 14f, s.text)
         s.text.letterSpacing = 0f
 
@@ -1073,21 +1073,19 @@ object F510sSafetyOverlayRenderer {
         s.text.color = COLOR_TEXT_SECONDARY
         canvas.drawText("km", left + fuelW + 8f, top + 60f, s.text)
 
-        // 8 段油格
-        val bars = 8
-        val litBars = state.fuelBars.coerceIn(0, bars)
         val barT = top + 74f
         val barB = top + 90f
-        val gap = 4f
-        val segW = (right - left - gap * (bars - 1)) / bars
-        val fuelColor = if (litBars <= 2) COLOR_SEMANTIC_AMBER else COLOR_M_BLUE
-        for (i in 0 until bars) {
-            val sx = left + i * (segW + gap)
-            s.fill.color = if (i < litBars) fuelColor else 0xFF1C1C22.toInt()
-            canvas.drawRect(sx, barT, sx + segW, barB, s.fill)
+        if (FuelGauge.valid(state.fuelBars)) {
+            val level = FuelGauge.fraction(state.fuelBars)
+            s.fill.color = 0xFF1C1C22.toInt()
+            canvas.drawRect(left, barT, right, barB, s.fill)
+            s.fill.color = if (FuelGauge.low(state.fuelBars)) COLOR_M_RED else COLOR_M_BLUE
+            canvas.drawRect(left, barT, left + (right - left) * level, barB, s.fill)
+        } else {
+            drawCenteredText(canvas, "—", (left + right) / 2f, (barT + barB) / 2f, s.text)
         }
 
-        // 综合续航 spec-cell（与油格留出 20px 间距）
+        // 综合续航
         val totalRange = state.evRangeKm.coerceAtLeast(0) + state.fuelRangeKm.coerceAtLeast(0)
         s.rect.set(left, bottom - 46f, right, bottom)
         s.fill.color = 0xFF131317.toInt()

@@ -116,7 +116,7 @@ data class StandardVehicleState(
     val soc: Int = 80,
     val evRangeKm: Int = 100,
     val fuelRangeKm: Int = 600,
-    val fuelBars: Int = 6,
+    val fuelBars: Int = 68, // 兼容旧字段名，pkt10[0x3A] 原始油量值，默认值供预览使用
     val odoKm: Long = 0L,
     val tripKm: Double = 0.0,
     val hevOdoKm: Long = 0L,
@@ -244,7 +244,7 @@ data class StandardVehicleState(
                 soc = o.optInt("soc", 80),
                 evRangeKm = o.optInt("evRangeKm", 100),
                 fuelRangeKm = o.optInt("fuelRangeKm", 600),
-                fuelBars = o.optInt("fuelBars", 6),
+                fuelBars = o.optInt("fuelBars", -1),
                 odoKm = o.optLong("odoKm", 0L),
                 tripKm = o.optDouble("tripKm", 0.0),
                 hevOdoKm = o.optLong("hevOdoKm", 0L),

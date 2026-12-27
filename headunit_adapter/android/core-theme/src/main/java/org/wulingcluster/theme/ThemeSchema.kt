@@ -52,12 +52,7 @@ data class ThemeWidget(
     val imageFit: String = "stretch",
     val condition: String = "",
     val min: Float = if (binding == "power_pct") -100f else 0f,
-    val max: Float =
-        when (binding) {
-            "speed_kmh" -> 180f
-            "fuel_bars" -> 8f
-            else -> 100f
-        },
+    val max: Float = if (binding == "speed_kmh") 180f else 100f,
     val arcStart: Float = 138f,
     val arcSweep: Float = 264f,
     val stroke: Float = 12f,
@@ -126,6 +121,14 @@ data class ThemeWidget(
         }
 
     companion object {
+        private fun readMax(o: JSONObject): Float {
+            val binding = o.optString("binding")
+            val max = o.optDouble("max", if (binding == "speed_kmh") 180.0 else 100.0)
+            // 早期主题把油量默认量程 0..8 写入了布局。保留其他自定义量程。
+            if (binding == "fuel_bars" && o.optDouble("min", 0.0) == 0.0 && max == 8.0) return 100f
+            return max.toFloat()
+        }
+
         fun fromJson(o: JSONObject): ThemeWidget =
             ThemeWidget(
                 id = o.optString("id", "w_${System.nanoTime()}"),
@@ -163,16 +166,7 @@ data class ThemeWidget(
                 min =
                     o.optDouble("min", if (o.optString("binding") == "power_pct") -100.0 else 0.0)
                         .toFloat(),
-                max =
-                    o.optDouble(
-                            "max",
-                            when (o.optString("binding")) {
-                                "speed_kmh" -> 180.0
-                                "fuel_bars" -> 8.0
-                                else -> 100.0
-                            },
-                        )
-                        .toFloat(),
+                max = readMax(o),
                 arcStart = o.optDouble("arcStart", 138.0).toFloat(),
                 arcSweep = o.optDouble("arcSweep", 264.0).toFloat(),
                 stroke = o.optDouble("stroke", 12.0).toFloat(),

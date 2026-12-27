@@ -7,10 +7,15 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
-internal fun ThemeWidget.fraction(value: Float): Float =
-    ((value - min) / (max - min).coerceAtLeast(.001f)).coerceIn(0f, 1f).let {
-        if (reverse) 1f - it else it
+internal fun ThemeWidget.fraction(value: Float): Float {
+    // 默认油表与原厂采用同一刻度。自定义量程仍按原始值线性映射。
+    val fraction = if (binding == "fuel_bars" && min == 0f && max == 100f) {
+        FuelGauge.fraction(value.toInt())
+    } else {
+        ((value - min) / (max - min).coerceAtLeast(.001f)).coerceIn(0f, 1f)
     }
+    return if (reverse) 1f - fraction else fraction
+}
 
 internal fun ThemeWidget.arcStroke() = stroke.coerceAtMost(min(width, height) / 3f)
 
@@ -31,8 +36,10 @@ internal fun DirtyRects.gauge(w: ThemeWidget, before: Float?, after: Float?) {
     }
     val a = w.fraction(before)
     val b = w.fraction(after)
+    val fuelColorChanged = w.binding == "fuel_bars" &&
+        FuelGauge.low(before.toInt()) != FuelGauge.low(after.toInt())
     if (w.type == WidgetType.PROGRESS_BAR) {
-        val recolor = w.binding == "soc" && (before <= 20) != (after <= 20)
+        val recolor = fuelColorChanged || w.binding == "soc" && (before <= 20) != (after <= 20)
         if (a == b && !recolor) return
         val radius = min(w.cornerRadius, w.height / 2f)
         val short = w.width * min(a, b)
@@ -49,7 +56,7 @@ internal fun DirtyRects.gauge(w: ThemeWidget, before: Float?, after: Float?) {
         )
         return
     }
-    if (a == b && w.powerBand(before) == w.powerBand(after)) return
+    if (a == b && !fuelColorChanged && w.powerBand(before) == w.powerBand(after)) return
     val zero = w.fraction(0f)
     val start = w.arcStart + zero * w.arcSweep
     val oldSweep = (a - zero) * w.arcSweep

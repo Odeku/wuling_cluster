@@ -822,8 +822,14 @@ class L31AuroraWingRenderer {
             scratch.dstRectF.set(933f, 152f, 958.6f, 172f)
             canvas.drawBitmap(image, null, scratch.dstRectF, scratch.bmpPaint)
         }
-        canvas.label("燃油", 966f, 169f, 17f, if (indicator == 2) p.amber else p.sub)
-        canvas.energyBar(1032f, 159f, 112f, 6f, state.fuelBars / 8f, bundle.fuel, p)
+        val lowFuel = FuelGauge.low(state.fuelBars)
+        canvas.label("燃油", 966f, 169f, 17f, if (lowFuel) p.red else p.sub)
+        if (FuelGauge.valid(state.fuelBars)) {
+            canvas.energyBar(1032f, 159f, 112f, 6f, FuelGauge.fraction(state.fuelBars),
+                if (lowFuel) bundle.lowFuel else bundle.fuel, p)
+        } else {
+            canvas.label("—", 1088f, 169f, 17f, p.sub, align = Paint.Align.CENTER)
+        }
         canvas.unitRight(fuelLabel(fuel.toLong()), 170f, 23f, p)
         canvas.label("综合续航", 936f, 205f, 16f, p.sub)
         HybridIndicator.resolve(state.hybridMode)?.let { mode ->
@@ -1546,7 +1552,8 @@ class L31AuroraWingRenderer {
         val iceGlow = regen.glow
         val electric = Rail(t.electric, t.eTip)
         val lowBattery = Rail(t.amber, t.amber)
-        val fuel = Rail(t.fuel, t.fTip)
+        val fuel = Rail(t.ice, if (t.day) t.ice else t.tip)
+        val lowFuel = Rail(t.red, t.red)
         val progress = horizontal(intArrayOf(alpha(t.progress, .69f), t.progress))
         val progressGlow = radial(t.progress)
         val topRule = rule(t.div, .92f)

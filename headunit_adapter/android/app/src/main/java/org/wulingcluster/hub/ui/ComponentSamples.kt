@@ -103,7 +103,11 @@ internal object ComponentSamples {
         return base.copy(
             modelId = model, driveMode = mode, powertrainCode = if (hybrid) 1 else 0,
             fuelRangeKm = if (hybrid) base.fuelRangeKm else 0,
-            fuelBars = if (hybrid) base.fuelBars else 0,
+            fuelBars = when {
+                !hybrid -> 0
+                warning -> 12
+                else -> base.fuelBars
+            },
             carBodyWord = NavCarSignals.visibleWord(model, bodyWord),
             gear = if (charging) "P" else base.gear,
             speedKmh = if (charging) 0 else base.speedKmh,

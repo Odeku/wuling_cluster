@@ -33,7 +33,7 @@
     {
       "id": "fuel.bars",
       "legacy": "fuel_bars",
-      "title": "燃油格数"
+      "title": "油量原始值"
     },
     {
       "id": "vehicle.gear",

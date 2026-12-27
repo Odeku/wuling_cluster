@@ -101,7 +101,7 @@ class F510SVehicleModel:
     soc: int = 82  # 0..100
     ev_range_km: int = 105
     fuel_range_km: int = 680
-    fuel_bars: int = 6
+    fuel_bars: int = 68  # 兼容字段名，pkt10[0x3A] 为原始油量信号，模拟范围 0..100
     odo_km: int = 12860
     trip_km: float = 135.4
     hev_odo_km: int = 4210
@@ -175,7 +175,7 @@ class F510SVehicleModel:
         struct.pack_into("<H", buf, 0x2C, max(0, min(0xFFFF, int(self.avg_fuel_raw))))
         struct.pack_into("<H", buf, 0x2E, max(0, min(0xFFFF, int(self.avg_elec_raw))))
         struct.pack_into("<H", buf, 0x38, max(0, min(9999, int(self.fuel_range_km))))
-        buf[0x3A] = max(0, min(8, int(self.fuel_bars)))
+        buf[0x3A] = max(0, min(100, int(self.fuel_bars)))
 
         dm = (self.drive_mode or "N")[0].upper()
         gr = (self.gear or "P")[0].upper()
