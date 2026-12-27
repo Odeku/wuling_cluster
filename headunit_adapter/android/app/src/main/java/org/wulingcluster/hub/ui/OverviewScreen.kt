@@ -47,6 +47,7 @@ import org.wulingcluster.sdk.L31Constants
 import org.wulingcluster.sdk.L31SubPanelMode
 import org.wulingcluster.sdk.NavConnectionState
 import org.wulingcluster.sdk.NavMode
+import org.wulingcluster.sdk.NavPanelSettings
 import org.wulingcluster.sdk.NavTrafficLightData
 import org.wulingcluster.sdk.StandardVehicleState
 import org.wulingcluster.theme.*
@@ -488,19 +489,7 @@ private fun OverviewScreen(
                                 Hub.setL31DayNightMode(followVehicle = false, manualDay = false)
                             }
                             Spacer(Modifier.width(6.dp))
-                            Text("副舱", color = BizColors.TextSecondary, fontSize = 13.sp)
-                            CompactChip("自动", selected = l31Prefs.subPanelMode == L31SubPanelMode.AUTO) {
-                                Hub.setL31SubPanelMode(L31SubPanelMode.AUTO)
-                            }
-                            CompactChip("音乐", selected = l31Prefs.subPanelMode == L31SubPanelMode.MUSIC) {
-                                Hub.setL31SubPanelMode(L31SubPanelMode.MUSIC)
-                            }
-                            CompactChip("行程", selected = l31Prefs.subPanelMode == L31SubPanelMode.TRIP) {
-                                Hub.setL31SubPanelMode(L31SubPanelMode.TRIP)
-                            }
-                            CompactChip("胎压", selected = l31Prefs.subPanelMode == L31SubPanelMode.TPMS) {
-                                Hub.setL31SubPanelMode(L31SubPanelMode.TPMS)
-                            }
+                            SubPanelControls(l31Prefs.subPanelMode, if (isNavVector) l31Prefs.navPanels else null)
                         }
                         Row(
                             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -603,6 +592,98 @@ private fun OverviewScreen(
                         Hub.toggleGate(!link.allowDisp)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubPanelControls(current: L31SubPanelMode, settings: NavPanelSettings?) {
+    Text("副舱", color = BizColors.TextSecondary, fontSize = 13.sp)
+    val auto = L31SubPanelMode.AUTO
+    val selected = current.takeUnless { settings != null && it in settings.disabled } ?: auto
+    CompactChip(auto.label, selected = selected == auto) { Hub.setL31SubPanelMode(auto) }
+    val order = settings?.order ?: listOf(L31SubPanelMode.MUSIC, L31SubPanelMode.TRIP, L31SubPanelMode.TPMS)
+    order.forEach { panel ->
+        CompactChip(panel.label, selected = selected == panel, enabled = settings == null || panel !in settings.disabled) {
+            Hub.setL31SubPanelMode(panel)
+        }
+    }
+    if (settings != null) {
+        var editing by remember { mutableStateOf(false) }
+        CompactChip("翻页设置") { editing = true }
+        if (editing) NavPanelDialog(settings) { editing = false }
+    }
+}
+
+@Composable
+private fun NavPanelDialog(initial: NavPanelSettings, close: () -> Unit) {
+    var draft by remember(initial) { mutableStateOf(initial) }
+    val fixedPages = draft.order.filter { it.alwaysAvailable }
+    val lastEnabled = fixedPages.singleOrNull { it !in draft.disabled }
+
+    fun move(panel: L31SubPanelMode, step: Int) {
+        val from = draft.order.indexOf(panel)
+        val to = from + step
+        if (from < 0 || to !in draft.order.indices) return
+        draft = draft.copy(order = draft.order.toMutableList().apply { add(to, removeAt(from)) })
+    }
+
+    StudioDialog("官方导航 · 副舱翻页设置", close) {
+        Column(
+            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                "方向盘下翻按列表顺序循环，上翻反向循环。无歌曲时跳过音乐，安全告警优先显示。",
+                color = BizColors.TextSecondary,
+            )
+            draft.order.forEachIndexed { index, panel ->
+                key(panel) {
+                    val checked = panel !in draft.disabled
+                    Row(
+                        Modifier.fillMaxWidth().background(BizColors.Rail, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "${index + 1}   ${panel.label}",
+                            Modifier.weight(1f),
+                            color = if (checked) BizColors.TextPrimary else BizColors.TextSecondary,
+                            fontSize = 18.sp,
+                        )
+                        Switch(
+                            checked = checked,
+                            enabled = panel != lastEnabled,
+                            modifier = Modifier.semantics { contentDescription = "启用${panel.label}页" },
+                            onCheckedChange = { enabled ->
+                                draft = draft.copy(
+                                    disabled = if (enabled) draft.disabled - panel else draft.disabled + panel,
+                                )
+                            },
+                        )
+                        Action(
+                            "上移", Modifier.semantics { contentDescription = "上移${panel.label}页" },
+                            enabled = index > 0,
+                        ) { move(panel, -1) }
+                        Action(
+                            "下移", Modifier.semantics { contentDescription = "下移${panel.label}页" },
+                            enabled = index < draft.order.lastIndex,
+                        ) { move(panel, 1) }
+                    }
+                }
+            }
+            Text(
+                "${fixedPages.joinToString("、") { it.label }}至少保留一项。关闭默认页后，副舱将切换为自动。",
+                color = BizColors.TextSecondary,
+            )
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Action("恢复默认") { draft = NavPanelSettings() }
+            Action("保存", primary = true, enabled = fixedPages.any { it !in draft.disabled }) {
+                Hub.setNavPanelSettings(draft)
+                close()
             }
         }
     }

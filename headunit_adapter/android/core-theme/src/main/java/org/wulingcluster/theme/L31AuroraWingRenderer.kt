@@ -172,7 +172,7 @@ class L31AuroraWingRenderer {
             val bayMode = if (stageMode == L31StageMode.S6 && L31AuroraWingLogic.hasAlert(state)) {
                 L31RightBayMode.ALERT_S5
             } else {
-                L31AuroraWingLogic.resolveRightBayMode(stageMode, prefs, musicState)
+                L31AuroraWingLogic.resolveRightBayMode(stageMode, prefs, musicState, isNavVectorMode)
             }
 
                 canvas.drawBitmap(bundle.staticBgBitmap, 0f, 0f, scratch.bmpPaint)

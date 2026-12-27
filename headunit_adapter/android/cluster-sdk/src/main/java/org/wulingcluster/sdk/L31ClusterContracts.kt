@@ -51,7 +51,46 @@ enum class L31ColorTone { GOLD, BLUE }
 
 enum class L31PaletteId { NIGHT_GOLD, NIGHT_BLUE, DAY_GOLD, DAY_BLUE }
 
-enum class L31SubPanelMode { AUTO, MUSIC, TRIP, TPMS }
+/** AUTO 仅代表偏好，其余各项按注册顺序进入官方导航的翻页列表。 */
+enum class L31SubPanelMode(val label: String, val alwaysAvailable: Boolean = true) {
+    AUTO("自动", false),
+    MUSIC("音乐", false),
+    TRIP("行程"),
+    TPMS("胎压");
+
+    fun isAvailable(hasMedia: Boolean): Boolean = alwaysAvailable || (this == MUSIC && hasMedia)
+}
+
+private val registeredPanels = L31SubPanelMode.entries.filterNot { it == L31SubPanelMode.AUTO }
+
+data class NavPanelSettings(
+    val order: List<L31SubPanelMode> = registeredPanels,
+    val disabled: Set<L31SubPanelMode> = emptySet(),
+) {
+    /** 兼容旧偏好、损坏的排序以及升级后新注册的页面。至少保留一页不依赖外部数据。 */
+    fun normalized(): NavPanelSettings {
+        val pages = (order.filter { it in registeredPanels } + registeredPanels).distinct()
+        val hidden = disabled.intersect(registeredPanels.toSet()).toMutableSet()
+        if (pages.none { it.alwaysAvailable && it !in hidden }) hidden.remove(L31SubPanelMode.TPMS)
+        return NavPanelSettings(pages, hidden)
+    }
+
+    /** 渲染与方向盘翻页共用同一套选页规则，无歌曲时沿用原有的胎压默认页。 */
+    fun resolve(preferred: L31SubPanelMode, hasMedia: Boolean): L31SubPanelMode = when {
+        preferred !in disabled && preferred.isAvailable(hasMedia) -> preferred
+        hasMedia && L31SubPanelMode.MUSIC !in disabled -> L31SubPanelMode.MUSIC
+        L31SubPanelMode.TPMS !in disabled -> L31SubPanelMode.TPMS
+        else -> order.firstOrNull { it.alwaysAvailable && it !in disabled } ?: L31SubPanelMode.TPMS
+    }
+
+    fun next(preferred: L31SubPanelMode, hasMedia: Boolean, direction: Int): L31SubPanelMode? {
+        val available = order.filter { it !in disabled && it.isAvailable(hasMedia) }
+        if (available.size < 2 || (direction != 1 && direction != -1)) return null
+        val index = available.indexOf(resolve(preferred, hasMedia))
+        if (index < 0) return null
+        return available[(index + direction + available.size) % available.size]
+    }
+}
 
 data class L31VisualPrefs(
     val colorTone: L31ColorTone = L31ColorTone.GOLD,
@@ -59,6 +98,7 @@ data class L31VisualPrefs(
     val manualDayMode: Boolean = false,
     val subPanelMode: L31SubPanelMode = L31SubPanelMode.AUTO,
     val inspectAll45Lamps: Boolean = false,
+    val navPanels: NavPanelSettings = NavPanelSettings(),
 )
 
 data class L31LyricLine(

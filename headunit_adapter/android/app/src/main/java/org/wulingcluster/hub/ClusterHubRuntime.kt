@@ -39,6 +39,7 @@ import org.wulingcluster.sdk.L31ColorTone
 import org.wulingcluster.sdk.L31MusicSnapshot
 import org.wulingcluster.sdk.L31SubPanelMode
 import org.wulingcluster.sdk.L31VisualPrefs
+import org.wulingcluster.sdk.NavPanelSettings
 import org.wulingcluster.sdk.LayerSpec
 import org.wulingcluster.sdk.StandardVehicleState
 import org.wulingcluster.sdk.resolveThemeCapabilities
@@ -139,6 +140,8 @@ object ClusterHubRuntime {
     private const val KEY_L31_FOLLOW_DAY_NIGHT = "follow_vehicle_day_night"
     private const val KEY_L31_MANUAL_DAY = "manual_day_mode"
     private const val KEY_L31_SUB_PANEL = "sub_panel_mode"
+    private const val KEY_NAV_PANEL_ORDER = "nav_panel_order"
+    private const val KEY_NAV_PANEL_DISABLED = "nav_panel_disabled"
 
     @Volatile private var initialized = false
     @Volatile private var started = false
@@ -205,6 +208,7 @@ object ClusterHubRuntime {
     private val _whitelistEnabled = MutableStateFlow(false)
     val whitelistEnabled: StateFlow<Boolean> = _whitelistEnabled.asStateFlow()
 
+    private lateinit var navPager: NavSubPanelPager
     private val _l31VisualPrefs = MutableStateFlow(L31VisualPrefs())
     val l31VisualPrefs: StateFlow<L31VisualPrefs> = _l31VisualPrefs.asStateFlow()
 
@@ -244,6 +248,8 @@ object ClusterHubRuntime {
             onLog = { lvl, msg -> addLog(lvl, msg) },
         )
 
+        navPager = NavSubPanelPager(loadL31Prefs(appContext))
+        _l31VisualPrefs.value = navPager.effective
         adapter = platform.connect(
             object : VehicleAdapterListener {
                 override fun onLinkChanged(snapshot: ClusterLinkSnapshot) {
@@ -251,6 +257,8 @@ object ClusterHubRuntime {
                         val old = _link.value
                         _link.value = snapshot
                         val changedModel = old.deviceInfo.modelId != snapshot.deviceInfo.modelId
+                        navPager.onLink(snapshot, changedModel)
+                        publishL31PrefsLocked()
                         if (old.port10010Connected != snapshot.port10010Connected ||
                             old.vehicleFresh != snapshot.vehicleFresh || changedModel)
                             notifySubscribersConn(snapshot)
@@ -265,17 +273,24 @@ object ClusterHubRuntime {
                 }
 
                 override fun onVehicleState(state: StandardVehicleState) {
-                    compositor.onVehicleSample()
                     synchronized(vehicleLock) {
                         val link = _link.value
                         if (!link.vehicleFresh || state.modelId != link.deviceInfo.modelId) return
+                        if (started) {
+                            navPager.onFrame(state, _activeTheme.value?.manifest?.id, _outputMode.value, musicClient)
+                            publishL31PrefsLocked()
+                        }
                         _vehicle.value = state
+                        compositor.onVehicleSample()
                         publishSnapshot(state)
                     }
                     broadcastVehicleChanges(state)
                 }
 
                 override fun onPageKeyEvent(prevPage: Int, newPage: Int, direction: Int) {
+                    synchronized(vehicleLock) {
+                        if (started) navPager.onPageKey(newPage, direction)
+                    }
                     addLog("info", "方向盘分页键: $prevPage -> $newPage (${if (direction > 0) "下翻" else "上翻"})")
                     dispatchPageKeyToOpenBus(prevPage, newPage, direction)
                 }
@@ -285,8 +300,6 @@ object ClusterHubRuntime {
                 }
             },
         )
-
-        _l31VisualPrefs.value = loadL31Prefs(appContext)
 
         musicClient = LauncherMusicBridgeClient(appContext) { lvl, msg ->
             addLog(lvl, msg)
@@ -352,8 +365,7 @@ object ClusterHubRuntime {
             addLog("warn", "主题校验失败，使用内置主题：${it.message}")
             BuiltInPresets.f510sOemClean()
         }
-        _activeTheme.value = active
-        compositor.setTheme(active)
+        applyTheme(active)
         initialized = true
         reconcileNavBridge("init")
         addLog("ok", "Wuling Cluster Hub 初始化完成，当前主题: ${active.manifest.name}")
@@ -376,6 +388,7 @@ object ClusterHubRuntime {
     fun stopServices() {
         if (!started) return
         started = false
+        synchronized(vehicleLock) { resetNavPagerLocked() }
         setFullWidthNavPreview(false)
         compositor.setPreviewVisible(false)
         compositor.stop()
@@ -416,6 +429,12 @@ object ClusterHubRuntime {
         _previousThemeId.value = themeRepo.previous()
     }
 
+    private fun applyTheme(theme: ThemePackage) = synchronized(vehicleLock) {
+        resetNavPagerLocked()
+        _activeTheme.value = theme
+        compositor.setTheme(theme)
+    }
+
     @Synchronized fun selectThemeById(themeId: String) {
         selectTheme(themeId, rollback = false)
     }
@@ -433,8 +452,7 @@ object ClusterHubRuntime {
         themeRepo.check(pkg)
         themeRepo.activate(themeId)
         videoManager.updateSlots(pkg)
-        _activeTheme.value = pkg
-        compositor.setTheme(pkg)
+        applyTheme(pkg)
         val caps = resolveThemeCapabilities(pkg.manifest.id)
         if (!caps.usesNavProtocol) NavPreview.stop()
         reconcileNavBridge("select_theme")
@@ -461,8 +479,7 @@ object ClusterHubRuntime {
             val pkg = themeRepo.getTheme(themeRepo.getActiveThemeId()).forDisplay(profile)
             themeRepo.check(pkg)
             videoManager.updateSlots(pkg)
-            _activeTheme.value = pkg
-            compositor.setTheme(pkg)
+            applyTheme(pkg)
         }.onFailure { addLog("warn", "切换车型档案后主题刷新失败：${it.message}") }
         refreshThemes()
         val label = TargetRegistry.byId(normalized)?.displayName ?: "自动识别（多固件）"
@@ -478,8 +495,11 @@ object ClusterHubRuntime {
     }
 
     fun setOutputMode(mode: ClusterOutputMode) {
-        _outputMode.value = mode
-        compositor.setOutputMode(mode)
+        synchronized(vehicleLock) {
+            if (_outputMode.value != mode) resetNavPagerLocked()
+            _outputMode.value = mode
+            compositor.setOutputMode(mode)
+        }
         addLog("info", "切换输出模式: ${mode.label}")
     }
 
@@ -531,7 +551,7 @@ object ClusterHubRuntime {
     }
 
     fun setL31ColorTone(tone: L31ColorTone) {
-        updateL31VisualPrefs(persist = true) { it.copy(colorTone = tone) }
+        updateL31VisualPrefs { it.copy(colorTone = tone) }
         addLog("info", "L3.1 色调切换为: ${if (tone == L31ColorTone.GOLD) "流光金" else "极光蓝"}")
     }
 
@@ -539,7 +559,7 @@ object ClusterHubRuntime {
         followVehicle: Boolean,
         manualDay: Boolean = _l31VisualPrefs.value.manualDayMode,
     ) {
-        updateL31VisualPrefs(persist = true) {
+        updateL31VisualPrefs {
             it.copy(followVehicleDayNight = followVehicle, manualDayMode = manualDay)
         }
         val modeLabel = when {
@@ -551,14 +571,17 @@ object ClusterHubRuntime {
     }
 
     fun setL31SubPanelMode(mode: L31SubPanelMode) {
-        updateL31VisualPrefs(persist = true) { it.copy(subPanelMode = mode) }
-        val label = when (mode) {
-            L31SubPanelMode.AUTO -> "自动"
-            L31SubPanelMode.MUSIC -> "音乐"
-            L31SubPanelMode.TRIP -> "行程"
-            L31SubPanelMode.TPMS -> "胎压"
+        updateL31VisualPrefs(selectPanel = true) { it.copy(subPanelMode = mode) }
+        addLog("info", "L3.1 副舱模式切换为 ${mode.label}")
+    }
+
+    fun setNavPanelSettings(settings: NavPanelSettings) {
+        val panels = settings.normalized()
+        updateL31VisualPrefs { prefs ->
+            val selected = prefs.subPanelMode.takeUnless { it in panels.disabled } ?: L31SubPanelMode.AUTO
+            prefs.copy(navPanels = panels, subPanelMode = selected)
         }
-        addLog("info", "L3.1 副舱模式切换为: $label")
+        addLog("info", "导航副舱翻页顺序 ${panels.order.filterNot { it in panels.disabled }.joinToString(" → ") { it.label }}")
     }
 
     fun isNavVectorTheme(theme: ThemePackage): Boolean =
@@ -627,20 +650,32 @@ object ClusterHubRuntime {
         addLog("info", "已请求立即重连桌面音乐桥")
     }
 
+    private fun resetNavPagerLocked() {
+        navPager.reset()
+        publishL31PrefsLocked()
+    }
+
+    private fun publishL31PrefsLocked() {
+        val prefs = navPager.effective
+        if (_l31VisualPrefs.value == prefs) return
+        _l31VisualPrefs.value = prefs
+        if (initialized) compositor.setL31VisualPrefs(prefs)
+    }
+
     private fun updateL31VisualPrefs(
-        persist: Boolean,
+        selectPanel: Boolean = false,
         transform: (L31VisualPrefs) -> L31VisualPrefs,
     ) {
-        val current = _l31VisualPrefs.value
-        val next = transform(current)
-        if (next == current) return
-        _l31VisualPrefs.value = next
-        if (initialized) {
-            compositor.setL31VisualPrefs(next)
-            if (persist) {
-                saveL31Prefs(appContext, next)
-            }
+        val saved = synchronized(vehicleLock) {
+            val previous = navPager.saved
+            val next = transform(previous)
+            // 即便点回已保存的同一项，也要撤销方向盘的临时选页。
+            navPager.updatePreferences(next, selectPanel)
+            publishL31PrefsLocked()
+            if (next == previous) return
+            next
         }
+        saveL31Prefs(appContext, saved)
     }
 
     private fun loadL31Prefs(context: Context): L31VisualPrefs {
@@ -651,12 +686,20 @@ object ClusterHubRuntime {
         val subPanel = runCatching {
             L31SubPanelMode.valueOf(sp.getString(KEY_L31_SUB_PANEL, L31SubPanelMode.AUTO.name)!!)
         }.getOrDefault(L31SubPanelMode.AUTO)
+        fun readPanels(key: String) = sp.getString(key, "").orEmpty().split(',').mapNotNull { name ->
+            L31SubPanelMode.entries.find { it.name == name }
+        }
+        val panels = NavPanelSettings(
+            order = readPanels(KEY_NAV_PANEL_ORDER),
+            disabled = readPanels(KEY_NAV_PANEL_DISABLED).toSet(),
+        ).normalized()
         val prefs = L31VisualPrefs(
             colorTone = tone,
             followVehicleDayNight = sp.getBoolean(KEY_L31_FOLLOW_DAY_NIGHT, true),
             manualDayMode = sp.getBoolean(KEY_L31_MANUAL_DAY, false),
             subPanelMode = subPanel,
             inspectAll45Lamps = false,
+            navPanels = panels,
         )
         return prefs
     }
@@ -668,6 +711,8 @@ object ClusterHubRuntime {
             .putBoolean(KEY_L31_FOLLOW_DAY_NIGHT, prefs.followVehicleDayNight)
             .putBoolean(KEY_L31_MANUAL_DAY, prefs.manualDayMode)
             .putString(KEY_L31_SUB_PANEL, prefs.subPanelMode.name)
+            .putString(KEY_NAV_PANEL_ORDER, prefs.navPanels.order.joinToString(",") { it.name })
+            .putString(KEY_NAV_PANEL_DISABLED, prefs.navPanels.disabled.joinToString(",") { it.name })
             .apply()
     }
 
