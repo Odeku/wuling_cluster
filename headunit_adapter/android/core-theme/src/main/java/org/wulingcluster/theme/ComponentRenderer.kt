@@ -1,0 +1,61 @@
+package org.wulingcluster.theme
+
+import android.graphics.Canvas
+import org.wulingcluster.sdk.ClusterNavSnapshot
+import org.wulingcluster.sdk.L31MusicDataSource
+import org.wulingcluster.sdk.L31MusicRenderState
+import org.wulingcluster.sdk.StandardVehicleState
+
+/** Per-canvas resources. A live scene never falls back to a simulated value. */
+internal class ComponentRenderer {
+    private var safety: InstrumentSafety? = null
+    private var extras: InstrumentExtras? = null
+    private var previewTime = 0L
+    private var previewNav = ClusterNavSnapshot.EMPTY
+    private var previewMedia: L31MusicRenderState? = null
+    private var previewDate: String? = null
+
+    fun preview(now: Long, nav: ClusterNavSnapshot?, music: L31MusicDataSource?, date: String?) {
+        previewTime = now
+        previewNav = nav ?: ClusterNavSnapshot.EMPTY
+        previewMedia = music?.snapshotMusic()
+        previewDate = date
+    }
+
+    fun clear() {
+        extras?.clear()
+        extras = null
+        safety = null
+        previewNav = ClusterNavSnapshot.EMPTY
+        previewMedia = null
+    }
+
+    fun draw(
+        canvas: Canvas, w: ThemeWidget, state: StandardVehicleState, live: LiveScene?,
+        icons: ClusterIconProvider?, accent: Int, numeric: Float?,
+    ) {
+        val kind = w.component ?: return
+        val saved = canvas.save()
+        try {
+            canvas.translate(w.x.toFloat(), w.y.toFloat())
+            if (!canvas.clipRect(0, 0, w.width, w.height)) return
+            val time = live?.frameTime ?: previewTime
+            if (kind.group == ComponentGroup.SAFETY || kind.group == ComponentGroup.VEHICLE) {
+                val renderer = safety ?: InstrumentSafety().also { safety = it }
+                renderer.draw(canvas, kind, w, state, time, icons)
+            } else {
+                val renderer = extras ?: InstrumentExtras().also { extras = it }
+                renderer.draw(canvas, kind, w, state, time,
+                    live?.navSnapshot ?: previewNav,
+                    if (live != null) live.media else previewMedia, accent,
+                    if (kind == ClusterComponent.DATE) live?.dateText ?: previewDate ?: instrumentDate() else "",
+                    numeric, live?.roadAdvance == true,
+                    allowSimSpeed = live?.allowNavRoadSimSpeed == true,
+                    allowOfflineFallback = live?.allowNavRoadOfflineFallback == true,
+                )
+            }
+        } finally {
+            canvas.restoreToCount(saved)
+        }
+    }
+}

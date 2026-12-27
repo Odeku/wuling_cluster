@@ -45,7 +45,7 @@ object TargetRegistry {
     fun byId(id: String?): InstrumentTarget? =
         entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) }
 
-    /** 灯位语义在 XG10 v1 各车型固件间一致。 */
+    /** 主槽位标签。HV 与 READY 共用位置，HDC 只在已验证的车型上解释。 */
     fun lampLabels(): Map<String, String> =
         Xg10Protocol.F510S_LAMP_TABLE.associate { it.key to it.label }
 

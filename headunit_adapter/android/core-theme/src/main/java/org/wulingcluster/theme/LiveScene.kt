@@ -1,6 +1,9 @@
 package org.wulingcluster.theme
 
 import java.util.BitSet
+import org.wulingcluster.sdk.ClusterNavSnapshot
+import org.wulingcluster.sdk.L31MusicRenderState
+import org.wulingcluster.sdk.L31MusicSnapshot
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.pow
@@ -56,6 +59,21 @@ class LiveScene(val theme: ThemePackage) {
     private var speedContinuous = false
     private var powerContinuous = false
     private val blinking = ArrayList<Int>()
+    private val instruments = ArrayList<Int>()
+    internal var navSnapshot = ClusterNavSnapshot.EMPTY
+        private set
+    internal var media: L31MusicRenderState? = null
+        private set
+    internal var roadAdvance = false
+        private set
+    internal var allowNavRoadSimSpeed = false
+        private set
+    internal var allowNavRoadOfflineFallback = false
+        private set
+    internal var dateText = ""
+        private set
+    private var nextDateCheck = 0L
+    private var nextMediaCheck = 0L
     var moving = false
         private set
 
@@ -96,6 +114,7 @@ class LiveScene(val theme: ThemePackage) {
         safety.clear()
         ultraSafety.clear()
         blinking.clear()
+        instruments.clear()
         speedVisible = false
         powerVisible = false
         speedContinuous = false
@@ -110,8 +129,9 @@ class LiveScene(val theme: ThemePackage) {
             val w = nodes[i].widget
             if (w.topSafety) {
                 safety.add(w)
-                if (w.type == WidgetType.LAMP) ultraSafety.add(w)
+                if (w.isSafetyLamp) ultraSafety.add(w)
             } else normal.add(w)
+            if (w.component != null) instruments.add(i)
             if (w.blinksLocally && s.hasLamp(w.lampKey)) blinking.add(i)
             if (w.binding == "speed_kmh") {
                 speedVisible = true
@@ -127,7 +147,17 @@ class LiveScene(val theme: ThemePackage) {
     /**
      * True only when a visual input changed. The caller also wakes at nextBlink and while moving.
      */
-    fun update(s: StandardVehicleState, now: Long, reset: Boolean = false): Boolean {
+    fun update(
+        s: StandardVehicleState, now: Long, reset: Boolean = false,
+        nav: ClusterNavSnapshot = ClusterNavSnapshot.EMPTY,
+        music: L31MusicRenderState? = null,
+        advanceRoad: Boolean = false,
+        navDue: Boolean = false,
+        allowSimSpeed: Boolean = false,
+        allowOfflineFallback: Boolean = false,
+    ): Boolean {
+        allowNavRoadSimSpeed = allowSimSpeed
+        allowNavRoadOfflineFallback = allowOfflineFallback
         val old = last
         var changed =
             reset || old == null || s.themeDark != old.themeDark || s.curPage != old.curPage
@@ -183,9 +213,76 @@ class LiveScene(val theme: ThemePackage) {
             if ((phase xor (frameTime / w.blinkMs)) and 1L != 0L) dirty.set(i)
             nextBlink = min(nextBlink, (phase + 1) * w.blinkMs)
         }
+        if (instruments.isNotEmpty()) {
+            updateInstruments(s, now, nav, music, advanceRoad, navDue, changed)
+        }
         frameTime = now
         last = s
         return changed || !dirty.isEmpty
+    }
+
+    // Timed events share the same monotonic clock as the built-in renderer. Hidden pages
+    // do not subscribe to a ticker. Only the affected component rectangle is invalidated.
+    private fun updateInstruments(
+        s: StandardVehicleState, now: Long, nav: ClusterNavSnapshot,
+        music: L31MusicRenderState?, advance: Boolean, navDue: Boolean, reset: Boolean,
+    ) {
+        val oldNav = navSnapshot
+        val oldMedia = media
+        navSnapshot = nav
+        media = music
+        roadAdvance = advance
+        val navChanged = oldNav !== nav && (oldNav.visibleVersion != nav.visibleVersion ||
+            oldNav.routeEpoch != nav.routeEpoch || oldNav.sourceEpoch != nav.sourceEpoch ||
+            oldNav.mode != nav.mode || oldNav.trafficLight != nav.trafficLight ||
+            oldNav.camera != nav.camera || oldNav.safetyAlert != nav.safetyAlert ||
+            oldNav.guide != nav.guide || oldNav.tmc != nav.tmc || oldNav.lanes != nav.lanes ||
+            oldNav.maneuverVector != nav.maneuverVector || oldNav.location != nav.location)
+        val mediaChanged = oldMedia?.stateVersion != music?.stateVersion ||
+            oldMedia?.snapshot != music?.snapshot || oldMedia?.coverRevision != music?.coverRevision ||
+            oldMedia?.lyrics != music?.lyrics
+        val playing = music?.snapshot?.playbackState == L31MusicSnapshot.PLAYBACK_PLAYING
+        val progressDue = now >= nextMediaCheck
+        if (progressDue || mediaChanged) nextMediaCheck = now + if (playing) 200L else 1000L
+        fun blink(index: Int, half: Long?) {
+            if (half == null) return
+            if (now / half != frameTime / half) dirty.set(index)
+            nextBlink = min(nextBlink, now + half - now % half)
+        }
+        val checkDate = (reset || now >= nextDateCheck) && ClusterComponent.DATE in theme.components
+        val oldDate = dateText
+        if (checkDate) {
+            dateText = instrumentDate()
+            nextDateCheck = now + 1000L
+        }
+        for (i in instruments) {
+            val w = nodes[i].widget
+            val type = w.component ?: continue
+            when (type.group) {
+                ComponentGroup.NAV -> {
+                    if (navChanged || navDue || advance && type.usesRoad) dirty.set(i)
+                }
+                ComponentGroup.MEDIA -> {
+                    // The music bridge may publish asynchronously without a vehicle packet.
+                    nextBlink = min(nextBlink, nextMediaCheck)
+                    if (mediaChanged || playing && progressDue && type != ClusterComponent.COVER) dirty.set(i)
+                }
+                else -> when (type) {
+                    ClusterComponent.DATE -> {
+                        if (oldDate != dateText) dirty.set(i)
+                        nextBlink = min(nextBlink, nextDateCheck)
+                    }
+                    ClusterComponent.CRUISE -> if (NavDriverAssist.visibleIndicator(NavDriverAssist.forVehicle(s)) == 1)
+                        blink(i, 500L)
+                    ClusterComponent.INDICATOR -> blink(i, F510sSafetyOverlayRenderer.blinkHalfPeriodMs(w.lampKey, s))
+                    ClusterComponent.SAFETY_BAR -> {
+                        blink(i, F510sSafetyOverlayRenderer.blinkHalfPeriodMs("hdc", s))
+                        blink(i, F510sSafetyOverlayRenderer.blinkHalfPeriodMs("adas_collision", s))
+                    }
+                    else -> Unit
+                }
+            }
+        }
     }
 
     /** A disappearing node still owns pixels on the previous canvas. */
@@ -213,8 +310,15 @@ class LiveScene(val theme: ThemePackage) {
         a: StandardVehicleState,
         b: StandardVehicleState,
     ): Boolean {
+        if (w.modeTint && a.driveModeDisplay != b.driveModeDisplay) return true
         if (w.type == WidgetType.PAGE_CARD) return pageChanged(a, b)
-        if (w.lampKey == "ALL_STRIP") return a.activeLamps != b.activeLamps
+        if (w.component != null && !w.component.isMeter) return w.component.changed(a, b)
+        if (w.binding in InstrumentSignals.names) {
+            return if (w.type == WidgetType.TEXT) {
+                InstrumentSignals.text(w.binding, a) != InstrumentSignals.text(w.binding, b)
+            } else Signals.number(w.binding, a) != Signals.number(w.binding, b)
+        }
+        if (w.lampKey == "ALL_STRIP") return a.lampStripChanged(b)
         if (w.lampKey.isNotEmpty() && a.hasLamp(w.lampKey) != b.hasLamp(w.lampKey)) return true
         return when (w.binding) {
             "",
@@ -228,18 +332,18 @@ class LiveScene(val theme: ThemePackage) {
             "odo_short" -> a.odoKm != b.odoKm
             "trip_km" -> a.tripKm != b.tripKm
             "odo_trip" -> a.odoKm != b.odoKm || a.tripKm != b.tripKm
-            "powertrain_mode" -> a.powertrain != b.powertrain || a.driveMode != b.driveMode
+            "powertrain_mode" -> a.powertrain != b.powertrain || a.driveModeDisplay != b.driveModeDisplay
             "soc_range" -> a.soc != b.soc || a.evRangeKm != b.evRangeKm
             else -> Signals.number(w.binding, a) != Signals.number(w.binding, b)
         }
     }
 
     private fun pageChanged(a: StandardVehicleState, b: StandardVehicleState): Boolean =
-        a.faultPopupId != b.faultPopupId ||
+        a.faultPopupId != b.faultPopupId || a.modelId != b.modelId ||
             when (b.curPage) {
                 0 ->
-                    a.hasLamp("door_open") != b.hasLamp("door_open") ||
-                        a.hasLamp("hv_ready") != b.hasLamp("hv_ready")
+                    a.pageDoors() != b.pageDoors() ||
+                        a.driveStatusText() != b.driveStatusText()
                 1 ->
                     a.evRangeKm != b.evRangeKm ||
                         a.fuelRangeKm != b.fuelRangeKm ||

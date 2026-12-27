@@ -13,6 +13,7 @@ enum class WidgetType {
     LAMP, // 指示灯/故障灯（支持原厂 PNG 或内置色块徽章、可选闪烁）
     PAGE_CARD, // 分页内容区（随 curPage 切换 5 页内容）
     VIDEO_SLOT, // 外部第三方视频合成槽位占位（声明默认位置/尺寸/圆角/Z序）
+    INSTRUMENT, // 可移植的仪表组件，由 component 指定
 }
 
 data class ThemeWidget(
@@ -63,6 +64,8 @@ data class ThemeWidget(
     val reverse: Boolean = false,
     val precision: Int = -1,
     val overflow: String = "fit",
+    val component: ClusterComponent? = null,
+    val modeTint: Boolean = false,
 ) {
     fun toJson(): JSONObject =
         JSONObject().apply {
@@ -106,6 +109,8 @@ data class ThemeWidget(
             put("reverse", reverse)
             put("precision", precision)
             put("overflow", overflow)
+            component?.let { put("component", it.name) }
+            if (modeTint) put("modeTint", true)
         }
 
     companion object {
@@ -162,6 +167,8 @@ data class ThemeWidget(
                 reverse = o.optBoolean("reverse"),
                 precision = o.optInt("precision", -1),
                 overflow = o.optString("overflow", "legacy"),
+                component = if (o.has("component")) ClusterComponent.valueOf(o.getString("component")) else null,
+                modeTint = o.optBoolean("modeTint"),
             )
     }
 }
@@ -228,6 +235,21 @@ data class ThemePackage(
     val rootDirPath: String = "", // 空表示纯内存内置主题，否则为解压目录路径
 ) {
     val scene by lazy { Scene(this) }
+    val components by lazy { widgets.mapNotNull { it.component }.toSet() }
+    val usesNavigationWidgets by lazy { components.any { it.group == ComponentGroup.NAV } }
+    val usesRoadWidgets by lazy { components.any { it.usesRoad } }
+    val usesMusicWidgets by lazy { components.any { it.group == ComponentGroup.MEDIA } }
+
+    // A copied preview retains the old background ID. Once it uses editable instruments
+    // its V2 scene must be drawn, otherwise the fullscreen renderer drops the new nodes.
+    internal val fullscreenPreview by lazy {
+        manifest.id == BuiltInPresets.F510S_ALL_ICONS_PREVIEW_ID ||
+            (widgets.any { it.id == BuiltInPresets.F510S_PREVIEW_BODY_ID } &&
+                widgets.none { it.component != null || it.modeTint ||
+                    it.binding in InstrumentSignals.names || it.condition in InstrumentSignals.conditions ||
+                    VisibilityRule(it).key in InstrumentSignals.numeric
+                })
+    }
 
     // Derived state belongs only to this immutable package. Editing/copying or exporting
     // never carries a previous device's projection into the new document.

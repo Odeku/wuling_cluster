@@ -7,13 +7,13 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.os.Binder
-import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Parcel
 import android.os.RemoteException
 import android.os.SystemClock
+import androidx.core.content.ContextCompat
 import org.wulingcluster.sdk.ClusterNavDataSource
 import org.wulingcluster.sdk.ClusterNavSnapshot
 import org.wulingcluster.sdk.NavChannelSource
@@ -225,11 +225,8 @@ class AmapNavBridgeClient(
         }
         val filter = IntentFilter(AmapNavProtocolParser.ACTION_AMAP_BROADCAST)
         val ok = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                appContext.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
-            } else {
-                appContext.registerReceiver(receiver, filter)
-            }
+            // 高德车机版通过跨应用广播提供导航组件数据。仅接收限定类型和大小的数据。
+            ContextCompat.registerReceiver(appContext, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
             true
         }.getOrElse { e ->
             onLog("warn", "注册高德标准广播失败: ${e.message}")

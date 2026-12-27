@@ -123,6 +123,8 @@ fun VideoLayersScreen() {
 @Composable
 fun DataBusScreen() {
     val vehicle by ClusterHubRuntime.vehicle.collectAsState()
+    val link by ClusterHubRuntime.link.collectAsState()
+    val fresh = link.matches(vehicle)
     val subscribers by ClusterHubRuntime.subscriberNames.collectAsState()
     val wsCount by ClusterHubRuntime.wsClientCount.collectAsState()
 
@@ -133,24 +135,32 @@ fun DataBusScreen() {
             .padding(22.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            BizCard(modifier = Modifier.weight(1f)) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("开放数据通道状态（只读）", color = BizColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    KeyVal("AIDL 服务 Action", "org.wulingcluster.action.DATA_SERVICE")
-                    KeyVal("本地 WebSocket JSON", "ws://127.0.0.1:10021/telemetry ($wsCount 在线)")
-                    KeyVal("HTTP 快照接口", "http://127.0.0.1:10021/state")
-                    KeyVal("AIDL 活跃订阅者", "${subscribers.size} 个")
-                    if (subscribers.isNotEmpty()) {
-                        subscribers.forEach { BizPill(it, fg = BizColors.Ok, bg = BizColors.OkSoft, border = BizColors.Ok) }
+        DriverAssistPanel(vehicle, link)
+        BizCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("${Xg10Protocol.F510S_LAMP_TABLE.size} 项指示灯与异常告警实时映射", color = BizColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (!fresh) "等待车况" else "W1=0x${vehicle.lampWord1.toString(16).uppercase()}  W2=0x${vehicle.lampWord2.toString(16).uppercase()}",
+                        color = BizColors.TextSecondary,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                    )
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Xg10Protocol.F510S_LAMP_TABLE.forEach { lamp ->
+                        val on = fresh && vehicle.hasLamp(lamp.key)
+                        IndicatorPill(lamp.label, if (on) lampTint(lamp.key, vehicle) else null)
                     }
                 }
             }
+        }
 
-            BizCard(modifier = Modifier.weight(1f)) {
+        if (fresh) {
+            BizCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("归一化实时车况模型 (StandardVehicleState)", color = BizColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    KeyVal("车速 / 挡位 / 模式", "${vehicle.speedKmh} km/h · ${vehicle.gear} · ${vehicle.driveMode}")
+                    Text("实时车况", color = BizColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    KeyVal("车速 / 挡位 / 模式", "${vehicle.speedKmh} km/h · ${vehicle.gear} · ${vehicle.driveModeReading()}")
                     KeyVal("实时功率 / SOC", "${vehicle.powerKw} kW (${vehicle.powerPct}%) · ${vehicle.soc}%")
                     KeyVal("纯电 / 燃油续航", "${vehicle.evRangeKm} km / ${vehicle.fuelRangeKm} km")
                     KeyVal("ODO / Trip / HEV", "${vehicle.odoKm} / ${"%.1f".format(vehicle.tripKm)} / ${vehicle.hevOdoKm} km")
@@ -161,31 +171,14 @@ fun DataBusScreen() {
         }
 
         BizCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("${Xg10Protocol.F510S_LAMP_TABLE.size} 项指示灯与异常告警实时映射", color = BizColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "W1=0x${vehicle.lampWord1.toString(16).uppercase()}  W2=0x${vehicle.lampWord2.toString(16).uppercase()}",
-                        color = BizColors.TextSecondary,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                    )
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Xg10Protocol.F510S_LAMP_TABLE.forEach { lamp ->
-                        val on = vehicle.hasLamp(lamp.key)
-                        val fg = when {
-                            !on -> BizColors.TextSecondary
-                            lamp.critical -> BizColors.Danger
-                            else -> BizColors.Ok
-                        }
-                        val bg = when {
-                            !on -> BizColors.CardSub
-                            lamp.critical -> BizColors.DangerSoft
-                            else -> BizColors.OkSoft
-                        }
-                        BizPill(text = lamp.label, fg = fg, bg = bg, border = if (on) fg else BizColors.Border)
-                    }
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("开放数据通道状态（只读）", color = BizColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                KeyVal("AIDL 服务 Action", "org.wulingcluster.action.DATA_SERVICE")
+                KeyVal("本地 WebSocket JSON", "ws://127.0.0.1:10021/telemetry ($wsCount 在线)")
+                KeyVal("HTTP 快照接口", "http://127.0.0.1:10021/state")
+                KeyVal("AIDL 活跃订阅者", "${subscribers.size} 个")
+                if (subscribers.isNotEmpty()) {
+                    subscribers.forEach { BizPill(it, fg = BizColors.Ok, bg = BizColors.OkSoft, border = BizColors.Ok) }
                 }
             }
         }

@@ -323,8 +323,9 @@ internal class NavLaneGeometry {
 
     companion object {
         const val DEFAULT_ARROW_TOP_Y = 280f
-        const val DEFAULT_ARROW_BOTTOM_Y = 312f
-        const val DEFAULT_ARROW_CENTER_Y = 296f
+        // 给车头和打开的前门留出间距，保持上方特殊车道标签的位置。
+        const val DEFAULT_ARROW_BOTTOM_Y = NavCarPose.NOSE_Y - 4f
+        const val DEFAULT_ARROW_CENTER_Y = (DEFAULT_ARROW_TOP_Y + DEFAULT_ARROW_BOTTOM_Y) * 0.5f
         const val NORMAL_STROKE = 0f
         const val ADVISED_STROKE = 1.45f
         private const val HEIGHT = 32f

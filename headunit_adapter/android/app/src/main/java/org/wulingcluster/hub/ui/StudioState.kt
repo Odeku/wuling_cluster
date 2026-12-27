@@ -80,6 +80,10 @@ internal class StudioState(initial: ThemePackage) {
     var drawer by mutableStateOf("")
     var demoGear by mutableStateOf("D")
     var electric by mutableStateOf(false)
+    var vehicleModel by mutableStateOf(if (initial.manifest.modelId == "F510C") "F510C" else "F510S")
+    var driving by mutableStateOf("N")
+    var scenario by mutableIntStateOf(0)
+    var bodyWord by mutableIntStateOf(0)
     var zoom by mutableFloatStateOf(1f)
     var pan by mutableStateOf(androidx.compose.ui.geometry.Offset.Zero)
     var dark by mutableStateOf(true)
@@ -89,7 +93,7 @@ internal class StudioState(initial: ThemePackage) {
     var lamps by mutableStateOf(emptyList<String>())
     val preview
         get() =
-            StandardVehicleState(
+            ComponentSamples.vehicle(StandardVehicleState(
                 themeDark = dark,
                 curPage = page,
                 speedKmh = speed,
@@ -102,7 +106,7 @@ internal class StudioState(initial: ThemePackage) {
                 odoKm = 38276,
                 clockText = "09:21",
                 activeLamps = lamps,
-            )
+            ), vehicleModel, driving, scenario, bodyWord)
 
     val current
         get() = doc.scene.nodes[ids.lastOrNull()]
@@ -158,9 +162,13 @@ internal class StudioState(initial: ThemePackage) {
         dirty = true
     }
 
-    fun create(type: WidgetType, parent: String = "", replace: Boolean = false) {
+    fun create(
+        type: WidgetType, parent: String = "", replace: Boolean = false,
+        kind: ClusterComponent? = null,
+    ) {
         val m = doc.manifest
-        val base = component(type, m.width, m.height)
+        val base = kind?.create(UUID.randomUUID().toString(), m.width, m.height)
+            ?: component(type, m.width, m.height)
         val n = current
         if (replace && n != null) {
             edit {
@@ -175,7 +183,11 @@ internal class StudioState(initial: ThemePackage) {
                     zIndex = n.zIndex,
                     locked = n.locked,
                     visible = n.visible,
-                    label = n.label,
+                    label = if (n.label == n.component?.label || n.label == typeLabels[n.type]) base.label else n.label,
+                    topSafety = n.topSafety || base.topSafety,
+                    pageFilter = n.pageFilter,
+                    condition = n.condition,
+                    opacity = n.opacity,
                 )
             }
         } else {

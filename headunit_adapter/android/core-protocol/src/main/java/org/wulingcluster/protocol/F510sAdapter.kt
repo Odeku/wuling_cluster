@@ -15,8 +15,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import org.wulingcluster.sdk.DriverAssistState
 import org.wulingcluster.sdk.StandardVehicleState
 
+private const val DEVICE_INFO_SOURCE = "MSG_DEVICE_INFO(0x03)"
 private const val F510S_POWER_ZERO_RAW = 1020
 private const val F510S_POWER_TENTHS_PER_KW = 10
 
@@ -95,6 +97,7 @@ class F510sAdapter(
 
     // 胎温四轮轮询缓存 & 分页历史
     private var previousPayload: ByteArray? = null
+    private var previousSelection: String? = null
     private val tireTempCache = intArrayOf(25, 25, 25, 25)
     @Volatile private var lastKnownPage = -1
     private val pageCycle = intArrayOf(0, 1, 2, 4, 5)
@@ -472,6 +475,14 @@ class F510sAdapter(
             updateLink {
                 it.copy(
                     port10010Connected = true,
+                    // 0x03 声明只属于给出它的控制连接，重连后重新按软件号识别。
+                    deviceInfo =
+                        if (it.deviceInfo.detectedBy == DEVICE_INFO_SOURCE)
+                            it.deviceInfo.copy(
+                                modelId = "XG10", displayName = "未知 XG10 仪表",
+                                detectedBy = "auto", swVersion = "",
+                            )
+                        else it.deviceInfo,
                     restartSupport = probe.status,
                     remote10010 = remote,
                     vehicleFresh = false,
@@ -536,7 +547,11 @@ class F510sAdapter(
                             // {"modelId":"F510S","displayName":"...","swVersion":"..."}
                             runCatching {
                                 val o = org.json.JSONObject(String(frame.payload, Charsets.UTF_8))
-                                val declaredId = o.optString("modelId", "F510S")
+                                // 缺少车型的扩展包不能把 F510C 锁定成默认 F510S。
+                                val declaredId = o.optString("modelId", "").trim().ifEmpty {
+                                    TargetRegistry.detectBySw(o.optString("swVersion", ""))?.id
+                                        ?: return@runCatching
+                                }
                                 val declaredName = o.optString("displayName", "五菱液晶仪表")
                                 val known = TargetRegistry.byId(declaredId)
                                 val dev =
@@ -546,7 +561,7 @@ class F510sAdapter(
                                         .copy(
                                             modelId = known?.id ?: declaredId,
                                             displayName = declaredName,
-                                            detectedBy = "MSG_DEVICE_INFO(0x03)",
+                                            detectedBy = DEVICE_INFO_SOURCE,
                                             swVersion = o.optString("swVersion", ""),
                                         )
                                 updateLink { it.copy(deviceInfo = dev) }
@@ -715,25 +730,32 @@ class F510sAdapter(
         // decoded values only for the same live generation and identical body/page/gate.
         val previous = previousPayload
         val old = telemetry.current(elapsedMs())?.state
+        val selection = targetSelection()
+        val curLink = linkRef.get()
         previousPayload = payload
+        // 手动换型和迟到的 0x03 都可能不改变车况字节。
         if (
             old != null &&
                 previous != null &&
+                previousSelection == selection &&
+                old.modelId == curLink.deviceInfo.modelId &&
                 old.curPage == curPage &&
                 old.allowDisp == allowDisp &&
                 old.dispMode == dispMode &&
                 (16 until payload.size).all { payload[it] == previous[it] }
         ) {
-            val current = old.copy(uptimeMs = uptimeMs, animDone = linkRef.get().animDone)
+            val current = old.copy(uptimeMs = uptimeMs, animDone = curLink.animDone)
             telemetry.publish(current, elapsedMs())
             return current
         }
 
+        previousSelection = selection
         val p10 = ByteBuffer.wrap(payload, 16, pkt10Len).slice().order(ByteOrder.LITTLE_ENDIAN)
         val p11 =
             ByteBuffer.wrap(payload, 16 + pkt10Len, pkt11Len).slice().order(ByteOrder.LITTLE_ENDIAN)
 
-        val powertrain = if ((p10.get(0x01).toInt() and 0xFF) == 0) "EV" else "PHEV"
+        val powertrainCode = p10.get(0x01).toInt() and 0xFF
+        val powertrain = if (powertrainCode == 0) "EV" else "PHEV"
         val word1 = p10.getInt(0x08).toLong() and 0xFFFFFFFFL
         val word2 = p10.getInt(0x0C).toLong() and 0xFFFFFFFFL
         val odoKm = p10.getInt(0x14).toLong() and 0xFFFFFFFFL
@@ -776,7 +798,6 @@ class F510sAdapter(
         val modeAndHighBeamByte = p10.get(0x68).toInt() and 0xFF
         val themeDark = (modeAndHighBeamByte and 0x3F) == 1
         val autoHighBeamMode = (modeAndHighBeamByte ushr 6) and 0x03
-        val hdcState = ((word2 ushr 22) and 0x03L).toInt()
         val adasCollisionState = p10.get(0x60).toInt() and 0x07
         val brakeRedActive = (word1 and Xg10Protocol.BRAKE_RED_MASK) != 0L
         val brakeYellowActive =
@@ -803,9 +824,8 @@ class F510sAdapter(
 
         // 多固件车型识别（一个 App 适配多个 XG10 仪表固件）：
         // 若未收到 0x03 扩展包，按 pkt11 软件号特征 + 手动档案（TargetRegistry）解析。
-        val curLink = linkRef.get()
-        if (curLink.deviceInfo.detectedBy != "MSG_DEVICE_INFO(0x03)") {
-            val resolved = TargetRegistry.resolve(swVersion, targetSelection())
+        if (curLink.deviceInfo.detectedBy != DEVICE_INFO_SOURCE) {
+            val resolved = TargetRegistry.resolve(swVersion, selection)
             val resolvedModel = resolved.target?.id ?: "XG10"
             if (
                 curLink.deviceInfo.swVersion != swVersion ||
@@ -841,11 +861,21 @@ class F510sAdapter(
         }
         lastKnownPage = curPage
 
+        val device = linkRef.get().deviceInfo
+        // F510C 2.25/2.26 未证实 HDC 位定义，保留 lampWord2 原值。
+        val hdcState = if (device.modelId == "F510C") 0 else ((word2 ushr 22) and 3).toInt()
+        val assist = if (DriverAssistState.supports(device.modelId)) {
+            DriverAssistState(
+                word60 = p10.getInt(0x60).toLong() and 0xFFFF_FFFFL,
+                word64 = p10.getInt(0x64).toLong() and 0xFFFF_FFFFL,
+                chargingPage = p10.get(0x45).toInt() and 0xFF,
+            )
+        } else null
         val st =
             StandardVehicleState(
-                modelId = linkRef.get().deviceInfo.modelId,
-                screenWidth = linkRef.get().deviceInfo.screenWidth,
-                screenHeight = linkRef.get().deviceInfo.screenHeight,
+                modelId = device.modelId,
+                screenWidth = device.screenWidth,
+                screenHeight = device.screenHeight,
                 uptimeMs = uptimeMs,
                 powertrain = powertrain,
                 themeDark = themeDark,
@@ -867,14 +897,18 @@ class F510sAdapter(
                 animDone = linkRef.get().animDone,
                 faultPopupId = faultPopupId,
                 adasPopupId = adasPopupId,
+                driverAssist = assist,
+                powertrainCode = powertrainCode,
+                soundWord = if (assist != null) p10.getInt(0x50).toLong() and 0xFFFF_FFFFL else null,
                 tireKpa = tireKpa,
                 tireTempC = tireTempCache.copyOf(),
                 tireAlert = tireAlert,
                 lampWord1 = word1,
                 lampWord2 = word2,
+                carBodyWord = p10.getShort(0x10).toInt() and 0xFFFF,
                 activeLamps =
                     if (old != null && old.lampWord1 == word1 && old.lampWord2 == word2 &&
-                        old.adasCollisionState == adasCollisionState)
+                        old.hdcState == hdcState && old.adasCollisionState == adasCollisionState)
                         old.activeLamps
                     else Xg10Protocol.decodeActiveLamps(word1, word2, adasCollisionState, hdcState),
                 swVersion = swVersion,

@@ -37,6 +37,8 @@ class L31AuroraWingRenderer {
     private val dayNightDebouncer = L31DayNightDebouncer(debounceMs = 1500L)
 
     @Volatile private var paletteBundle: PaletteBundle? = null
+    // 清理大位图后，本机全览仍按上一帧颜色重建，不推进实时昼夜状态。
+    private var lastRenderedPalette: L31AuroraWingPalette? = null
     @Volatile private var coverCache: CoverCache? = null
 
     @Volatile private var lastMusicVersion: Long = Long.MIN_VALUE
@@ -63,6 +65,7 @@ class L31AuroraWingRenderer {
         }
     }
 
+    private val cruiseSpeedLabel = Reading()
     private val evLabel = Reading()
     private val fuelLabel = Reading()
     private val combinedLabel = Reading()
@@ -154,7 +157,7 @@ class L31AuroraWingRenderer {
             lastSpectrumTick = elapsedMs / L31AuroraWingLogic.SPECTRUM_PERIOD_MS
             motion.update(state.speedKmh.toFloat(), state.powerPct.toFloat(), frozen)
             val targetPalette = resolvePaletteLocked(prefs, state, elapsedMs)
-            val modeKey = normalizeDriveMode(state.driveMode)
+            val modeKey = state.driveModeDisplay.paletteKey
             val bundle = ensurePaletteBundleLocked(targetPalette, modeKey)
             val p = bundle.palette
 
@@ -184,6 +187,7 @@ class L31AuroraWingRenderer {
                     L31AuroraWingLogic.CANVAS_H.toFloat(),
                 )
                 drawLeftWingsLocked(canvas, state, bundle, speedValid)
+                if (isNavVectorMode) drawNavDriverAssist(canvas, state, p.m5, elapsedMs)
                 drawEnergyAreaLocked(canvas, state, bundle)
 
                 canvas.clipped(380f, 104f, 900f, L31AuroraWingLogic.CENTER_CONTENT_BOTTOM) {
@@ -269,18 +273,20 @@ class L31AuroraWingRenderer {
         }
     }
 
-    /** 仅重绘左翼中央车速读数（供外部未知视频覆盖场景的安全置顶 pass 兜底）。 */
+    /** 普通视频层覆盖时按同一帧重绘主车速和官方导航的巡航信息。 */
     fun drawSpeedOverlay(
         canvas: Canvas,
         state: StandardVehicleState,
         prefs: L31VisualPrefs,
         elapsedMs: Long,
+        isNavVectorMode: Boolean = false,
     ) {
         synchronized(renderLock) {
             val palette = resolvePaletteLocked(prefs, state, elapsedMs)
-            val bundle = ensurePaletteBundleLocked(palette, normalizeDriveMode(state.driveMode))
+            val bundle = ensurePaletteBundleLocked(palette, state.driveModeDisplay.paletteKey)
             canvas.clipped(0f, 104f, 380f, 480f) {
                 drawSpeedNumbersLocked(canvas, bundle, state.speedKmh >= 0, motion.smoothSpeed.roundToInt().coerceIn(0, 180))
+                if (isNavVectorMode) drawNavDriverAssist(canvas, state, palette.m5, elapsedMs)
             }
         }
     }
@@ -309,7 +315,7 @@ class L31AuroraWingRenderer {
 
         synchronized(renderLock) {
             val targetPalette = resolvePaletteLocked(prefs, state, elapsedMs)
-            val modeKey = normalizeDriveMode(state.driveMode)
+            val modeKey = state.driveModeDisplay.paletteKey
             val bundle = ensurePaletteBundleLocked(targetPalette, modeKey)
             val p = bundle.palette
             val t = p.m5
@@ -322,7 +328,7 @@ class L31AuroraWingRenderer {
                 }
                 canvas.label(state.clockText.ifBlank { "--:--" }, 24f, 37f, 26f, t.ink, maxWidth = 92f)
                 drawGearStripLocked(canvas, state, bundle)
-                canvas.label(L31AuroraWingLogic.formatDriveMode(modeKey), 770f, 35f, 17f, t.ink, align = Paint.Align.CENTER)
+                canvas.label(state.driveModeDisplay.label, 770f, 35f, 17f, t.ink, align = Paint.Align.CENTER)
                 if (topBarMode != L31TopBarMode.INSPECT_45) {
                     val date = fixedDateText ?: lastFixedDateText ?: run {
                         ensureDateStringsLocked()
@@ -369,6 +375,57 @@ class L31AuroraWingRenderer {
         )
     }
 
+    /** 在本机输出副本绘制全彩图例，不改亮灯列表、配色防抖、检修设置或闪烁期限。 */
+    internal fun drawLocalLampPreview(
+        canvas: Canvas,
+        state: StandardVehicleState,
+        iconProvider: ClusterIconProvider?,
+        elapsedMs: Long,
+        useL31: Boolean,
+        navVector: Boolean,
+    ) {
+        synchronized(renderLock) {
+            val bundle = if (useL31) {
+                paletteBundle ?: lastRenderedPalette?.let { ensurePaletteBundleLocked(it, state.driveModeDisplay.paletteKey) }
+            } else null
+            val p = bundle?.palette?.m5
+            canvas.clipped(0f, 0f, 1280f, 104f) {
+                if (bundle != null && p != null) {
+                    canvas.drawBitmap(bundle.staticBgBitmap, 0f, 0f, scratch.bmpPaint)
+                    drawGearStripLocked(canvas, state, bundle)
+                    canvas.label(state.driveModeDisplay.label, 770f, 35f, 17f, p.ink,
+                        align = Paint.Align.CENTER, maxWidth = 76f)
+                } else {
+                    canvas.drawColor(F510sSafetyOverlayRenderer.COLOR_BAR_BG)
+                    F510sSafetyOverlayRenderer.drawPreviewGearStrip(canvas, state)
+                }
+                val ink = p?.ink ?: Color.WHITE
+                val divider = alpha(ink, .22f)
+                canvas.box(16f, 10f, 94f, 32f, alpha(ink, .08f), 6f)
+                canvas.label("图标示例", 63f, 33f, 19f, ink, true, Paint.Align.CENTER, 84f)
+                canvas.box(16f, 49f, 1248f, 1f, divider)
+                canvas.box(16f, 100f, 1248f, 1f, divider)
+                canvas.box(386f, 10f, 1f, 32f, divider)
+                canvas.box(864f, 10f, 1f, 32f, divider)
+                for (x in F510sSafetyOverlayRenderer.ROW2_GROUP_DIVIDERS_X) {
+                    canvas.box(x.toFloat(), 58f, 1f, 30f, divider)
+                }
+                drawSafetySlotsLocked(canvas, state, L31TopBarMode.INSPECT_45, iconProvider,
+                    elapsedMs, p?.day == true, missingIcons = null, localExample = true)
+            }
+            if (navVector && p != null && NavDriverAssist.canShowLocalExample(state)) {
+                canvas.clipped(NavDriverAssist.LEFT, 180f, NavDriverAssist.RIGHT, 338f) {
+                    AssistArtwork.CRUISE.bitmap?.let { drawAssistBitmap(canvas, it, NavDriverAssist.INDICATOR_Y) }
+                    AssistArtwork.SET_BLUE.bitmap?.let { drawAssistBitmap(canvas, it, NavDriverAssist.SPEED_Y) }
+                    canvas.label("--", NavDriverAssist.CX, NavDriverAssist.SPEED_Y + 6f, 23f, p.ink,
+                        true, Paint.Align.CENTER)
+                    canvas.label("示例", NavDriverAssist.CX, NavDriverAssist.LABEL_BASELINE,
+                        15f, p.sub, align = Paint.Align.CENTER)
+                }
+            }
+        }
+    }
+
     private fun drawSafetySlotsLocked(
         canvas: Canvas,
         state: StandardVehicleState,
@@ -376,10 +433,15 @@ class L31AuroraWingRenderer {
         iconProvider: ClusterIconProvider?,
         elapsedMs: Long,
         isDay: Boolean,
-        missingIcons: MutableList<String>,
+        missingIcons: MutableList<String>?,
+        localExample: Boolean = false,
     ) {
-        for (slot in F510sSafetyOverlayRenderer.F510S_SAFETY_SLOTS) {
-            val logicalActive = F510sSafetyOverlayRenderer.isSlotActive(slot.key, state)
+        val bar = F510sSafetyOverlayRenderer
+        val slots = if (localExample) bar.localExampleSlots else bar.F510S_SAFETY_SLOTS
+        for (baseSlot in slots) {
+            val slot = if (localExample) baseSlot else bar.displaySlot(baseSlot, state)
+            val separateReady = localExample && slot.key == "hv_ready"
+            val logicalActive = if (separateReady) state.hasLamp(slot.key) else bar.isSlotActive(slot.key, state)
             val shouldDrawSlot = when (topBarMode) {
                 L31TopBarMode.INSPECT_45 -> true
                 L31TopBarMode.EXPANDED_104 -> logicalActive
@@ -399,13 +461,13 @@ class L31AuroraWingRenderer {
             }
             val visibleActive = logicalActive && blinkOn
 
-            val fileName = F510sSafetyOverlayRenderer.resolveIconFileName(slot, state)
+            val fileName = if (separateReady) slot.defaultIconFile else bar.resolveIconFileName(slot, state)
             val accent = F510sSafetyOverlayRenderer.resolveSemanticColor(slot, state)
             val bmp = runCatching { iconProvider?.loadIcon(fileName) }.getOrNull()
 
             // 关键灯缺图检查：活跃灯（哪怕此刻处于闪烁灭相）或检修态全量槽位均必须具备合法图标
             if (!isBitmapUsable(bmp)) {
-                missingIcons.add(fileName)
+                missingIcons?.add(fileName)
             }
 
             // 闪烁灭相不画点亮图标（检修态灭相回退冷灰蚀刻）
@@ -417,9 +479,9 @@ class L31AuroraWingRenderer {
                 canvas = canvas,
                 slot = slot,
                 bmp = bmp,
-                active = visibleActive,
+                active = visibleActive || localExample,
                 accent = accent,
-                showTopBar = topBarMode != L31TopBarMode.NORMAL_56,
+                showTopBar = visibleActive && topBarMode != L31TopBarMode.NORMAL_56,
                 isDay = isDay,
             )
         }
@@ -473,7 +535,7 @@ class L31AuroraWingRenderer {
             val dy = y + (h - dh) / 2f
             scratch.dstRectF.set(dx, dy, dx + dw, dy + dh)
             val paint = when {
-                active && isDay && slot.key == "hv_ready" -> scratch.dayReadyImgPaint
+                active && isDay && (slot.key == "hv_ready" || slot.key == "hv") -> scratch.dayReadyImgPaint
                 active -> scratch.bmpPaint
                 isDay -> scratch.dimImgDayPaint
                 else -> scratch.dimImgNightPaint
@@ -497,7 +559,7 @@ class L31AuroraWingRenderer {
 
             val fg = if (active) {
                 when {
-                    slot.key == "hv_ready" && isDay -> 0xFF0D9648.toInt()
+                    (slot.key == "hv_ready" || slot.key == "hv") && isDay -> 0xFF0D9648.toInt()
                     accent == F510sSafetyOverlayRenderer.COLOR_M_RED -> if (isDay) 0xFFC81E1E.toInt() else 0xFFFF6B63.toInt()
                     else -> accent
                 }
@@ -657,6 +719,34 @@ class L31AuroraWingRenderer {
         canvas.label("km/h", 196f, 327f, 19f, p.sub, align = Paint.Align.CENTER)
     }
 
+    private fun drawNavDriverAssist(canvas: Canvas, state: StandardVehicleState, p: M5Tokens, elapsedMs: Long) {
+        val assist = NavDriverAssist.forVehicle(state) ?: return
+        val indicator = NavDriverAssist.indicatorArtwork(assist, elapsedMs)
+        val ring = NavDriverAssist.speedArtwork(assist)
+        if (indicator == null && ring == null) return
+        val cx = NavDriverAssist.CX
+        canvas.clipped(NavDriverAssist.LEFT, 180f, NavDriverAssist.RIGHT, 338f) {
+            indicator?.bitmap?.let { drawAssistBitmap(canvas, it, NavDriverAssist.INDICATOR_Y) }
+            if (ring != null) {
+                ring.bitmap?.let { drawAssistBitmap(canvas, it, NavDriverAssist.SPEED_Y) }
+                // “设定”与数字同时出现，避免将其与实速或地图限速混淆。
+                val speed = assist.setSpeedKmh ?: return@clipped
+                val value = cruiseSpeedLabel(speed.toLong())
+                setTextStyle(scratch.text, 23f, p.ink, true, Paint.Align.CENTER)
+                scratch.text.getTextBounds(value, 0, value.length, scratch.srcRect)
+                val baseline = NavDriverAssist.SPEED_Y - scratch.srcRect.exactCenterY() - 1f
+                canvas.label(value, cx, baseline, 23f, p.ink, true, Paint.Align.CENTER, 39f)
+                canvas.label("设定", cx, NavDriverAssist.LABEL_BASELINE, 15f, p.sub, align = Paint.Align.CENTER)
+            }
+        }
+    }
+
+    private fun drawAssistBitmap(canvas: Canvas, bitmap: Bitmap, cy: Float) {
+        val halfHeight = NavDriverAssist.SIZE * .5f * bitmap.height / bitmap.width
+        scratch.dstRectF.set(NavDriverAssist.LEFT, cy - halfHeight, NavDriverAssist.RIGHT, cy + halfHeight)
+        canvas.drawBitmap(bitmap, null, scratch.dstRectF, scratch.bmpPaint)
+    }
+
     private fun drawPowerRail(canvas: Canvas, state: StandardVehicleState, bundle: PaletteBundle) {
         val p = bundle.palette.m5
         val kw = state.powerKw
@@ -727,13 +817,18 @@ class L31AuroraWingRenderer {
         canvas.unitRight(evLabel(ev.toLong()), 137f, 23f, p)
 
         val fuel = state.fuelRangeKm.coerceAtLeast(0)
-        scratch.fuelStroke.color = p.fuel
-        canvas.drawPath(scratch.pump, scratch.fuelStroke)
-        canvas.box(938f, 162f, 9f, 7f, p.fuel)
-        canvas.label("燃油", 966f, 169f, 17f, if (p.day) p.fuel else p.fTip)
+        val indicator = state.fuelIndicator
+        FuelArtwork.resolve(indicator, p.day)?.bitmap?.let { image ->
+            scratch.dstRectF.set(933f, 152f, 958.6f, 172f)
+            canvas.drawBitmap(image, null, scratch.dstRectF, scratch.bmpPaint)
+        }
+        canvas.label("燃油", 966f, 169f, 17f, if (indicator == 2) p.amber else p.sub)
         canvas.energyBar(1032f, 159f, 112f, 6f, state.fuelBars / 8f, bundle.fuel, p)
         canvas.unitRight(fuelLabel(fuel.toLong()), 170f, 23f, p)
         canvas.label("综合续航", 936f, 205f, 16f, p.sub)
+        HybridIndicator.resolve(state.hybridMode)?.let { mode ->
+            canvas.label(mode.label, 1088f, 205f, 18f, mode.color(p.day), true, Paint.Align.RIGHT, 66f)
+        }
         canvas.unitRight(combinedLabel(ev.toLong() + fuel), 205f, 24f, p, color = p.ink, width = 125f)
     }
 
@@ -1077,6 +1172,13 @@ class L31AuroraWingRenderer {
         drawFittedText(canvas, lyrics.next, 936f, baselines[1], 304f, Paint.Align.LEFT, 17f, p.sub, false)
     }
 
+    /** 与 S2 大封面共用防眩分级、位图缓存和无封面时的唱片图案。 */
+    internal fun drawAlbumArt(canvas: Canvas, music: L31MusicRenderState?, palette: L31AuroraWingPalette) {
+        synchronized(renderLock) {
+            drawCoverLocked(canvas, music, 0f, 0f, 152, 10f, palette)
+        }
+    }
+
     private fun drawCoverLocked(
         canvas: Canvas, music: L31MusicRenderState?, x: Float, y: Float, size: Int, radius: Float, p: L31AuroraWingPalette,
     ) {
@@ -1347,14 +1449,9 @@ class L31AuroraWingRenderer {
         val next = PaletteBundle(palette, modeKey)
         bakeBackground(next)
         paletteBundle = next
+        lastRenderedPalette = palette
         cur?.recycle()
         return next
-    }
-
-    private fun normalizeDriveMode(raw: String): String = when (raw.uppercase(Locale.ROOT)) {
-        "E" -> "E"
-        "S" -> "S"
-        else -> "N"
     }
 
     private fun isBitmapUsable(bmp: Bitmap?): Boolean =
@@ -1408,27 +1505,6 @@ class L31AuroraWingRenderer {
             textAlign = Paint.Align.CENTER
             strokeWidth = 1.6f
             strokeJoin = Paint.Join.ROUND
-        }
-        val fuelStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 1.6f
-            strokeJoin = Paint.Join.ROUND
-            strokeCap = Paint.Cap.ROUND
-        }
-        val pump = Path().apply {
-            moveTo(936f, 170f)
-            lineTo(949f, 170f)
-            moveTo(938f, 169f)
-            lineTo(938f, 154f)
-            lineTo(947f, 154f)
-            lineTo(947f, 169f)
-            addRect(940f, 156f, 945f, 160f, Path.Direction.CW)
-            moveTo(947f, 161f)
-            quadTo(950f, 160f, 950f, 164f)
-            lineTo(950f, 166f)
-            quadTo(953f, 169f, 953f, 165f)
-            lineTo(953f, 159f)
-            lineTo(950f, 155f)
         }
     }
 

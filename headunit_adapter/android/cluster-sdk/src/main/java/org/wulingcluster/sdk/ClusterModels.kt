@@ -135,14 +135,36 @@ data class StandardVehicleState(
     val swVersion: String = "",
     val clockText: String = "00:00",
     val autoHighBeamMode: Int = 0,       // (pkt10[+0x68] ushr 6) and 0x03; 2=蓝自动远近光 ADAS_AutoHighLowBeamB
-    val hdcState: Int = 0,               // ((lampWord2 ushr 22) and 0x03L).toInt(); 0灭/1绿/2绿1Hz/3红
+    val hdcState: Int = 0,               // F510S ((lampWord2 ushr 22) and 0x03L).toInt(); 0灭/1绿/2绿1Hz/3红
     val adasCollisionState: Int = 0,     // pkt10[+0x60] and 0x07; 0灭/1黄/2黄4Hz/3黄2Hz/4黄1Hz/5灰OFF/6红4Hz/7未知
-    val brakeRedActive: Boolean = false, // (lampWord1 and ((1L shl 18) or (1L shl 19) or (1L shl 31))) != 0L
+    val brakeRedActive: Boolean = false, // (lampWord1 and ((1L shl 17) or (1L shl 18) or (1L shl 19) or (1L shl 31))) != 0L
     val brakeYellowActive: Boolean = false, // !brakeRedActive && ((lampWord1 and (1L shl 30)) != 0L)
     val gearValid: Boolean = true,       // 仅当 pkt10[+0x3C] 为 'P'/'R'/'N'/'D' 时为 true，非法字节 gear="?" 且 gearValid=false
     val unknownLampState: Boolean = false, // adasCollisionState == 7 等未定义灯态时置 true
+    val carBodyWord: Int = 0, // 原厂车模门灯状态，pkt10[0x10..0x11] 小端无符号值，与告警灯字独立
+    val driverAssist: DriverAssistState? = null, // 无有效帧、旧版数据或不支持的车型时为空
+    val powertrainCode: Int? = null, // pkt10[1]，仅 1 有混动模式图标
+    val soundWord: Long? = null, // pkt10[0x50..0x53] 的声音请求，不代表实际发声或障碍距离
 ) {
     fun hasLamp(key: String): Boolean = activeLamps.contains(key)
+
+    val hybridMode: Int
+        get() = if (powertrainCode == 1 && DriverAssistState.supports(modelId))
+            ((lampWord2 ushr 17) and 7).toInt().takeIf { it in 1..3 } ?: 0 else 0
+    val fuelIndicator: Int
+        get() = if (DriverAssistState.supports(modelId))
+            ((lampWord2 ushr 20) and 3).toInt().takeIf { it in 1..2 } ?: 0 else 0
+    val rearSoundRequested: Boolean?
+        get() {
+            val mask = when (modelId) {
+                "F510C" -> 0x03FF_C003L
+                "F510S" -> 0xF000_FFC1L
+                else -> return null
+            }
+            return soundWord?.let { (it and mask) != 0L }
+        }
+    val faultPopupText: String? get() = InstrumentPopups.fault(modelId, faultPopupId)
+    val adasPopupText: String? get() = InstrumentPopups.adas(modelId, adasPopupId)
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("modelId", modelId)
@@ -184,6 +206,15 @@ data class StandardVehicleState(
         put("brakeYellowActive", brakeYellowActive)
         put("gearValid", gearValid)
         put("unknownLampState", unknownLampState)
+        put("carBodyWord", carBodyWord)
+        put("driverAssist", driverAssist?.toJson() ?: JSONObject.NULL)
+        put("powertrainCode", powertrainCode ?: JSONObject.NULL)
+        put("hybridMode", hybridMode)
+        put("fuelIndicator", fuelIndicator)
+        put("soundWord", soundWord ?: JSONObject.NULL)
+        put("rearSoundRequested", rearSoundRequested ?: JSONObject.NULL)
+        put("faultPopupText", faultPopupText ?: JSONObject.NULL)
+        put("adasPopupText", adasPopupText ?: JSONObject.NULL)
     }
 
     companion object {
@@ -238,6 +269,11 @@ data class StandardVehicleState(
                 brakeYellowActive = o.optBoolean("brakeYellowActive", false),
                 gearValid = o.optBoolean("gearValid", true),
                 unknownLampState = o.optBoolean("unknownLampState", false),
+                carBodyWord = o.optInt("carBodyWord", 0).takeIf { it in 0..0xFFFF } ?: 0,
+                powertrainCode = o.optInt("powertrainCode", -1).takeIf { it in 0..255 },
+                soundWord = o.optLong("soundWord", -1L).takeIf { it in 0..0xFFFF_FFFFL },
+                driverAssist = if (DriverAssistState.supports(o.optString("modelId", "")))
+                    DriverAssistState.fromJson(o.optJSONObject("driverAssist")) else null,
             )
         }
     }

@@ -27,6 +27,7 @@ object Signals {
                 "page_label" to "分页标题",
             )
             .apply {
+                putAll(InstrumentSignals.names)
                 listOf("左前", "右前", "左后", "右后").forEachIndexed { i, label ->
                     put("tire_kpa_$i", "${label}胎压")
                     put("tire_temp_$i", "${label}胎温")
@@ -55,7 +56,7 @@ object Signals {
             "fuel_bars",
             "trip_km",
             "odo_km",
-        ) + names.keys.filter { it.startsWith("tire_") }
+        ) + names.keys.filter { it.startsWith("tire_kpa_") || it.startsWith("tire_temp_") } + InstrumentSignals.numeric
 
     fun wire(key: String) = ids[key] ?: key
 
@@ -77,7 +78,7 @@ object Signals {
                 when {
                     key.startsWith("tire_kpa_") -> s.tireKpa.getOrNull(i)?.toFloat()
                     key.startsWith("tire_temp_") -> s.tireTempC.getOrNull(i)?.toFloat()
-                    else -> null
+                    else -> InstrumentSignals.number(key, s)
                 }
             }
         }
@@ -205,7 +206,8 @@ class Scene(val theme: ThemePackage) {
         fun visit(parent: ThemeWidget?, path: List<ThemeWidget>) {
             for (n in children[parent?.id.orEmpty()].orEmpty()) {
                 require(
-                    path.size < 32 &&
+                    (n.type == WidgetType.INSTRUMENT) == (n.component != null) &&
+                        path.size < 32 &&
                         n.width in 1..8192 &&
                         n.height in 1..8192 &&
                         n.x in -16384..16384 &&
@@ -296,18 +298,24 @@ class Scene(val theme: ThemePackage) {
                         "off" -> arg in target.lamps
                         "lt",
                         "gt" ->
-                            arg.substringBefore(':') in available &&
+                            Signals.legacy(arg.substringBefore(':')) in Signals.numeric &&
+                                arg.substringBefore(':') in available &&
                                 arg.substringAfter(':').toFloatOrNull()?.isFinite() == true
                         "gear" -> arg in listOf("P", "R", "N", "D")
                         "powertrain" -> arg in listOf("EV", "PHEV")
-                        else -> w.condition in listOf("", "night", "day")
+                        else -> w.condition in listOf("", "night", "day") || w.condition in InstrumentSignals.conditions
                     }
                 if (!valid) add("$title 显示条件无效")
                 if (w.type == WidgetType.GROUP) continue
                 if (w.pageFilter >= 0 && w.pageFilter !in target.pages) add("$title 分页不可用")
                 if (w.binding.isNotEmpty() && Signals.wire(w.binding) !in available)
                     add("$title 缺少信号 ${w.binding}")
-                if (w.lampKey !in listOf("", "ALL_STRIP") && w.lampKey !in target.lamps)
+                if (w.component == ClusterComponent.POWER_RAIL && w.binding !in listOf("", "power_pct"))
+                    add("$title 双向功率条仅支持功率百分比")
+                val customIndicator = w.component == ClusterComponent.INDICATOR
+                if (customIndicator && w.lampKey in listOf("", "ALL_STRIP")) add("$title 请选择单个指示灯")
+                if (w.lampKey !in listOf("", "ALL_STRIP") && w.lampKey !in target.lamps &&
+                    !(customIndicator && w.lampKey == "hv"))
                     add("$title 缺少指示灯 ${w.lampKey}")
                 if (
                     w.type == WidgetType.VIDEO_SLOT &&
@@ -315,7 +323,7 @@ class Scene(val theme: ThemePackage) {
                 )
                     add("$title 槽名为空或重复")
                 if (
-                    w.type in listOf(WidgetType.PROGRESS_BAR, WidgetType.ARC_GAUGE) &&
+                    (w.type in listOf(WidgetType.PROGRESS_BAR, WidgetType.ARC_GAUGE) || w.component?.isMeter == true) &&
                         (w.min >= w.max || w.binding !in Signals.numeric)
                 )
                     add("$title 数值范围或绑定无效")

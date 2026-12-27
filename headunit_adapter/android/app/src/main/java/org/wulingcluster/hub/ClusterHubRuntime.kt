@@ -155,6 +155,7 @@ object ClusterHubRuntime {
     private val _link = MutableStateFlow(ClusterLinkSnapshot())
     val link: StateFlow<ClusterLinkSnapshot> = _link.asStateFlow()
 
+    private val vehicleLock = Any()
     private val _vehicle = MutableStateFlow(StandardVehicleState())
     val vehicle: StateFlow<StandardVehicleState> = _vehicle.asStateFlow()
 
@@ -246,18 +247,32 @@ object ClusterHubRuntime {
         adapter = platform.connect(
             object : VehicleAdapterListener {
                 override fun onLinkChanged(snapshot: ClusterLinkSnapshot) {
-                    val old = _link.value
-                    _link.value = snapshot
+                    synchronized(vehicleLock) {
+                        val old = _link.value
+                        _link.value = snapshot
+                        val changedModel = old.deviceInfo.modelId != snapshot.deviceInfo.modelId
+                        if (old.port10010Connected != snapshot.port10010Connected ||
+                            old.vehicleFresh != snapshot.vehicleFresh || changedModel)
+                            notifySubscribersConn(snapshot)
+                        // 断连及换型不应把旧车的灯、弹窗或巡航数据继续交给新订阅者。
+                        if (old.vehicleFresh && (!snapshot.vehicleFresh || changedModel)) {
+                            val cleared = _vehicle.value.withoutInstrumentSignals()
+                            _vehicle.value = cleared
+                            publishSnapshot(cleared)
+                        }
+                    }
                     compositor.wake()
-                    if (old.port10010Connected != snapshot.port10010Connected ||
-                        old.vehicleFresh != snapshot.vehicleFresh || old.deviceInfo.modelId != snapshot.deviceInfo.modelId)
-                        notifySubscribersConn(snapshot)
                 }
 
                 override fun onVehicleState(state: StandardVehicleState) {
                     compositor.onVehicleSample()
-                    _vehicle.value = state
-                    dispatchVehicleStateToOpenBus(state)
+                    synchronized(vehicleLock) {
+                        val link = _link.value
+                        if (!link.vehicleFresh || state.modelId != link.deviceInfo.modelId) return
+                        _vehicle.value = state
+                        publishSnapshot(state)
+                    }
+                    broadcastVehicleChanges(state)
                 }
 
                 override fun onPageKeyEvent(prevPage: Int, newPage: Int, direction: Int) {
@@ -555,7 +570,7 @@ object ClusterHubRuntime {
     /** 仅当服务运行或预览页激活且当前主题依赖导航协议时保持真实导航桥接运行。 */
     private fun computeNavBridgeDesired(): Boolean {
         val activeTheme = _activeTheme.value ?: return false
-        return (started || navPreviewActive) && resolveThemeCapabilities(activeTheme.manifest.id).usesNavProtocol
+        return (started || navPreviewActive) && (activeTheme.usesNavigationWidgets || isNavVectorTheme(activeTheme))
     }
 
     private fun reconcileNavBridge(reason: String) {
@@ -589,7 +604,7 @@ object ClusterHubRuntime {
     fun requestNavInitialSync() {
         if (!initialized) return
         val usesNav = _activeTheme.value?.let {
-            resolveThemeCapabilities(it.manifest.id).usesNavProtocol
+            it.usesNavigationWidgets || isNavVectorTheme(it)
         } == true
         if (!usesNav) {
             addLog("info", "当前主题不使用高德导航协议，跳过主动拉取")
@@ -743,20 +758,22 @@ object ClusterHubRuntime {
             .filter { s.hasLamp(it.key) }
             .map { it.label }
         val extraKeys = s.activeLamps.filter { key -> Xg10Protocol.F510S_LAMP_TABLE.none { it.key == key } }
+        val assist = s.driverAssist
         val allLampText = (activeLabels + extraKeys).joinToString(",")
         val p = _l31VisualPrefs.value
         val m = musicClient.snapshotFlow.value
         val ns = _navSnapshot.value
-        val caps = resolveThemeCapabilities(_activeTheme.value?.manifest?.id)
+        val usesNav = _activeTheme.value?.let { it.usesNavigationWidgets || isNavVectorTheme(it) } == true
         return "link(10010=${l.port10010Connected},10011=${l.port10011Connected},fresh=${l.vehicleFresh}," +
             "anim=${l.animDone},allow=${l.allowDisp},disp=${l.dispMode},session=${l.sessionReady}) " +
             "vehicle(gear=${s.gear},gearValid=${s.gearValid},speed=${s.speedKmh}km/h,soc=${s.soc}%," +
             "page=${s.curPage},fault=${s.faultPopupId},adas=${s.adasPopupId}) " +
+            "assist(lamp=${assist?.workingIndicator},set=${assist?.setSpeedKmh},style=${assist?.setSpeedStyle}) " +
             "fps=${"%.1f".format(Locale.US, l.outputFps)} mode=${_outputMode.value.name} " +
             "safetyOverlay=${_safetyOverlay.value} previewAll=${_showAllIconsPreview.value} theme=${_activeTheme.value?.manifest?.id ?: "-"} " +
             "l31(tone=${p.colorTone.name},followDayNight=${p.followVehicleDayNight},manualDay=${p.manualDayMode},subPanel=${p.subPanelMode.name}) " +
             "music(avail=${m.bridgeAvailable},reason=${m.unavailableReason.ifBlank { "-" }},hasTrack=${m.hasTrack},state=${m.playbackState},epoch=${m.sourceEpoch},track=${m.trackRevision},seq=${m.seq}) " +
-            "nav(uses=${caps.usesNavProtocol},started=$navBridgeStarted,conn=${ns.diagnostics.connectionState.name}," +
+            "nav(uses=$usesNav,started=$navBridgeStarted,conn=${ns.diagnostics.connectionState.name}," +
             "mode=${ns.mode.name},aidl=${ns.diagnostics.aidlPackets},bcast=${ns.diagnostics.broadcastPackets}," +
             "fullPreview=${_fullWidthNavPreview.value}) whitelist=${_whitelistEnabled.value} " +
             "lamps(${activeLabels.size + extraKeys.size})=[$allLampText]"
@@ -842,7 +859,7 @@ object ClusterHubRuntime {
         _subscriberNames.value = subscribers.map { "${it.clientPackage} (${it.maxHz}Hz)" }
     }
 
-    private fun dispatchVehicleStateToOpenBus(state: StandardVehicleState) {
+    private fun publishSnapshot(state: StandardVehicleState) {
         if (telemetryWs.clientCount() != 0 || subscribers.isNotEmpty()) {
             val snapshot = VehicleSnapshot(state)
             telemetryWs.broadcastState(snapshot)
@@ -851,7 +868,9 @@ object ClusterHubRuntime {
                     sub.callback.onVehicleStateJson(snapshot.json)
             }
         }
+    }
 
+    private fun broadcastVehicleChanges(state: StandardVehicleState) {
         // 低频标准广播：主题变化 / 故障灯位变化
         if (lastThemeDark != null && lastThemeDark != state.themeDark) {
             appContext.sendBroadcast(Intent(ClusterHubConstants.BROADCAST_THEME_CHANGED).apply {

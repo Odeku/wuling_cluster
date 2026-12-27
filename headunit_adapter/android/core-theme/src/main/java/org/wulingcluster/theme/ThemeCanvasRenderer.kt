@@ -55,6 +55,7 @@ class ThemeCanvasRenderer {
     }
 
     private var live: LiveScene? = null
+    private val components = ComponentRenderer()
     private var backdrop: Bitmap? = null
     private var staging: Bitmap? = null
     private var stagingCanvas: Canvas? = null
@@ -114,9 +115,7 @@ class ThemeCanvasRenderer {
         lastNavVectorMode = nextNavVector
     }
 
-    fun isFullscreenPreviewTheme(theme: ThemePackage): Boolean =
-        theme.manifest.id == BuiltInPresets.F510S_ALL_ICONS_PREVIEW_ID ||
-            theme.widgets.any { it.id == BuiltInPresets.F510S_PREVIEW_BODY_ID }
+    fun isFullscreenPreviewTheme(theme: ThemePackage): Boolean = theme.fullscreenPreview
 
     fun isL31Theme(theme: ThemePackage): Boolean = Companion.isL31Theme(theme)
 
@@ -185,6 +184,19 @@ class ThemeCanvasRenderer {
                 )
             }
         }
+    }
+
+    /** 仅供本机在已绘制的预览副本上使用。原车视频画面不得沿用上个主题的配色或巡航布局。 */
+    fun drawLocalLampPreview(
+        canvas: Canvas,
+        state: StandardVehicleState,
+        elapsedMs: Long,
+        useThemeLayout: Boolean = true,
+    ) {
+        val useL31 = useThemeLayout && lastRenderKind == ActiveRenderKind.L31
+        l31Renderer.drawLocalLampPreview(
+            canvas, state, iconProvider, elapsedMs, useL31, useL31 && lastNavVectorMode,
+        )
     }
 
     fun preview(
@@ -273,6 +285,7 @@ class ThemeCanvasRenderer {
         fontCache.clear()
         lastFixedDateText = null
         l31Renderer.clearCache()
+        components.clear()
     }
 
     fun clearCache() {
@@ -341,7 +354,7 @@ class ThemeCanvasRenderer {
                     textRuns.remove(w.id)
                 } else {
                     val text = resolveBindingText(w, state)
-                    if (!toggled && run?.text == text) return@dirtyWidgets
+                    if (!toggled && !w.modeTint && run?.text == text) return@dirtyWidgets
                     if (run != null) damage.cover(run.ink)
                     val next = run ?: TextRun().also { textRuns[w.id] = it }
                     layoutText(next, theme, w, state, text)
@@ -353,7 +366,7 @@ class ThemeCanvasRenderer {
                 damage.cover(footprint(w))
             } else if (!toggled && previous != null && w.type == WidgetType.PAGE_CARD) {
                 damage.card(w, previous, state)
-            } else if (!toggled && previous != null &&
+            } else if (!toggled && !w.modeTint && previous != null &&
                 (w.type == WidgetType.ARC_GAUGE || w.type == WidgetType.PROGRESS_BAR)) {
                 val before = when (w.binding) {
                     "speed_kmh" -> frame.previousSpeed
@@ -502,7 +515,7 @@ class ThemeCanvasRenderer {
         while (i >= 0) {
             val w = frame.compiled.nodes[i].widget
             i = hits.nextSetBit(i + 1)
-            if (lampOnlySafety && w.topSafety && w.type != WidgetType.LAMP) continue
+            if (lampOnlySafety && w.topSafety && !w.isSafetyLamp) continue
             val r = textRuns[w.id]?.ink ?: footprint(w)
             if (r.isEmpty || !damage.intersects(r.left-3, r.top-3, r.right+3, r.bottom+3)) continue
             if (w.topSafety) safetyPatch.add(w) else normalPatch.add(w)
@@ -613,7 +626,7 @@ class ThemeCanvasRenderer {
                 }
             } else if (protectSpeedBackdrop) {
                 val sameFrameState = if (elapsedMs == lastSafetyElapsedMs) lastSafetyState ?: state else state
-                l31Renderer.drawSpeedOverlay(canvas, sameFrameState, l31VisualPrefs, elapsedMs)
+                l31Renderer.drawSpeedOverlay(canvas, sameFrameState, l31VisualPrefs, elapsedMs, isNavVectorMode = navVector)
             }
             return
         }
@@ -652,6 +665,7 @@ class ThemeCanvasRenderer {
             return
         }
 
+        components.preview(elapsedMs, navSnapshot, l31MusicDataSource, fixedDateText)
         val scene = theme.scene
         for (w in scene.ordered) {
             if (w.topSafety != safetyPassOnly || !scene.shown(w, state)) continue
@@ -671,7 +685,11 @@ class ThemeCanvasRenderer {
     }
 
     /** Editing aids stay out of render(), preview(), exports and the compositor. */
-    fun renderEditor(canvas: Canvas, editor: EditorScene, showSlot: Boolean) {
+    fun renderEditor(
+        canvas: Canvas, editor: EditorScene, showSlot: Boolean,
+        navSnapshot: ClusterNavSnapshot? = null, elapsedMs: Long = SystemClock.elapsedRealtime(),
+    ) {
+        components.preview(elapsedMs, navSnapshot, l31MusicDataSource, null)
         val theme = editor.scene.theme
         smoothSpeed = editor.state.speedKmh.toFloat()
         smoothPower = editor.state.powerPct.toFloat()
@@ -708,6 +726,11 @@ class ThemeCanvasRenderer {
         if (widget.opacity < 100) canvas.restore()
     }
 
+    private fun accent(w: ThemeWidget, state: StandardVehicleState, fallback: Int = 0xFF2F7CF6.toInt()): Int {
+        val base = parseColorSafe(w.accentColor, fallback)
+        return if (w.modeTint) state.modeAccent(base) else base
+    }
+
     private fun drawWidget(
         canvas: Canvas,
         theme: ThemePackage,
@@ -721,6 +744,9 @@ class ThemeCanvasRenderer {
         val asset = w.asset(dark)
         when (w.type) {
             WidgetType.GROUP -> Unit
+            WidgetType.INSTRUMENT -> components.draw(
+                canvas, w, state, live, iconProvider, accent(w, state), numeric(w, state),
+            )
             WidgetType.BACKGROUND -> {
                 val bmp = loadThemeBitmap(theme, asset)
                 if (bmp != null) {
@@ -746,7 +772,7 @@ class ThemeCanvasRenderer {
 
             WidgetType.TEXT -> {
                 if (w.binding == "gear_strip") {
-                    drawGearStrip(canvas, dst, state.gear, dark, parseColorSafe(w.accentColor, 0xFF2F7CF6.toInt()), w.fontSize)
+                    drawGearStrip(canvas, dst, state.gear, dark, accent(w, state), w.fontSize)
                     return
                 }
                 val run = if (live == null) TextRun().also { layoutText(it,theme,w,state) }
@@ -770,7 +796,7 @@ class ThemeCanvasRenderer {
                 strokePaint.color = when (w.powerBand(raw)) {
                     -1 -> 0xFF18A979.toInt()
                     1 -> 0xFFE67E22.toInt()
-                    else -> parseColorSafe(w.accentColor, 0xFF2F7CF6.toInt())
+                    else -> accent(w, state)
                 }
                 canvas.drawArc(oval, w.arcStart + zero * w.arcSweep, (pct - zero) * w.arcSweep, false, strokePaint)
             }
@@ -781,7 +807,7 @@ class ThemeCanvasRenderer {
                 fillPaint.color = if (dark) 0xFF1E293B.toInt() else 0xFFCBD5E1.toInt()
                 canvas.drawRoundRect(dst, r, r, fillPaint)
                 fillPaint.color = if (w.binding == "soc" && state.soc <= 20) 0xFFEF4444.toInt()
-                else parseColorSafe(w.accentColor, 0xFF18A979.toInt())
+                else accent(w, state, 0xFF18A979.toInt())
                 val bar = RectF(dst.left, dst.top, dst.left + dst.width() * pct, dst.bottom)
                 canvas.drawRoundRect(bar, r, r, fillPaint)
             }
@@ -854,9 +880,9 @@ class ThemeCanvasRenderer {
         if (text.isEmpty()) return
         val p = run.paint
         // Runs belong to one immutable theme and are cleared on day/night and page changes.
-        if (!run.initialized) {
-            p.color = if (w.binding == "powertrain_mode" || w.binding == "gear") {
-                parseColorSafe(w.accentColor, 0xFF2F7CF6.toInt())
+        if (!run.initialized || w.modeTint) {
+            p.color = if (w.modeTint || w.binding == "powertrain_mode" || w.binding == "gear") {
+                accent(w, state)
             } else {
                 parseColorSafe(if (state.themeDark) w.colorDark else w.colorLight,
                     if (state.themeDark) Color.WHITE else 0xFF080D11.toInt())
@@ -957,7 +983,12 @@ class ThemeCanvasRenderer {
             if (measured > maxW) textPaint.textSize *= maxW / measured
             val fm = textPaint.fontMetrics
             val ty = r.centerY() - (fm.ascent + fm.descent) / 2f
-            textPaint.color = Color.WHITE
+            textPaint.color = when (item.colorArgb) {
+                F510sSafetyOverlayRenderer.COLOR_SEMANTIC_AMBER,
+                F510sSafetyOverlayRenderer.COLOR_SEMANTIC_GREEN,
+                F510sSafetyOverlayRenderer.COLOR_SEMANTIC_GRAY -> Color.BLACK
+                else -> Color.WHITE
+            }
             canvas.drawText(item.label, r.centerX(), ty, textPaint)
         }
     }
@@ -989,7 +1020,7 @@ class ThemeCanvasRenderer {
             allowSimSpeed: Boolean = false,
             allowOfflineFallback: Boolean = false,
         ): Boolean {
-            if (!isNavVectorTheme(theme)) return false
+            if (!isNavVectorTheme(theme) && theme?.usesRoadWidgets != true) return false
             return NavRoadMotionController.resolveAuthoritativeSpeedKmh(
                 snap = navSnapshot,
                 vehicleState = state,
@@ -1017,7 +1048,9 @@ class ThemeCanvasRenderer {
             bottom: Float,
             state: StandardVehicleState,
         ): List<LampStripItem> {
-            val show = state.activeLamps.filter { it != "turn_left" && it != "turn_right" }.distinct()
+            val show = state.activeLamps.filter {
+                it != "turn_left" && it != "turn_right" && !(it == "hv" && state.hasLamp("hv_ready"))
+            }.distinct()
             if (show.isEmpty()) return emptyList()
             val width = (right - left).coerceAtLeast(1f)
             val height = (bottom - top).coerceAtLeast(1f)
@@ -1036,7 +1069,8 @@ class ThemeCanvasRenderer {
                 LampStripItem(
                     key = key,
                     label = shortLampLabel(key),
-                    colorArgb = lampColor(key),
+                    colorArgb = F510sSafetyOverlayRenderer.resolveSemanticColor(key, state)
+                        ?: F510sSafetyOverlayRenderer.COLOR_M_RED,
                     left = x0,
                     top = y0,
                     right = x0 + cellW,
@@ -1046,6 +1080,7 @@ class ThemeCanvasRenderer {
         }
 
         private fun shortLampLabel(key: String): String = when (key) {
+            "hv" -> "HV"
             "hv_ready" -> "READY"
             "low_beam" -> "近光"
             "high_beam" -> "远光"
@@ -1091,13 +1126,6 @@ class ThemeCanvasRenderer {
             "eng_oil_prs" -> "机油"
             else -> key.take(4).uppercase()
         }
-
-        private fun lampColor(key: String): Int = when (key) {
-            "hv_ready", "low_beam", "side_marker", "front_fog", "avh_work", "power_recycle", "charging_status", "hdc" -> 0xFF18A979.toInt()
-            "charging_line", "batt_heat", "high_beam" -> 0xFF2F7CF6.toInt()
-            "soc_low", "rear_fog", "epb_fault", "tire_pressure", "abs_fault", "power_limit", "engine_fault", "esc_work", "esc_off", "lam_off", "antitheft", "trans_mlf", "gpf_warn", "eps_fault", "adas_collision" -> 0xFFD97706.toInt()
-            else -> 0xFFDC2626.toInt()
-        }
     }
 
     private fun drawCenterPageCard(canvas: Canvas, dst: RectF, state: StandardVehicleState, dark: Boolean, radius: Float) {
@@ -1128,6 +1156,15 @@ class ThemeCanvasRenderer {
         val cx = dst.centerX()
         val cy = dst.centerY()
         textPaint.textAlign = Paint.Align.CENTER
+        val footer = dst.bottom - if (state.faultPopupId > 0) 64f else 28f
+        fun centered(value: String, baseline: Float, size: Float, width: Float = dst.width() - 32f) {
+            if (width <= 0f) return
+            textPaint.textAlign = Paint.Align.CENTER
+            textPaint.textSize = size
+            val measured = textPaint.measureText(value)
+            if (measured > width) textPaint.textSize *= width / measured
+            canvas.drawText(value, cx, baseline, textPaint)
+        }
         when (state.curPage) {
             0 -> {
                 strokePaint.color = accent
@@ -1136,10 +1173,11 @@ class ThemeCanvasRenderer {
                 canvas.drawRoundRect(car, 28f, 28f, strokePaint)
                 textPaint.color = fg
                 textPaint.textSize = 18f
-                canvas.drawText(if (state.hasLamp("hv_ready")) "READY 可行驶" else "待机中", cx, cy + 6f, textPaint)
-                textPaint.color = if (state.hasLamp("door_open")) 0xFFEF4444.toInt() else sub
-                textPaint.textSize = 14f
-                canvas.drawText(if (state.hasLamp("door_open")) "⚠ 检测到车门未关" else "全车门盖闭合正常", cx, dst.bottom - 26f, textPaint)
+                canvas.drawText(state.driveStatusText(), cx, cy + 6f, textPaint)
+                val warning = state.pageDoorWarning()
+                textPaint.color = if (warning != null) 0xFFEF4444.toInt() else sub
+                if (warning != null || state.faultPopupId <= 0)
+                    centered(warning ?: "暂无门盖告警", footer, 14f)
             }
             1 -> {
                 textPaint.color = fg
@@ -1150,7 +1188,7 @@ class ThemeCanvasRenderer {
                 textPaint.textSize = 15f
                 canvas.drawText("纯电续航", cx - dst.width() * 0.22f, cy + 28f, textPaint)
                 canvas.drawText("燃油续航", cx + dst.width() * 0.22f, cy + 28f, textPaint)
-                canvas.drawText("小计 ${"%.1f".format(state.tripKm)} km · 实时 ${state.powerKw} kW", cx, dst.bottom - 30f, textPaint)
+                centered("小计 ${"%.1f".format(state.tripKm)} km · 实时 ${state.powerKw} kW", footer, 15f)
             }
             2 -> {
                 val labels = arrayOf("左前 LF", "右前 RF", "左后 LR", "右后 RR")
@@ -1158,23 +1196,20 @@ class ThemeCanvasRenderer {
                 val dy = dst.height() * 0.19f
                 val pts = arrayOf(cx - dx to cy - dy, cx + dx to cy - dy, cx - dx to cy + dy, cx + dx to cy + dy)
                 for (i in 0..3) {
-                    val warn = state.tireAlert[i] > 0 || state.tireKpa[i] < 200
+                    val warn = L31AuroraWingLogic.isTireAbnormal(state, i)
                     textPaint.color = if (warn) 0xFFEF4444.toInt() else fg
                     textPaint.textSize = 26f
-                    canvas.drawText("${state.tireKpa[i]} kPa", pts[i].first, pts[i].second, textPaint)
+                    val pressure = state.tireKpa[i].takeIf { it > 0 }?.toString() ?: "—"
+                    canvas.drawText("$pressure kPa", pts[i].first, pts[i].second, textPaint)
                     textPaint.color = sub
                     textPaint.textSize = 14f
                     canvas.drawText("${labels[i]} · ${state.tireTempC[i]}°C", pts[i].first, pts[i].second + 24f, textPaint)
                 }
             }
             4 -> {
-                strokePaint.color = accent
-                strokePaint.strokeWidth = 3f
-                canvas.drawLine(cx - 110f, dst.bottom - 36f, cx - 42f, dst.top + 88f, strokePaint)
-                canvas.drawLine(cx + 110f, dst.bottom - 36f, cx + 42f, dst.top + 88f, strokePaint)
-                textPaint.color = fg
-                textPaint.textSize = 20f
-                canvas.drawText(if (state.adasPopupId > 0) "ADAS 提示 ID: ${state.adasPopupId}" else "驾驶辅助监控中", cx, cy + 6f, textPaint)
+                val message = InstrumentSignals.text("adas_popup", state).orEmpty()
+                textPaint.color = if (message.isEmpty()) sub else fg
+                centered(message.ifEmpty { "暂无驾驶辅助提示" }, cy + 6f, 20f)
             }
             else -> {
                 textPaint.textAlign = Paint.Align.LEFT
@@ -1184,18 +1219,16 @@ class ThemeCanvasRenderer {
                 canvas.drawText("车型标识: ${state.modelId} (${state.powertrain})", x0, dst.top + 96f, textPaint)
                 canvas.drawText("总里程  : ${state.odoKm} km (HEV ${state.hevOdoKm} km)", x0, dst.top + 136f, textPaint)
                 canvas.drawText("故障位图: W1=0x${state.lampWord1.toString(16)}  W2=0x${state.lampWord2.toString(16)}", x0, dst.top + 176f, textPaint)
-                canvas.drawText("软件版本: ${state.swVersion.ifBlank { "F510S" }}", x0, dst.top + 216f, textPaint)
+                canvas.drawText("软件版本: ${state.swVersion.ifBlank { "—" }}", x0, dst.top + 216f, textPaint)
             }
         }
 
-        if (state.faultPopupId > 0) {
+        if (state.faultPopupId > 0 && dst.width() > 48f) {
             fillPaint.color = 0xE6EF4444.toInt()
-            val banner = RectF(dst.left + 60f, dst.bottom - 52f, dst.right - 60f, dst.bottom - 12f)
+            val banner = RectF(dst.left + 16f, dst.bottom - 52f, dst.right - 16f, dst.bottom - 12f)
             canvas.drawRoundRect(banner, 8f, 8f, fillPaint)
             textPaint.color = Color.WHITE
-            textPaint.textAlign = Paint.Align.CENTER
-            textPaint.textSize = 16f
-            canvas.drawText("⚠ 仪表告警弹窗 ID = ${state.faultPopupId}", banner.centerX(), banner.centerY() + 6f, textPaint)
+            centered(InstrumentSignals.text("fault_popup", state).orEmpty(), banner.centerY() + 6f, 16f, banner.width() - 16f)
         }
     }
 
@@ -1227,11 +1260,8 @@ class ThemeCanvasRenderer {
             "trip_km" -> "%.1f".format(st.tripKm)
             "odo_trip" -> return "ODO ${st.odoKm} km   TRIP ${"%.1f".format(st.tripKm)} km"
             "powertrain_mode" -> {
-                val dm = when (st.driveMode) {
-                    "E" -> "ECO 经济"
-                    "S" -> "SPORT 运动"
-                    else -> "STANDARD 标准"
-                }
+                val mode = st.driveModeDisplay
+                val dm = if (mode == DriveModeDisplay.UNKNOWN) mode.label else "${mode.english} ${mode.label}"
                 return "${st.powertrain}  ·  $dm"
             }
             "page_label" -> return "PAGE ${st.curPage} · ${pageTitle(st.curPage)}"
@@ -1243,7 +1273,7 @@ class ThemeCanvasRenderer {
             "tire_temp_1" -> st.tireTempC[1]
             "tire_temp_2" -> st.tireTempC[2]
             "tire_temp_3" -> st.tireTempC[3]
-            else -> ""
+            else -> InstrumentSignals.text(w.binding, st) ?: ""
         }
         val value = if (w.precision < 0) raw.toString() else numeric(w, st)?.let {
             String.format(java.util.Locale.ROOT, "%.${w.precision}f", it)

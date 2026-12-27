@@ -19,6 +19,7 @@ import org.wulingcluster.protocol.VideoWindow
 import org.wulingcluster.sdk.ClusterNavDataSource
 import org.wulingcluster.sdk.ClusterNavSnapshot
 import org.wulingcluster.sdk.ClusterThemeCapabilities
+import org.wulingcluster.sdk.DriverAssistState
 import org.wulingcluster.sdk.L31MusicDataSource
 import org.wulingcluster.sdk.L31VisualPrefs
 import org.wulingcluster.sdk.NavChannelSource
@@ -30,6 +31,8 @@ import org.wulingcluster.theme.ClusterIconProvider
 import org.wulingcluster.theme.DirtyRects
 import org.wulingcluster.theme.F510sSafetyOverlayRenderer
 import org.wulingcluster.theme.LiveScene
+import org.wulingcluster.theme.NavCarSignals
+import org.wulingcluster.theme.NavDriverAssist
 import org.wulingcluster.theme.SafetyRenderResult
 import org.wulingcluster.theme.ThemeCanvasRenderer
 import org.wulingcluster.theme.ThemePackage
@@ -174,7 +177,8 @@ class ClusterCompositorEngine(
     }
 
     fun setL31VisualPrefs(prefs: L31VisualPrefs) {
-        l31VisualPrefsRef.set(prefs)
+        // Even a stale inspection preference must never enable samples on the JPEG source.
+        l31VisualPrefsRef.set(formalVisualPrefs(prefs))
         wake()
     }
 
@@ -272,7 +276,6 @@ class ClusterCompositorEngine(
         val activeTheme = theme ?: return false
         val prefs = l31VisualPrefsRef.get()
         val caps = resolveThemeCapabilities(activeTheme.manifest.id)
-        val previewInspectAll = showAllIconsPreview
         val navRoadAdvance = !frozenRoad
         val navRoadFrozenPhase = if (frozenRoad) (roadPhase ?: 0f) else null
         return try {
@@ -286,9 +289,9 @@ class ClusterCompositorEngine(
                 }
                 val roadResetToken = isolatedRoadResetToken
                 renderer.setIconProvider(iconProviderRef)
-                renderer.setL31VisualPrefs(prefs.copy(inspectAll45Lamps = previewInspectAll))
+                renderer.setL31VisualPrefs(prefs)
                 renderer.setL31MusicDataSource(if (caps.supportsL31VisualPrefs) l31MusicDataSourceRef.get() else null)
-                renderer.showAllIconsPreview = showAllIconsPreview
+                renderer.showAllIconsPreview = false
                 target.drawColor(Color.BLACK)
                 renderer.render(
                     canvas = target,
@@ -324,9 +327,14 @@ class ClusterCompositorEngine(
                     canvas = target,
                     state = vehicleStateOverride,
                     elapsedMs = frameTimeMs,
-                    showAllIconsPreview = previewInspectAll,
+                    showAllIconsPreview = false,
                     fixedDateText = fixedDateText,
                 )
+                if (showAllIconsPreview) {
+                    renderer.drawLocalLampPreview(
+                        target, vehicleStateOverride, frameTimeMs, useThemeLayout = caps.usesL31SafetyTopBar,
+                    )
+                }
             }
             true
         } catch (_: Throwable) {
@@ -391,6 +399,8 @@ class ClusterCompositorEngine(
         val evRangeKm: Int,
         val fuelRangeKm: Int,
         val fuelBars: Int,
+        val hybridMode: Int,
+        val fuelIndicator: Int,
         val odoKm: Long,
         val tripTenths: Long,
         val hevOdoKm: Long,
@@ -425,6 +435,11 @@ class ClusterCompositorEngine(
         val navLightRemainingSec: Int,
         val navSafetyAlertHash: Int = 0,
         val navTrafficLightItemsHash: Int = 0,
+        val navCarModelId: String = "",
+        val navCarBodyWord: Int = 0,
+        val navWorkingIndicator: Int = 0,
+        val navSetSpeedStyle: Int = 0,
+        val navSetSpeedKmh: Int? = null,
     )
 
     internal data class SafetyTopBarKey(
@@ -442,6 +457,14 @@ class ClusterCompositorEngine(
         val brakeYellowActive: Boolean,
         val unknownLampState: Boolean,
         val iconProviderHash: Int = 0,
+    )
+
+    /** Only the local Surface consumes this key. A blink changes the next deadline even on a static frame. */
+    internal data class LocalLampPreviewKey(
+        val topBar: SafetyTopBarKey,
+        val useThemeLayout: Boolean,
+        val showCruiseExample: Boolean,
+        val nextBlinkMs: Long?,
     )
 
     private fun buildFingerprint(
@@ -557,7 +580,7 @@ class ClusterCompositorEngine(
         private var lastTheme: ThemePackage? = null
         private var lastSafety = false
         private var lastBarEnabled = false
-        private var lastInspectPreview = false
+        private var lastLampPreview: LocalLampPreviewKey? = null
         private var sentFrames = 0L
         private var lastSamplePresent: Boolean? = null
         private var videoRevision = -1L
@@ -685,6 +708,7 @@ class ClusterCompositorEngine(
             }
             if (previewWanted != previewing || previousSurface !== surface) {
                 if (!previewWanted) {
+                    lastLampPreview = null
                     renderer.releaseStaging()
                     if (drawn.jpeg != null) releasePixels()
                 }
@@ -716,13 +740,12 @@ class ClusterCompositorEngine(
             val currentMode = mode
             val safety = widgetsAboveNormalVideo
             val barEnabled = showSafetyOverlay
-            if (lastInspectPreview != showAllIconsPreview) {
-                lastInspectPreview = showAllIconsPreview
-                pendingPreview = previewWanted
-            }
             val active = theme
             val full = active?.takeIf { currentMode == ClusterOutputMode.FULL_THEME }
-            val caps = resolveThemeCapabilities(active?.manifest?.id)
+            // Custom navigation nodes need the data bridge but retain the V2 compositor.
+            val baseCaps = resolveThemeCapabilities(active?.manifest?.id)
+            val caps = if (full?.usesNavigationWidgets == true && !baseCaps.usesNavProtocol)
+                baseCaps.copy(usesNavProtocol = true) else baseCaps
             val assetsInvalidated = syncRendererConfig(caps)
             val procedural = full != null && isProceduralTheme(full, caps)
             val state = sample?.state ?: placeholder
@@ -732,7 +755,8 @@ class ClusterCompositorEngine(
 
             val samplePresent = sample != null
             val samplePresenceChanged = lastSamplePresent != null && samplePresent != lastSamplePresent
-            val blinkDeadlineMs = lastBlinkDeadlineMs
+            val blinkDeadlineMs = minOf(lastBlinkDeadlineMs ?: Long.MAX_VALUE,
+                live?.nextBlink ?: Long.MAX_VALUE).takeIf { it != Long.MAX_VALUE }
             val blinkDue = blinkDeadlineMs != null && now >= blinkDeadlineMs
             val reset =
                 assetsInvalidated ||
@@ -743,7 +767,16 @@ class ClusterCompositorEngine(
 
             if (now < nextFrame && !blinkDue && !samplePresenceChanged && !reset) {
                 val earlyBlink = blinkDeadlineMs?.takeIf { it > now } ?: Long.MAX_VALUE
-                return minOf(nextFrame, earlyBlink)
+                val next = minOf(nextFrame, earlyBlink)
+                // At 5 fps the base image can be throttled for 200 ms, longer than a 125 ms blink.
+                // Reuse only a completed non-navigation frame and leave the output schedule untouched.
+                if (previewWanted && surface != null && !procedural && !frameNavSnapshot.isSimulation &&
+                    (showAllIconsPreview || lastLampPreview != null) && pixels?.complete == true &&
+                    videoRevision == videoManager.revision
+                ) {
+                    return minOf(next, tickPreview(surface, state, now, currentMode, caps))
+                }
+                return next
             }
 
             if (full != null && !procedural) {
@@ -944,7 +977,7 @@ class ClusterCompositorEngine(
                                 )
                             },
                         )
-                        lastBlinkDeadlineMs = F510sSafetyOverlayRenderer.nextBlinkDeadlineMs(state, now)
+                        lastBlinkDeadlineMs = nextProceduralBlinkDeadlineMs(caps, state, now)
                         buffer.complete = true
                         latestBitmapReady = true
                     }
@@ -964,7 +997,15 @@ class ClusterCompositorEngine(
                     lastSamplePresent = samplePresent
                 }
             } else {
-                val changed = scene?.update(state, now, reset) == true
+                if (navRoadTickDue) nextNavRoadTickMs =
+                    advanceNavRoadTickDeadline(nextNavRoadTickMs, now, navRoadIntervalMs)
+                if (navDeadlineDue) lastTriggeredNavDeadlineMs = navDeadlineMs
+                val changed = scene?.update(
+                    state, now, reset, frameNavSnapshot,
+                    if (full?.usesMusicWidgets == true) l31MusicDataSourceRef.get()?.snapshotMusic() else null,
+                    advanceRoad = navRoadTickDue && !reset, navDue = navDeadlineDue,
+                    allowSimSpeed = allowSimSpeed, allowOfflineFallback = allowOfflineFallback,
+                ) == true
                 val safetyEnabled = scene != null && barEnabled
                 val safetyTopBarKey =
                     if (safetyEnabled) {
@@ -977,7 +1018,9 @@ class ClusterCompositorEngine(
                         null
                     }
                 val safetyTopBarChanged = safetyEnabled && safetyTopBarKey != lastSafetyTopBarKey
-                val safetyTopBarDirty = safetyEnabled && (safetyTopBarChanged || blinkDue)
+                // A date or playback poll may wake this scene without changing any pixels.
+                val barBlinkDue = lastBlinkDeadlineMs?.let { now >= it } == true
+                val safetyTopBarDirty = safetyEnabled && (safetyTopBarChanged || barBlinkDue)
                 val needDraw =
                     changed ||
                         reset ||
@@ -1183,20 +1226,41 @@ class ClusterCompositorEngine(
                 lastFrameDurationMs = (System.nanoTime() - tickStartNs) / 1_000_000L
             }
 
-            if (
-                pendingPreview &&
-                    previewVisible &&
-                    worker === thread &&
-                    surface != null &&
-                    !simBlockedOn10010
-            ) {
-                if (now >= nextPreview) {
-                    pendingPreview = !postPreview(surface, state, now)
-                    nextPreview = now + 100L
-                }
-                if (pendingPreview) next = minOf(next, nextPreview)
+            if (previewWanted && surface != null && !simBlockedOn10010) {
+                next = minOf(next, tickPreview(surface, state, now, currentMode, caps))
             }
             return next
+        }
+
+        private fun tickPreview(
+            surface: Surface,
+            state: StandardVehicleState,
+            now: Long,
+            currentMode: ClusterOutputMode,
+            caps: ClusterThemeCapabilities,
+        ): Long {
+            if (!previewVisible || worker !== thread) return Long.MAX_VALUE
+            // A hidden V2 top bar and OEM PiP/HUD can have an unchanged base image while lamps change.
+            // A local repaint never invalidates the encoder, advances delivery or changes the vehicle state.
+            val lampPreview = localLampPreviewKey(
+                enabled = showAllIconsPreview,
+                mode = currentMode,
+                caps = caps,
+                state = state,
+                iconProviderHash = System.identityHashCode(lastBoundIconProvider),
+                nowMs = now,
+            )
+            if (lastLampPreview != lampPreview) {
+                if (lastLampPreview == null || lampPreview == null) nextPreview = 0L
+                lastLampPreview = lampPreview
+                pendingPreview = true
+            }
+            if (pendingPreview && now >= nextPreview) {
+                pendingPreview = !postPreview(surface, state, now, lampPreview)
+                nextPreview = now + 100L
+            }
+            val blink = lampPreview?.nextBlinkMs ?: Long.MAX_VALUE
+            return if (pendingPreview) minOf(blink, nextPreview) else blink
         }
 
         private fun clearVideoBackground(canvas: Canvas) {
@@ -1210,7 +1274,12 @@ class ClusterCompositorEngine(
             }
         }
 
-        private fun postPreview(surface: Surface, state: StandardVehicleState, now: Long): Boolean {
+        private fun postPreview(
+            surface: Surface,
+            state: StandardVehicleState,
+            now: Long,
+            lampPreview: LocalLampPreviewKey?,
+        ): Boolean {
             val buffer = ensurePixels()
             if (drawn.jpeg != null) {
                 synchronized(latestBitmapLock) {
@@ -1231,13 +1300,15 @@ class ClusterCompositorEngine(
                             if (buffer.bitmap.isRecycled) return false
                             target.drawBitmap(buffer.bitmap, null, previewDst, null)
                         }
-                        // The 45-icon inspection view is local. Never paint it into the JPEG source.
-                        if (showAllIconsPreview) {
+                        // Only the local Surface receives examples. Keep the captured bitmap untouched.
+                        if (lampPreview != null) {
+                            // lockCanvas can block while the operator switches the examples off.
+                            if (!showAllIconsPreview) return false
                             val saved = target.save()
                             try {
                                 target.scale(target.width.toFloat() / width, target.height.toFloat() / height)
-                                F510sSafetyOverlayRenderer.drawSafetyOverlay(
-                                    target, state, iconProviderRef, now, showAllIconsPreview = true,
+                                renderer.drawLocalLampPreview(
+                                    target, state, now, useThemeLayout = lampPreview.useThemeLayout,
                                 )
                             } finally {
                                 target.restoreToCount(saved)
@@ -1408,6 +1479,28 @@ class ClusterCompositorEngine(
         const val PREVIEW_MIN_INTERVAL_MS = 80L
         const val PREVIEW_FULL_MIN_INTERVAL_MS = 140L
 
+        internal fun formalVisualPrefs(prefs: L31VisualPrefs): L31VisualPrefs =
+            if (prefs.inspectAll45Lamps) prefs.copy(inspectAll45Lamps = false) else prefs
+
+        internal fun localLampPreviewKey(
+            enabled: Boolean,
+            mode: ClusterOutputMode,
+            caps: ClusterThemeCapabilities,
+            state: StandardVehicleState,
+            iconProviderHash: Int,
+            nowMs: Long,
+        ): LocalLampPreviewKey? {
+            if (!enabled) return null
+            val useThemeLayout = mode == ClusterOutputMode.FULL_THEME && caps.usesL31SafetyTopBar
+            return LocalLampPreviewKey(
+                topBar = buildSafetyTopBarKey(state, showAllIcons = true, iconProviderHash = iconProviderHash),
+                useThemeLayout = useThemeLayout,
+                // An invalid working state and a switched-off cruise icon are both blank on the real frame.
+                showCruiseExample = useThemeLayout && caps.usesNavProtocol && NavDriverAssist.canShowLocalExample(state),
+                nextBlinkMs = F510sSafetyOverlayRenderer.nextBlinkDeadlineMs(state, nowMs),
+            )
+        }
+
         /** 构建声明式主题 45 灯安全顶栏输入指纹，屏蔽无关车速/电量/导航字段。 */
         internal fun buildSafetyTopBarKey(
             state: StandardVehicleState,
@@ -1543,6 +1636,9 @@ class ClusterCompositorEngine(
             nowMs: Long,
         ): VisibleFingerprint {
             val useNav = caps.usesNavProtocol
+            val navCarModelId = if (useNav) state.modelId else ""
+            val assist = if (mode == ClusterOutputMode.FULL_THEME) navAssist(caps, state) else null
+            val speedStyle = NavDriverAssist.visibleStyle(assist)
             return VisibleFingerprint(
                 themeId = themeId,
                 themeIdentityHash = themeIdentityHash,
@@ -1558,6 +1654,8 @@ class ClusterCompositorEngine(
                 evRangeKm = state.evRangeKm,
                 fuelRangeKm = state.fuelRangeKm,
                 fuelBars = state.fuelBars,
+                hybridMode = if (caps.usesL31SafetyTopBar) state.hybridMode else 0,
+                fuelIndicator = if (caps.usesL31SafetyTopBar) state.fuelIndicator else 0,
                 odoKm = state.odoKm,
                 tripTenths = (state.tripKm * 10.0).roundToLong(),
                 hevOdoKm = state.hevOdoKm,
@@ -1593,7 +1691,26 @@ class ClusterCompositorEngine(
                 navSafetyAlertHash = if (useNav) computeSafetyAlertHash(navSnapshot.safetyAlert, nowMs) else 0,
                 navTrafficLightItemsHash =
                     if (useNav) computeTrafficLightItemsHash(navSnapshot.trafficLight, nowMs) else 0,
+                navCarModelId = navCarModelId,
+                navCarBodyWord = NavCarSignals.visibleWord(navCarModelId, state.carBodyWord),
+                navWorkingIndicator = NavDriverAssist.visibleIndicator(assist),
+                navSetSpeedStyle = speedStyle,
+                navSetSpeedKmh = if (speedStyle != 0) assist?.setSpeedKmh else null,
             )
+        }
+
+        private fun navAssist(caps: ClusterThemeCapabilities, state: StandardVehicleState): DriverAssistState? =
+            if (caps.usesNavProtocol && DriverAssistState.supports(state.modelId)) state.driverAssist else null
+
+        /** 停车时仍需在下一次灯光翻转时重绘，定速巡航与安全顶栏共用最早截止时间。 */
+        internal fun nextProceduralBlinkDeadlineMs(
+            caps: ClusterThemeCapabilities,
+            state: StandardVehicleState,
+            nowMs: Long,
+        ): Long? {
+            val safety = F510sSafetyOverlayRenderer.nextBlinkDeadlineMs(state, nowMs)
+            val cruise = NavDriverAssist.nextBlinkDeadlineMs(navAssist(caps, state), nowMs) ?: return safety
+            return if (safety == null) cruise else minOf(safety, cruise)
         }
 
         /** 计算导航视觉截止点唤醒延迟：仅导航主题且存在有限截止点时返回 max(50ms, deadline - nowMs)。 */

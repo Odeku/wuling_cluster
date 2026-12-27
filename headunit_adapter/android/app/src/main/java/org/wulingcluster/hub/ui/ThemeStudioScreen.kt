@@ -22,6 +22,8 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import org.wulingcluster.hub.AssetClusterIconProvider
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -35,7 +37,13 @@ import org.wulingcluster.theme.*
 
 @Composable
 fun ThemeStudioScreen(initial: ThemePackage, back: () -> Unit, applied: () -> Unit) {
-    val s = remember { StudioState(initial) }
+    val s = remember {
+        StudioState(initial).apply {
+            val link = Hub.link.value
+            if (initial.manifest.modelId !in listOf("F510S", "F510C") && link.vehicleFresh &&
+                link.deviceInfo.modelId in listOf("F510C", "F510S")) vehicleModel = link.deviceInfo.modelId
+        }
+    }
     val scope = rememberCoroutineScope()
     val notify = rememberNotice()
     var focus by rememberSaveable { mutableStateOf(false) }
@@ -110,7 +118,7 @@ fun ThemeStudioScreen(initial: ThemePackage, back: () -> Unit, applied: () -> Un
                     Action("第 $page 页", selected = s.page == page) { s.page = page }
                 }
             }
-            ThemeImage(s.doc, s.preview, Modifier.weight(1f).fillMaxWidth(), s.showSlot)
+            ThemeImage(s.doc, s.preview, Modifier.weight(1f).fillMaxWidth(), s.showSlot, studioDemo = true)
         }
         return
     }
@@ -249,19 +257,10 @@ fun ThemeStudioScreen(initial: ThemePackage, back: () -> Unit, applied: () -> Un
         "new",
         "child",
         "component" -> {
-            val types = typeLabels.keys.toList()
-            Choices(
-                if (key == "component") "选择绘制组件" else "新建节点",
-                typeLabels.values.toList() + if (key == "new") listOf("车速组预设") else emptyList(),
-                ::close,
-            ) { i ->
-                if (i == types.size) s.speedGroup()
-                else
-                    s.create(
-                        types[i],
-                        if (key == "child") s.current?.id.orEmpty() else "",
-                        key == "component",
-                    )
+            ComponentChooser(key, ::close) { type, kind ->
+                if (type == null) s.speedGroup()
+                else s.create(type, if (key == "child") s.current?.id.orEmpty() else "",
+                    replace = key == "component", kind = kind)
                 if (s.drawer != "") s.drawer = "props"
             }
         }
@@ -318,33 +317,48 @@ fun ThemeStudioScreen(initial: ThemePackage, back: () -> Unit, applied: () -> Un
 
 @Composable
 private fun Simulation(s: StudioState, close: () -> Unit) {
-    val lamps = Hub.platform.profile.lamps.entries.toList()
+    val lamps = Hub.platform.profile.lamps.entries.filterNot {
+        it.key == "hv" || it.key == "hdc" && s.vehicleModel == "F510C"
+    }
     StudioDialog("模拟车况 · 仅供预览", close) {
-        Bar {
-            listOf("行驶", "驻车", "能量回收", "低电量").forEachIndexed { i, name ->
-                Action(name, selected = i == s.sample) {
-                    s.sample = i
-                    s.speed = if (i == 1) 0 else 86
-                    s.demoGear = if (i == 1) "P" else "D"
-                    s.lamps = if (i == 3) listOf("soc_low") else emptyList()
+        LazyColumn(Modifier.heightIn(max = 580.dp)) {
+            item { VehicleExamples(s) }
+            item {
+                Bar {
+                    listOf("行驶", "驻车", "能量回收", "低电量").forEachIndexed { i, name ->
+                        Action(name, selected = i == s.sample) {
+                            s.sample = i
+                            s.scenario = 0
+                            s.speed = if (i == 1) 0 else 86
+                            s.demoGear = if (i == 1) "P" else "D"
+                            s.lamps = if (i == 3) listOf("soc_low") else emptyList()
+                        }
+                    }
+                }
+                Bar {
+                    listOf("P", "R", "N", "D").forEach { gear ->
+                        Action(gear, selected = (if (s.scenario == 3) "P" else s.demoGear) == gear, enabled = s.scenario != 3) { s.demoGear = gear }
+                    }
+                    Action(if (s.electric) "纯电" else "插混") { s.electric = !s.electric }
+                    Action("模拟视频", selected = s.showSlot) { s.showSlot = !s.showSlot }
+                }
+                val previewSpeed = if (s.scenario == 3) 0 else s.speed
+                Text("车速   $previewSpeed km/h")
+                Slider(previewSpeed.toFloat(), { s.speed = it.toInt() },
+                    enabled = s.scenario != 3, valueRange = 0f..240f)
+                Bar {
+                    Action("全部点亮") { s.lamps = (lamps.map { it.key } + "hv").distinct() }
+                    Action("清空") { s.lamps = emptyList(); s.scenario = 0; s.bodyWord = 0 }
+                    Action("查看效果", primary = true, click = close)
                 }
             }
-        }
-        Bar {
-            listOf("P", "R", "N", "D").forEach { gear ->
-                Action(gear, selected = s.demoGear == gear) { s.demoGear = gear }
+            items(InstrumentSignals.bodyBits) { (bit, name) ->
+                val mask = 1 shl bit
+                Toggle("车模 · $name", s.bodyWord and mask != 0) {
+                    s.bodyWord = if (it) s.bodyWord or mask else s.bodyWord and mask.inv()
+                }
             }
-            Action(if (s.electric) "纯电" else "插混") { s.electric = !s.electric }
-            Action("模拟视频", selected = s.showSlot) { s.showSlot = !s.showSlot }
-        }
-        Text("车速   ${s.speed} km/h")
-        Slider(s.speed.toFloat(), { s.speed = it.toInt() }, valueRange = 0f..240f)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Action("全部点亮") { s.lamps = lamps.map { it.key } }
-            Action("清空") { s.lamps = emptyList() }
-            Action("查看效果", primary = true, click = close)
-        }
-        LazyColumn(Modifier.heightIn(max = 320.dp)) {
+            item { Text("仪表指示灯", color = BizColors.TextSecondary) }
             items(lamps) { (key, name) ->
                 Toggle(name, key in s.lamps) { s.lamps = if (it) s.lamps + key else s.lamps - key }
             }
@@ -500,10 +514,21 @@ private fun Tree(s: StudioState, modifier: Modifier) {
 @Composable
 private fun StudioCanvas(s: StudioState, modifier: Modifier) {
     val m = s.doc.manifest
-    val renderer = remember { ThemeCanvasRenderer() }
+    val assets = LocalContext.current.applicationContext.assets
+    val renderer = remember(assets) {
+        ThemeCanvasRenderer().apply {
+            setIconProvider(AssetClusterIconProvider(assets))
+            setL31MusicDataSource(ComponentSamples.music)
+        }
+    }
+    val demoNow = remember { android.os.SystemClock.elapsedRealtime() }
+    val demoNav = remember(s.doc.usesNavigationWidgets) {
+        if (s.doc.usesNavigationWidgets) ComponentSamples.nav(demoNow) else null
+    }
     DisposableEffect(renderer) { onDispose { renderer.clearCache() } }
     val state =
-        remember(s.dark, s.speed, s.page, s.sample, s.lamps, s.electric, s.demoGear) { s.preview }
+        remember(s.dark, s.speed, s.page, s.sample, s.lamps, s.electric, s.demoGear,
+            s.vehicleModel, s.driving, s.scenario, s.bodyWord) { s.preview }
     // Keep gesture detectors alive across selection and drag while always hit-testing the
     // same projection that painted the current frame.
     val editor by
@@ -669,7 +694,7 @@ private fun StudioCanvas(s: StudioState, modifier: Modifier) {
             c.scale(scale, scale)
             c.clipRect(0, 0, m.width, m.height)
             c.drawColor(android.graphics.Color.BLACK)
-            renderer.renderEditor(c, editor, s.showSlot)
+            renderer.renderEditor(c, editor, s.showSlot, demoNav, demoNow)
             c.restore()
             drawRect(
                 Color(0x665DA9B9),
