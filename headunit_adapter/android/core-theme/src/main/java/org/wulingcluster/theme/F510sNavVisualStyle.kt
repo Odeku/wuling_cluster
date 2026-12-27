@@ -70,7 +70,7 @@ internal object NavMaterial {
 }
 
 /** 仅由一个 renderer 持有。revision 随色板或驾驶模式变化，不随快照版本变动。 */
-internal class F510sNavVisualStyle {
+class F510sNavVisualStyle {
     lateinit var p: L31AuroraWingPalette
         private set
     lateinit var m: L31ModeAccent

@@ -1,8 +1,10 @@
 package org.wulingcluster.hub.ui
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.SurfaceTexture
+import android.provider.Settings
 import android.os.SystemClock
 import android.view.Surface as OutputSurface
 import android.view.TextureView
@@ -39,6 +41,7 @@ import kotlinx.coroutines.*
 import org.wulingcluster.hub.ClusterHubRuntime as Hub
 import org.wulingcluster.hub.AssetClusterIconProvider
 import org.wulingcluster.hub.NavPreview
+import org.wulingcluster.hub.music.online.OnlineMusicPhase
 import org.wulingcluster.protocol.ClusterOutputMode
 import org.wulingcluster.protocol.Xg10Protocol
 import java.util.Locale
@@ -272,6 +275,8 @@ private fun OverviewScreen(
     val showAllIconsPreview by Hub.showAllIconsPreview.collectAsState()
     val l31Prefs by Hub.l31VisualPrefs.collectAsState()
     val music by Hub.musicSnapshot.collectAsState()
+    val onlineMusic by Hub.onlineMusicStatus.collectAsState()
+    val context = LocalContext.current
     val isNavVector = active?.let { Hub.isNavVectorTheme(it) } == true
     val showL31Panel = active?.let { Hub.supportsL31VisualPrefs(it) } == true
     var nowElapsedMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
@@ -428,6 +433,24 @@ private fun OverviewScreen(
                         }
                         Text(info, color = BizColors.TextSecondary, fontSize = 14.sp)
                         activeLampEntries.forEach { (label, tint) -> IndicatorPill(label, tint) }
+                        Spacer(Modifier.width(2.dp))
+                        when {
+                            !onlineMusic.permissionGranted -> {
+                                CompactChip("开启第三方歌词") {
+                                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                                }
+                            }
+                            onlineMusic.usingStandard -> {
+                                when (onlineMusic.phase) {
+                                    OnlineMusicPhase.LOADING -> BizPill("歌词匹配中", fg = BizColors.TextSecondary, bg = BizColors.CardSub, border = BizColors.CardSub)
+                                    OnlineMusicPhase.READY -> BizPill("在线歌词 · ${onlineMusic.provider}", fg = BizColors.Ok, bg = BizColors.OkSoft, border = BizColors.Ok)
+                                    OnlineMusicPhase.NOT_FOUND -> BizPill("未找到歌词", fg = BizColors.TextSecondary, bg = BizColors.CardSub, border = BizColors.CardSub)
+                                    OnlineMusicPhase.ERROR -> CompactChip("歌词服务不可用") { Hub.reconnectMusicBridgeNow() }
+                                    OnlineMusicPhase.IDLE -> Unit
+                                }
+                            }
+                            else -> BizPill("第三方歌词已授权", fg = BizColors.TextSecondary, bg = BizColors.CardSub, border = BizColors.CardSub)
+                        }
                     }
                     Row(
                         Modifier.clickable { Hub.setShowAllIconsPreview(!showAllIconsPreview) },

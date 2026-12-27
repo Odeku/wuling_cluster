@@ -84,6 +84,7 @@ dependencies {
     implementation(project(":cluster-sdk"))
     implementation(project(":core-protocol"))
     implementation(project(":core-theme"))
+    implementation(project(":theme-visual-nav-fullbleed"))
     implementation(project(":core-renderer"))
 
     implementation("androidx.core:core-ktx:1.13.1")

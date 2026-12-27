@@ -16,7 +16,7 @@ import kotlin.math.sqrt
 import org.wulingcluster.sdk.StandardVehicleState
 
 /** 扩展素材不是高德 ID。全部 14 项在构造期一次性预建，热路径零分配。 */
-internal enum class NavExtraArtwork {
+enum class NavExtraArtwork {
     ENTER_LEFT, ENTER_RIGHT, EXIT_LEFT,
     FORK_LEFT, FORK_RIGHT, FORK_CENTER,
     ROUND_EXIT, ROUND_CLOCKWISE, ROUND_COUNTERCLOCKWISE,
@@ -24,17 +24,17 @@ internal enum class NavExtraArtwork {
 }
 
 /** 感知带电子眼分类图标枚举（含区间测速与通用兜底）。 */
-internal enum class NavCameraKind {
+enum class NavCameraKind {
     SPEED, RED_LIGHT, CAPTURE, EMERGENCY, BUS_LANE, INTERVAL, GENERIC,
 }
 
 /** 感知带 30425 国标三角安全警示牌分类枚举。 */
-internal enum class NavSafetyKind {
+enum class NavSafetyKind {
     BEND, SERIES_BEND, STEEP_SLOPE, ROCKFALL, SCHOOL, GENERIC,
 }
 
 /** 底栏高速沿途设施（sapaType）分类枚举；默认与未知严禁落回 FUEL。 */
-internal enum class NavServiceKind {
+enum class NavServiceKind {
     FACILITY, FUEL, CHARGE, TOLL_GATE, PARKING,
 }
 
@@ -248,7 +248,7 @@ private class GroundMark {
 }
 
 /** 单个渲染器独占。所有图标在构造期定型，绘制只平移和缩放。 */
-internal class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
+class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.style = Paint.Style.STROKE

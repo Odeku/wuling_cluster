@@ -26,7 +26,7 @@ import org.wulingcluster.sdk.NavTrafficLightItem
 import org.wulingcluster.sdk.StandardVehicleState
 
 /** 渲染层信号灯四态裁决结果。 */
-internal enum class NavSignalPhase {
+enum class NavSignalPhase {
     NONE,
     RED,
     YELLOW,
@@ -34,7 +34,7 @@ internal enum class NavSignalPhase {
 }
 
 /** 标准转向与国内设施转向语义（冻结 22 值：前 14 值顺序与名称不变，尾部追加 8 项扩展语义）。 */
-internal enum class NavTurnGlyph {
+enum class NavTurnGlyph {
     STRAIGHT,
     LEFT,
     RIGHT,
@@ -60,7 +60,7 @@ internal enum class NavTurnGlyph {
 }
 
 /** 零分配红绿灯展示输出容器（每个渲染器实例独享 1 份，热路径严禁 copy/新建对象）。 */
-internal class NavDisplayLight {
+class NavDisplayLight {
     var phase: NavSignalPhase = NavSignalPhase.NONE
     var remainingSec: Int = 0
     var waitRound: Int = 0
@@ -79,14 +79,14 @@ internal class NavDisplayLight {
 }
 
 /** 规范化后的单条矢量路口折线（坐标已缩放至 [0, 1]，点数 <= 64）。 */
-internal class NormalizedManeuverRoad(
+class NormalizedManeuverRoad(
     val isMain: Boolean,
     val pointCount: Int,
     val coords: FloatArray,
 )
 
 /** 规范化后的 30426 矢量路口拓扑缓存数据。 */
-internal class NormalizedManeuverSet(
+class NormalizedManeuverSet(
     val contentHash: Int,
     val routeEpoch: Long,
     val roadCount: Int,
@@ -101,7 +101,7 @@ internal class TmcSegmentSpan(
 )
 
 /** 车道图标复合箭头标记。 */
-internal data class LaneArrowMask(
+data class LaneArrowMask(
     val straight: Boolean = false,
     val left: Boolean = false,
     val right: Boolean = false,
@@ -137,7 +137,7 @@ internal fun resolveKnownTurnGlyphById(iconId: Int): NavTurnGlyph? =
 internal fun resolveTurnGlyphById(iconId: Int): NavTurnGlyph =
     F510sAmapNavVectorLogic.resolveTurnGlyphById(iconId)
 
-internal fun resolveCameraKind(camera: NavCameraAlertData): NavCameraKind =
+fun resolveCameraKind(camera: NavCameraAlertData): NavCameraKind =
     F510sAmapNavVectorLogic.resolveCameraKind(camera)
 
 internal fun resolveDisplayTrafficLight(
@@ -152,6 +152,19 @@ internal fun resolveDisplayTrafficLight(
  * 自绘官方导航矢量渲染器的纯 Kotlin 业务与几何逻辑（零 Android 运行时依赖，供 JVM 单测直接覆盖）。
  */
 object F510sAmapNavVectorLogic {
+    // ---- 自绘视觉模块（独立 Gradle 模块）用到的紧凑转发，内部布局细节仍封装在 core-theme ----
+    fun formatIntervalProgressText(camera: NavCameraAlertData): String =
+        F510sNavWidgetLayout.formatIntervalProgressText(camera)
+
+    fun cameraDisplayDistance(camera: NavCameraAlertData): Int =
+        F510sNavWidgetLayout.cameraDisplayDistance(camera)
+
+    fun resolveCameraFullLabel(camera: NavCameraAlertData): String =
+        F510sNavWidgetLayout.resolveCameraFullLabel(camera)
+
+    fun resolveSafetyLabel(facilityType: Int): String =
+        F510sNavWidgetLayout.resolveSafetyLabel(facilityType)
+
     // 舞台硬裁剪 [380, 104, 900, 418)
     const val STAGE_LEFT = L31Constants.NAV_STAGE_LEFT.toFloat()       // 380f
     const val STAGE_TOP = L31Constants.NAV_STAGE_TOP.toFloat()         // 104f
@@ -357,7 +370,7 @@ object F510sAmapNavVectorLogic {
      * 统一电子眼语义分类（复用 `NavCameraAlertData.isIntervalSpeedCamera()` 最高优先，
      * 其余类型与 `resolveCameraLabel` 文案表 100% 一致，杜绝图文错配）。
      */
-    internal fun resolveCameraKind(camera: NavCameraAlertData): NavCameraKind {
+    fun resolveCameraKind(camera: NavCameraAlertData): NavCameraKind {
         if (camera.isIntervalSpeedCamera()) return NavCameraKind.INTERVAL
         return when (camera.cameraType) {
             0 -> NavCameraKind.SPEED
@@ -380,7 +393,7 @@ object F510sAmapNavVectorLogic {
     }
 
     /** 映射高德 0..25 协议车道图标到多箭头组合掩码；15、21..25 及未知图标返回全 false，绝不回退为直行。 */
-    internal fun resolveLaneArrowMask(icon: Int): LaneArrowMask {
+    fun resolveLaneArrowMask(icon: Int): LaneArrowMask {
         if (!isKnownLaneIcon(icon)) return LaneArrowMask()
         return when (icon) {
             0, 13 -> LaneArrowMask(straight = true)
@@ -622,7 +635,7 @@ object F510sAmapNavVectorLogic {
      * - 同向灯色冲突或多异向活跃灯无法唯一裁决时返回 false，绝不按首项误导放行；
      * - 黄灯 `status == 3` 放行展示（`phase=YELLOW, remainingSec=0, waitRound=0`）。
      */
-    internal fun resolveDisplayTrafficLight(
+    fun resolveDisplayTrafficLight(
         light: NavTrafficLightData?,
         guidance: NavVisualGuidance?,
         mode: NavMode,
@@ -918,10 +931,20 @@ internal class NavRoadMotionController {
  * - 主指令与信号灯 + 随后、限速与事件 + 全宽 496px 道路与居中车模 + 单行底栏。
  */
 internal class F510sAmapNavVectorRenderer {
+    private companion object {
+        const val FULLBLEED_WIDTH = 1280f
+        const val FULLBLEED_HEIGHT = 480f
+        const val FULLBLEED_SCALE = 3f
+        // 视口底边 = 路面底 ROAD_BOTTOM(376)；高 = 480 / 3；左右以舞台中线 640 居中。
+        val FULLBLEED_VIEW_TOP = F510sAmapNavVectorLogic.ROAD_BOTTOM - FULLBLEED_HEIGHT / FULLBLEED_SCALE
+        val FULLBLEED_VIEW_LEFT = F510sAmapNavVectorLogic.STAGE_CX - (FULLBLEED_WIDTH / FULLBLEED_SCALE) / 2f
+    }
+
     private val logic = F510sAmapNavVectorLogic
     private val style = F510sNavVisualStyle()
     private val assets = F510sNavVectorAssets(style)
     private val road = F510sNavRoadCanvas(style, assets)
+    private val visualFrame = ThemeVisualFrame()
     private val widgets = F510sNavWidgets(style, assets)
     private val motionController = NavRoadMotionController()
     private val laneLayout = NavLaneLayout()
@@ -1010,12 +1033,21 @@ internal class F510sAmapNavVectorRenderer {
         allowNavRoadSimSpeed: Boolean = false,
         allowNavRoadOfflineFallback: Boolean = false,
         roadOnly: Boolean = false,
+        fullBleed: Boolean = false,
+        visualKey: String = "",
+        visualParams: ThemeVisualParams = ThemeVisualParams.EMPTY,
     ) {
         val saved = canvas.save()
         try {
-            // 舞台外框硬裁剪 [380, 104, 900, 418) + 内容安全裁剪 y <= 406 物理保证 [406, 418) 呼吸带 0 侵入
-            canvas.clipRect(logic.STAGE_LEFT, logic.STAGE_TOP, logic.STAGE_RIGHT, logic.STAGE_BOTTOM)
-            canvas.clipRect(logic.STAGE_LEFT, logic.STAGE_TOP, logic.STAGE_RIGHT, logic.SAFE_BOTTOM)
+            if (fullBleed) {
+                // 1280×480 全幅：取景 520×314 舞台的下部窗口（宽 426.67 / 高 160，底边贴路面底 376），
+                // 等比 ×3 放大铺满整屏 —— 无拉伸变形，路面左右延伸到屏边、底边落到屏底 480。
+                canvas.clipRect(0f, 0f, FULLBLEED_WIDTH, FULLBLEED_HEIGHT)
+            } else {
+                // 舞台外框硬裁剪 [380, 104, 900, 418) + 内容安全裁剪 y <= 406 物理保证 [406, 418) 呼吸带 0 侵入
+                canvas.clipRect(logic.STAGE_LEFT, logic.STAGE_TOP, logic.STAGE_RIGHT, logic.STAGE_BOTTOM)
+                canvas.clipRect(logic.STAGE_LEFT, logic.STAGE_TOP, logic.STAGE_RIGHT, logic.SAFE_BOTTOM)
+            }
             val stage = canvas.save()
             try {
                 style.prepare(palette, driveMode)
@@ -1031,6 +1063,29 @@ internal class F510sAmapNavVectorRenderer {
                     allowNavRoadSimSpeed = allowNavRoadSimSpeed,
                     allowNavRoadOfflineFallback = allowNavRoadOfflineFallback,
                 )
+                if (fullBleed) {
+                    // 1280×480 全幅自绘：按主题布局的 visual key 走注册表，渲染实现独立成模块。
+                    val visualImpl = ThemeVisualRegistry.find(visualKey)
+                    if (visualImpl != null) {
+                        visualFrame.apply {
+                            this.width = FULLBLEED_WIDTH
+                            this.height = FULLBLEED_HEIGHT
+                            this.dark = !this@F510sAmapNavVectorRenderer.style.p.isDay
+                            this.snapshot = snap
+                            this.mode = mode
+                            this.visual = visual
+                            this.lanes = laneLayout
+                            this.motion = motion
+                            this.nowMs = nowElapsedMs
+                            this.style = this@F510sAmapNavVectorRenderer.style
+                            this.assets = this@F510sAmapNavVectorRenderer.assets
+                            this.displayLight = this@F510sAmapNavVectorRenderer.displayLight
+                            this.params = visualParams
+                        }
+                        visualImpl.draw(canvas, visualFrame)
+                    }
+                    return
+                }
                 if (roadOnly) {
                     if (mode != NavMode.STANDBY) {
                         road.draw(canvas, logic.ROAD_TOP, mode == NavMode.CRUISE, visual, laneLayout, motion, snap.location)

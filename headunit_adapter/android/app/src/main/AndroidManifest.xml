@@ -22,6 +22,7 @@
         </intent>
         <package android:name="com.zzh.launcher50s.alpha" />
         <package android:name="com.zzh.launcher50s" />
+        <package android:name="com.sgmw.local.media" />
         <package android:name="com.autonavi.amapauto" />
     </queries>
 
@@ -52,6 +53,16 @@
             <intent-filter>
                 <action android:name="org.wulingcluster.action.DATA_SERVICE" />
                 <action android:name="org.wulingcluster.action.VIDEO_SERVICE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".music.online.StandardMediaSessionListenerService"
+            android:label="第三方音乐歌词"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
     </application>

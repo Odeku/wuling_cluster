@@ -17,6 +17,8 @@ import android.view.Surface
 import android.os.Binder
 import org.wulingcluster.sdk.VideoChannel
 import org.wulingcluster.hub.music.LauncherMusicBridgeClient
+import org.wulingcluster.hub.music.online.OnlineMusicDataSource
+import org.wulingcluster.hub.music.online.OnlineMusicStatus
 import org.wulingcluster.hub.nav.AmapNavBridgeClient
 import org.wulingcluster.protocol.ClusterLinkSnapshot
 import org.wulingcluster.protocol.ClusterOutputMode
@@ -130,6 +132,8 @@ object ClusterHubRuntime {
         private set
     lateinit var musicClient: LauncherMusicBridgeClient
         private set
+    lateinit var onlineMusicClient: OnlineMusicDataSource
+        private set
     lateinit var navBridgeClient: AmapNavBridgeClient
         private set
     private lateinit var telemetryWs: TelemetryWsServer
@@ -219,7 +223,10 @@ object ClusterHubRuntime {
     val fullWidthNavPreview: StateFlow<Boolean> = _fullWidthNavPreview.asStateFlow()
 
     val musicSnapshot: StateFlow<L31MusicSnapshot>
-        get() = musicClient.snapshotFlow
+        get() = onlineMusicClient.snapshotFlow
+
+    val onlineMusicStatus: StateFlow<OnlineMusicStatus>
+        get() = onlineMusicClient.status
 
     private val _allowedPackages = MutableStateFlow(
         setOf(
@@ -277,7 +284,7 @@ object ClusterHubRuntime {
                         val link = _link.value
                         if (!link.vehicleFresh || state.modelId != link.deviceInfo.modelId) return
                         if (started) {
-                            navPager.onFrame(state, _activeTheme.value?.manifest?.id, _outputMode.value, musicClient)
+                            navPager.onFrame(state, _activeTheme.value?.manifest?.id, _outputMode.value, onlineMusicClient)
                             publishL31PrefsLocked()
                         }
                         _vehicle.value = state
@@ -303,6 +310,12 @@ object ClusterHubRuntime {
 
         musicClient = LauncherMusicBridgeClient(appContext) { lvl, msg ->
             addLog(lvl, msg)
+        }
+        onlineMusicClient = OnlineMusicDataSource(appContext) { lvl, msg ->
+            addLog(lvl, msg)
+            if (msg.startsWith("第三方音乐")) {
+                android.util.Log.i("ClusterHubLyrics", msg)
+            }
         }
 
         navBridgeClient = AmapNavBridgeClient(
@@ -330,7 +343,7 @@ object ClusterHubRuntime {
             widgetsAboveNormalVideo = _widgetsAboveVideo.value
             showSafetyOverlay = _safetyOverlay.value
             showAllIconsPreview = _showAllIconsPreview.value
-            setL31MusicDataSource(musicClient)
+            setL31MusicDataSource(onlineMusicClient)
             setNavDataSource(navBridgeClient)
             setL31VisualPrefs(_l31VisualPrefs.value)
             setPreviewVisible(false)
@@ -378,6 +391,7 @@ object ClusterHubRuntime {
         adapter.setPersistEnabled(_persistEnabled.value, _restoreSplash.value)
         adapter.start()
         musicClient.start()
+        onlineMusicClient.start()
         reconcileNavBridge("start_services")
         telemetryWs.start()
         videoTcp.start()
@@ -392,6 +406,7 @@ object ClusterHubRuntime {
         setFullWidthNavPreview(false)
         compositor.setPreviewVisible(false)
         compositor.stop()
+        onlineMusicClient.stop()
         musicClient.stop()
         reconcileNavBridge("stop_services")
         videoTcp.stop()
@@ -647,7 +662,13 @@ object ClusterHubRuntime {
     fun reconnectMusicBridgeNow() {
         if (!initialized) return
         musicClient.reconnectNow()
+        onlineMusicClient.refreshNow()
         addLog("info", "已请求立即重连桌面音乐桥")
+    }
+
+    /** Listener service callback; polling also re-checks access so no permission is assumed. */
+    fun onStandardMediaAccessChanged() {
+        if (initialized && started) onlineMusicClient.refreshNow()
     }
 
     private fun resetNavPagerLocked() {
@@ -818,6 +839,7 @@ object ClusterHubRuntime {
             "safetyOverlay=${_safetyOverlay.value} previewAll=${_showAllIconsPreview.value} theme=${_activeTheme.value?.manifest?.id ?: "-"} " +
             "l31(tone=${p.colorTone.name},followDayNight=${p.followVehicleDayNight},manualDay=${p.manualDayMode},subPanel=${p.subPanelMode.name}) " +
             "music(avail=${m.bridgeAvailable},reason=${m.unavailableReason.ifBlank { "-" }},hasTrack=${m.hasTrack},state=${m.playbackState},epoch=${m.sourceEpoch},track=${m.trackRevision},seq=${m.seq}) " +
+            "onlineMusic(${onlineMusicClient.status.value}) " +
             "nav(uses=$usesNav,started=$navBridgeStarted,conn=${ns.diagnostics.connectionState.name}," +
             "mode=${ns.mode.name},aidl=${ns.diagnostics.aidlPackets},bcast=${ns.diagnostics.broadcastPackets}," +
             "fullPreview=${_fullWidthNavPreview.value}) whitelist=${_whitelistEnabled.value} " +

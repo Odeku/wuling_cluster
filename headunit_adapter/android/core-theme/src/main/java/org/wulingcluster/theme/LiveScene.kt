@@ -333,7 +333,15 @@ class LiveScene(val theme: ThemePackage) {
             "trip_km" -> a.tripKm != b.tripKm
             "odo_trip" -> a.odoKm != b.odoKm || a.tripKm != b.tripKm
             "powertrain_mode" -> a.powertrain != b.powertrain || a.driveModeDisplay != b.driveModeDisplay
+            "drive_mode" -> a.driveMode != b.driveMode || a.powertrain != b.powertrain
+            "lamp_primary" -> a.activeLamps != b.activeLamps || a.driveMode != b.driveMode
+            "fault_codes", "fault_active" -> a.lampWord1 != b.lampWord1 || a.lampWord2 != b.lampWord2
             "soc_range" -> a.soc != b.soc || a.evRangeKm != b.evRangeKm
+            // 媒体内容由音乐版本号触发整帧重建（LiveScene.update reset），这里不重复比较
+            "media_title", "media_artist", "media_state", "media_playing", "media_has_track",
+            "media_position_ms", "media_duration_ms", "media_progress", "media_position_text",
+            "media_remaining_text", "media_duration_text", "media_lyric_prev",
+            "media_lyric_current", "media_lyric_next" -> a.clockText != b.clockText
             else -> Signals.number(w.binding, a) != Signals.number(w.binding, b)
         }
     }

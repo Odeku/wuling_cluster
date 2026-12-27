@@ -1,0 +1,24 @@
+{
+  "resources": [
+    {
+      "id": "assets/fault_idle_dark.png",
+      "path": "assets/fault_idle_dark.png",
+      "sha256": "3aa7df7da74ead9b8468180f5a08f3354c709d8c1ba2974d8514054ea724c53f"
+    },
+    {
+      "id": "assets/fault_idle_light.png",
+      "path": "assets/fault_idle_light.png",
+      "sha256": "215bc50e1507826b3d28815cc45dcbec288d8a7735d6d345349138a89fe4384b"
+    },
+    {
+      "id": "assets/fault_warn_dark.png",
+      "path": "assets/fault_warn_dark.png",
+      "sha256": "d31da2aaab0266aa9222387f29c2f062d7b45649e61c10014370baee65c74bcc"
+    },
+    {
+      "id": "assets/fault_warn_light.png",
+      "path": "assets/fault_warn_light.png",
+      "sha256": "36c5b7508ddbb8e58b579f6fa0229da4a012a8d92d28fbe724129fd81491b1e3"
+    }
+  ]
+}

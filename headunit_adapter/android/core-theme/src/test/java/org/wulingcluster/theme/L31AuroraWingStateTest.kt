@@ -426,7 +426,8 @@ class L31AuroraWingStateTest {
         assertNotEquals(ng.ink, dg.ink)
         assertNotEquals(nb.ink, db.ink)
 
-        assertEquals("经济", L31AuroraWingLogic.formatDriveMode("e"))
+        assertEquals("经济", L31AuroraWingLogic.formatDriveMode("E"))
+        assertEquals("经济+", L31AuroraWingLogic.formatDriveMode("e"))
         assertEquals("运动", L31AuroraWingLogic.formatDriveMode("S"))
         assertEquals("标准", L31AuroraWingLogic.formatDriveMode("N"))
         assertEquals("标准", L31AuroraWingLogic.formatDriveMode(""))
