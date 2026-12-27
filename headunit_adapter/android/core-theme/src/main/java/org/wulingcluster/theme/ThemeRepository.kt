@@ -329,6 +329,7 @@ object BuiltInPresets {
             description = "将关键行车数据收窄到左右边栏，中央 840×420 超大空间留给外部导航视频",
             modelId = "F510S",
             builtIn = true,
+            requiredSignals = listOf("media.title"),
         ),
         widgets = listOf(
             ThemeWidget("bg", "极简背景", WidgetType.BACKGROUND, 0, 0, 1280, 480, zIndex = 0, colorDark = "#070B12", colorLight = "#EDF1F7"),
