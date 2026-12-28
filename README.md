@@ -1,23 +1,123 @@
+<p align="center">
+  <img src="docs/previews/app_icon.png" alt="Wuling Cluster Icon" width="120" />
+</p>
+
 # Wuling Cluster（五菱液晶仪表工程）
 
-五菱系列车型液晶仪表配套与车机 Android 端双端口（`TCP 10010` 视频流控制 / `TCP 10011` 车身与状态遥测）适配总工程。
+面向五菱系列车型的液晶仪表固件扩展、Android 车机聚合基座（`WulingClusterHub`）、XG10 双端口开放通信协议与离线仿真模拟器工程。
+
+> [!WARNING]
+> **风险自负声明**：刷写仪表固件及车机端改造属于非官方行为，存在操作失误导致升级失败、系统异常或影响质保的风险。**请务必严格核对车型与固件版本，一切操作风险与后果由使用者自行承担**；行驶过程中请勿分心操作车机，确保行车安全。
+
+---
+
+## 核心特性
+
+- **双端口开放协议（XG10）**：
+  - `TCP 10010`：视频流投屏（最高 30 fps `1280×480` Baseline YUV420 JPEG，支持全屏主题、局部画中画 PiP、暗底抠图 HUD 及 L1 显存截屏）。
+  - `TCP 10011`：实时车身遥测、13 路车模门灯状态、四轮胎压与 45 项仪表指示灯。
+- **原厂安全保护与回退**：Bootloader 与原厂核心分区 0 改动；内置 3 秒看门狗断流自动回退原车仪表，并支持原车方向盘分页手势随时恢复原车显示。
+- **Android 车机聚合基座 & V2 主题工作室**：内置官方高德 9.5 矢量导航与流光翼境主题，支持可视化编辑画布、图片/MP4 场景壁纸混播、自定义车模门灯联动及 `.wctheme.zip` 导入导出。
+- **开放生态与离线开发**：对外提供 Android AIDL（车况订阅 + 普通/顶层双通道外部视频 `Surface`）、本地 WebSocket（`10021`）/ TCP（`10020`）接口及零依赖 Python 离线仪表模拟器。
+
+---
+
+## 效果预览（默认主题：官方导航 · 矢量仪表）
+
+以下为默认内置主题（`1280×480` 原生输出）在日间与夜间模式下的实际渲染效果：
+
+**白天模式（城市导航 · 红绿灯倒计时 / 电子眼 / 车道引导）**
+
+![默认主题白天效果](docs/previews/default_theme_day.png)
+
+**黑夜模式（高速导航 · 出口看板 / 区间测速 / 服务区提示）**
+
+![默认主题黑夜效果](docs/previews/default_theme_night.png)
+
+---
+
+## 当前支持车型
+
+> 严禁跨车型混刷固件！刷入前请确认车辆型号与仪表原厂底包版本一致。
+
+| 车型 | 平台代号 | 仪表原厂底包 | 推荐刷入固件 | 固件包路径 | 实车状态 |
+| --- | --- | --- | --- | --- | --- |
+| 五菱星光 S | `F510S` | `V1.05` | `V1.16`（含 L1 显存截屏；另提供 `V1.15`） | [vehicles/f510s_starlight_s/prebuilt/](vehicles/f510s_starlight_s/prebuilt/) | 已实车验证 |
+| 五菱星光 | `F510C` | `V2.25` | `ic_V2.26` | [vehicles/f510c_starlight/prebuilt/](vehicles/f510c_starlight/prebuilt/) | 已实车验证 |
+
+---
+
+## 固件刷入与基座安装指南
+
+### 1. 刷前准备
+
+1. **确保存储空间充足**：保持车机**内置存储至少有 8 GB 以上可用空间**，避免升级校验或解压失败。
+2. **准备 FAT32 格式 U 盘**：使用空 U 盘并将其**格式化为 FAT32 文件系统**（**必须为 FAT32**，不建议使用 NTFS 或 exFAT）。
+3. **核对并获取固件包**：根据车型下载或取出对应的预编译升级包：
+   - 星光 S（`F510S`）：`vehicles/f510s_starlight_s/prebuilt/F510S_vid10010_v116.zip`
+   - 星光（`F510C`）：`vehicles/f510c_starlight/prebuilt/F510C_vid10010_ic_V2.26.zip`
+
+### 2. 刷入仪表固件
+
+1. **解压到 U 盘根目录**：将对应车型的升级包**直接解压到 FAT32 U 盘的根目录**下（确保升级文件位于根目录，不要额外套一层文件夹）。
+2. **插入副驾侧 USB 口**：车辆上电后，将 U 盘插入**靠近副驾一侧的车机 USB 接口**。
+3. **等待刷入完成**：车机识别升级包后会自动开始刷入仪表固件。**刷入期间请保持车辆通电，切勿断电、熄火或拔出 U 盘**。
+4. **重启生效**：等待升级提示完成、仪表重启生效后，再安全拔出 U 盘。
+
+> 如需恢复原厂仪表固件，可按同样流程刷入对应车型的官方未修改原厂底包。
+
+### 3. 通过 ADB 安装车机基座软件
+
+仪表固件刷入完成后，通过 ADB 将车机基座 App（`WulingClusterHub`）安装到车机上即可使用：
+
+```bash
+# 连接车机 ADB 后安装基座 APK（自行编译或使用已构建的安装包）
+adb install -r WulingClusterHub.apk
+```
+
+安装完成后在车机打开基座 App，确认首页识别到对应车型并建立连接，即可开启仪表投屏、切换主题或配置导航/壁纸。本地编译方式详见 [headunit_adapter/android/README.md](headunit_adapter/android/README.md)。
+
+---
 
 ## 目录结构
 
 ```text
 wuling_cluster/
-├── vehicles/                      # 车型目录（按车型细分）
-│   ├── f510c_starlight/           # 星光（F510C）
-│   └── f510s_starlight_s/         # 星光 S（F510S）
-├── headunit_adapter/              # 仪表盘车机端适配目录（Android App / SDK / 调试工具）
-│   ├── docs/
-│   │   └── XG10_PROTOCOL.md       # 双端口开放通信协议与车身信号/故障灯位表规范
-│   ├── native_tools/              # 车机端命令行测试工具
-│   └── android/                   # Android 车机端投屏与车身状态适配工程
-└── cluster_simulator/             # 离线液晶仪表模拟器（XG10 v1 协议引擎 + 1280×480 Web GUI）
+├── vehicles/                      # 车型仪表固件源码、预编译刷机包与回归测试
+│   ├── f510c_starlight/           # 五菱星光（F510C）ic_V2.26 预编译包
+│   └── f510s_starlight_s/         # 五菱星光 S（F510S）V1.16 固件构建工程与 Unicorn 仿真
+├── headunit_adapter/              # 车机端适配工程
+│   ├── docs/                      # XG10 通信协议规范、V2 主题包规范与性能基线
+│   ├── native_tools/              # 车机端 C 命令行调试与抓拍工具
+│   └── android/                   # Android 车机聚合基座（WulingClusterHub）与开放 SDK
+└── cluster_simulator/             # 零依赖离线液晶仪表模拟器（1280×480 Web GUI + 协议验收）
 ```
 
 ## 文档入口
 
-- 仪表双端口开放通信协议规范：[XG10_PROTOCOL.md](headunit_adapter/docs/XG10_PROTOCOL.md)
-- 离线仪表模拟器使用说明：[cluster_simulator/README.md](cluster_simulator/README.md)
+- 双端口通信协议与信号位表规范：[headunit_adapter/docs/XG10_PROTOCOL.md](headunit_adapter/docs/XG10_PROTOCOL.md)
+- Android 车机基座、开放 SDK 与编译指南：[headunit_adapter/android/README.md](headunit_adapter/android/README.md)
+- V2 `.wctheme` 主题包格式与信号字典：[headunit_adapter/docs/theme-v2/README.md](headunit_adapter/docs/theme-v2/README.md)
+- 离线液晶仪表模拟器使用说明：[cluster_simulator/README.md](cluster_simulator/README.md)
+
+---
+
+## 生态与交流群
+
+- **LingFans 菱粉交流群②**（QQ 群：`1092334229`）：菱粉桌面与相关软件交流
+- **哨了个兵二群**（QQ 群：`1071294032`）：车机哨兵模式与驻车监控
+- **五菱互联投屏**（QQ 群：`1035045046`）：五菱互联交流（如需 iOS 车控软件与行车分析软件，进群联系橘佬）
+
+## 贡献者清单
+
+感谢各位开发与共创伙伴（排名不分先后）：
+
+50car 开发者：`亮哥`（[syloox](https://github.com/syloox)） · hplay、wuling、mate 开发者：`橘子王`（[H-BL](https://github.com/H-BL)） · wcast、wplay 开发者：`悲伤的洋芋粑`（[lihangpotato](https://github.com/lihangpotato)） · 菱粉桌面开发者：`stargazer`（[Fromnowon](https://github.com/Fromnowon)） · 哨了个兵开发者：`#ccffee`（[ccffee-jc](https://github.com/ccffee-jc)） · 什么都会的：`电筒猫（猫姐）`
+
+---
+
+## 开源协议与免责声明
+
+- **开源协议**：本项目自研代码基于 [MIT License](LICENSE) 开源，可自由使用、修改与分发，请保留原始版权与许可声明。
+- **第三方组件声明**：启用分段 JPEG 编码的 Android 构建包含 `libjpeg-turbo`（遵循对应开源许可；*This software is based in part on the work of the Independent JPEG Group.*）。
+- **原厂资源与免责声明**：仓库中涉及的原厂底包及车辆原有固件组件版权归原车厂所有，本项目仅面向车友技术学习与个人实车研究适配，**不对因刷写固件、修改系统或不当使用造成的任何直接或间接损失承担责任，一切风险由使用者自行承担**。

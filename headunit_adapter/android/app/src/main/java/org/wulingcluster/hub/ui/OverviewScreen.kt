@@ -1270,14 +1270,15 @@ private fun SettingsHub(back: () -> Unit, top: Int, onTop: (Int) -> Unit) {
     Column {
         Bar {
             Action("‹ 首页", click = back)
-            listOf("显示偏好", "外部应用", "车况数据", "连接诊断").forEachIndexed { i, name ->
+            listOf("关于", "显示偏好", "外部应用", "车况数据", "连接诊断").forEachIndexed { i, name ->
                 Action(name, selected = i == tab) { tab = i }
             }
         }
         when (tab) {
-            1 -> VideoLayersScreen()
-            2 -> DataBusScreen()
-            3 -> SettingsScreen()
+            0 -> AboutEcosystemScreen()
+            2 -> VideoLayersScreen()
+            3 -> DataBusScreen()
+            4 -> SettingsScreen()
             else ->
                 Column(
                     Modifier.padding(24.dp).verticalScroll(rememberScrollState()),
