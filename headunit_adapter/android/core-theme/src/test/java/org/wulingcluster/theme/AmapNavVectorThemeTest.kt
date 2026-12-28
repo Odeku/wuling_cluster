@@ -85,13 +85,10 @@ class AmapNavVectorThemeTest {
     )
 
     @Test
-    fun builtInPresetsKeepOemDefaultAndIncludeVectorAndIconPreview() {
+    fun builtInPresetsDefaultToVectorAndKeepAurora() {
         val all = BuiltInPresets.all()
-        assertEquals(6, all.size)
-        assertEquals(L31Constants.THEME_ID, all[0].manifest.id)
-        assertEquals(BuiltInPresets.F510S_ALL_ICONS_PREVIEW_ID, all[1].manifest.id)
-        assertTrue(all.any { it.manifest.id == BuiltInPresets.DEFAULT_THEME_ID })
-        assertEquals(L31Constants.AMAP_NAV_VECTOR_THEME_ID, all.last().manifest.id)
+        assertEquals(listOf(L31Constants.THEME_ID, L31Constants.AMAP_NAV_VECTOR_THEME_ID), all.map { it.manifest.id })
+        assertEquals(L31Constants.AMAP_NAV_VECTOR_THEME_ID, BuiltInPresets.DEFAULT_THEME_ID)
         assertEquals("官方导航 · 矢量仪表", all.last().manifest.name)
         assertTrue(all.last().manifest.builtIn)
 

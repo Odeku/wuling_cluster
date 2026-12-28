@@ -141,7 +141,7 @@ class SafetyOverlayAndPreviewTest {
     }
 
     @Test
-    fun noTakeTwelveTruncationAndDefaultPresetIsPreview() {
+    fun noTakeTwelveTruncationAndDefaultPresetIsNav() {
         val allActive = StandardVehicleState(activeLamps = expectedKeys.toList())
         val labels = F510sSafetyOverlayRenderer.activeLabels(allActive)
         assertEquals(45, labels.size)
@@ -161,8 +161,8 @@ class SafetyOverlayAndPreviewTest {
             assertTrue(item.bottom <= 36f + 0.01f)
         }
 
-        // 校验首次启动默认主题回归上游原装 preset_f510s_oem_clean，同时保留 L3.1 / 全屏预览等全部内置预设
-        assertEquals(BuiltInPresets.f510sOemClean().manifest.id, BuiltInPresets.DEFAULT_THEME_ID)
+        assertEquals(BuiltInPresets.f510sAmapNavVector().manifest.id, BuiltInPresets.DEFAULT_THEME_ID)
+        assertTrue(BuiltInPresets.all().none { it.manifest.id in BuiltInPresets.retiredIds })
         assertTrue(BuiltInPresets.all().any { it.manifest.id == BuiltInPresets.DEFAULT_THEME_ID })
         assertEquals(L31Constants.THEME_ID, BuiltInPresets.all().first().manifest.id)
         val profile = TargetProfile(

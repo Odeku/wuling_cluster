@@ -25,7 +25,6 @@ import org.wulingcluster.protocol.ClusterOutputMode
 import org.wulingcluster.protocol.ExternalVideoTcpServer
 import org.wulingcluster.protocol.VehicleAdapter
 import org.wulingcluster.theme.forDisplay
-import org.wulingcluster.theme.BuiltInPresets
 import org.wulingcluster.protocol.TelemetryWsServer
 import org.wulingcluster.protocol.VehicleAdapterListener
 import org.wulingcluster.protocol.Xg10Protocol
@@ -399,18 +398,8 @@ object ClusterHubRuntime {
 
         // 自动扫描外部侧载目录（便于通过 adb push 直接加载原车 1:1 复刻 .wctheme.zip）
         autoImportSideLoadedThemes()
+        val active = loadActiveTheme()
         refreshThemes()
-        val active = runCatching {
-            val preferredId = themeRepo.getActiveThemeId()
-            val pkg = runCatching { themeRepo.getTheme(preferredId) }
-                .getOrElse { BuiltInPresets.f510sOemClean() }
-                .forDisplay(profile)
-            themeRepo.check(pkg)
-            pkg
-        }.getOrElse {
-            addLog("warn", "主题校验失败，使用内置主题：${it.message}")
-            BuiltInPresets.f510sOemClean()
-        }
         applyTheme(active)
         initialized = true
         reconcileNavBridge("init")
@@ -475,6 +464,10 @@ object ClusterHubRuntime {
         _previousThemeId.value = themeRepo.previous()
     }
 
+    private fun loadActiveTheme() = themeRepo.loadActiveTheme {
+        addLog("warn", "主题加载失败，使用默认主题：${it.message}")
+    }
+
     private fun applyTheme(theme: ThemePackage) = synchronized(vehicleLock) {
         val pages = themePager.bind(theme, platform.profile.pages)
         publishL31PrefsLocked()
@@ -523,10 +516,10 @@ object ClusterHubRuntime {
         val profile = platform.profile
         themeRepo = ThemeRepository(appContext, profile)
         runCatching {
-            val pkg = themeRepo.getTheme(themeRepo.getActiveThemeId()).forDisplay(profile)
-            themeRepo.check(pkg)
+            val pkg = loadActiveTheme()
             videoManager.updateSlots(pkg)
             applyTheme(pkg)
+            reconcileNavBridge("select_target")
         }.onFailure { addLog("warn", "切换车型档案后主题刷新失败：${it.message}") }
         refreshThemes()
         val label = TargetRegistry.byId(normalized)?.displayName ?: "自动识别（多固件）"
