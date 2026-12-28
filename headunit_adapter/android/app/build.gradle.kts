@@ -23,6 +23,25 @@ val configuredNdkVersion =
         ?: rootLocalProps.getProperty("cluster.ndkVersion")?.trim()?.takeIf { it.isNotEmpty() }
         ?: "26.1.10909125"
 
+val configuredVersionName =
+    providers.gradleProperty("clusterVersionName").orNull?.trim()?.takeIf { it.isNotEmpty() }
+        ?: "1.0.0"
+
+val configuredVersionCode =
+    providers.gradleProperty("clusterVersionCode").orNull?.trim()?.toIntOrNull()
+        ?: 1
+
+val releaseStoreFilePath = System.getenv("RELEASE_STORE_FILE")?.trim().orEmpty()
+val releaseStorePassword = System.getenv("RELEASE_STORE_PASSWORD").orEmpty()
+val releaseKeyAlias = System.getenv("RELEASE_KEY_ALIAS")?.trim().orEmpty()
+val releaseKeyPassword = System.getenv("RELEASE_KEY_PASSWORD").orEmpty()
+val hasReleaseSigning =
+    releaseStoreFilePath.isNotEmpty() &&
+        File(releaseStoreFilePath).isFile &&
+        releaseStorePassword.isNotEmpty() &&
+        releaseKeyAlias.isNotEmpty() &&
+        releaseKeyPassword.isNotEmpty()
+
 android {
     namespace = "org.wulingcluster.hub"
     compileSdk = 34
@@ -32,14 +51,32 @@ android {
         applicationId = "org.wulingcluster.hub"
         minSdk = 28
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = configuredVersionCode
+        versionName = configuredVersionName
         ndk {
             abiFilters += if (providers.gradleProperty("emulatorAbi").isPresent) listOf("x86_64") else listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = File(releaseStoreFilePath)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
+        getByName("release") {
+            isDebuggable = false
+            isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
         create("benchmark") {
             initWith(getByName("release"))
             matchingFallbacks += listOf("release")

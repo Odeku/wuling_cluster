@@ -71,11 +71,16 @@
 仪表固件刷入完成后，通过 ADB 将车机基座 App（`WulingClusterHub`）安装到车机上即可使用：
 
 ```bash
-# 连接车机 ADB 后安装基座 APK（自行编译或使用已构建的安装包）
+# 连接车机 ADB 后安装基座 APK（可从 GitHub Releases 下载官方签名版，或本地自行编译）
 adb install -r WulingClusterHub.apk
 ```
 
 安装完成后在车机打开基座 App，确认首页识别到对应车型并建立连接，即可开启仪表投屏、切换主题或配置导航/壁纸。本地编译方式详见 [headunit_adapter/android/README.md](headunit_adapter/android/README.md)。
+
+> **官方 Release APK 签名证书 SHA-256 指纹**（可用于核验安装包未被第三方二次打包篡改）：
+> ```text
+> 19:FE:34:5B:08:5B:9C:3C:94:5C:72:00:91:EA:6C:63:C1:85:D6:33:D8:C6:9F:43:F7:5D:5A:BF:1C:E4:D2:17
+> ```
 
 ---
 
