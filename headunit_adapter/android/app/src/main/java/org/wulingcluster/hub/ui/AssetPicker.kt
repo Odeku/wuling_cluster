@@ -68,7 +68,7 @@ internal fun Toggle(title: String, value: Boolean, onChange: (Boolean) -> Unit) 
 }
 
 @Composable
-private fun AssetThumb(file: File, font: Boolean) {
+internal fun AssetThumb(file: File, font: Boolean) {
     if (font) {
         val face by
             produceState<Typeface?>(null, file) {
@@ -105,13 +105,14 @@ private fun AssetThumb(file: File, font: Boolean) {
 
 /** A car ROM can supply neither a chooser nor a document provider. Local files always work. */
 @Composable
-internal fun AssetPicker(
+internal fun <T> AssetPicker(
     kind: String,
     project: ThemePackage?,
     close: () -> Unit,
     useExisting: ((String) -> Unit)? = null,
-    onLoaded: (String) -> Unit = {},
-    load: (InputStream) -> String,
+    onLoaded: (T) -> Unit = {},
+    validateExisting: ((String) -> Unit)? = null,
+    load: (InputStream) -> T,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -120,7 +121,8 @@ internal fun AssetPicker(
     var query by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    val zip = kind == "themes"
+    val carZip = kind == "cars"
+    val zip = kind == "themes" || carZip
     val font = kind == "fonts"
     val folder = if (font) "fonts" else "assets"
     val local = project?.rootDirPath?.let { File(it, folder) }
@@ -131,6 +133,7 @@ internal fun AssetPicker(
                 withContext(Dispatchers.IO) {
                     val exts =
                         when {
+                            carZip -> listOf("zip")
                             zip -> listOf("zip", "wctheme")
                             font -> listOf("ttf", "otf")
                             else -> listOf("png", "jpg", "jpeg", "webp")
@@ -158,11 +161,14 @@ internal fun AssetPicker(
                 val result =
                     withContext(Dispatchers.IO) { requireNotNull(opener()) { "文件不可读" }.use(load) }
                 onLoaded(result)
-                if (zip) notify(result)
+                if (kind == "themes") notify(result.toString())
                 close()
             } catch (e: Exception) {
                 error =
                     when {
+                        (carZip || validateExisting != null) && e is IllegalArgumentException ->
+                            e.message ?: "请检查车模图片和画布尺寸"
+                        carZip -> "请检查车模 ZIP 和图片格式"
                         font -> "无法导入 · 请选择可解析的 TTF 或 OTF 字体"
                         !zip -> "无法导入 · 请检查图片格式和尺寸"
                         e is IllegalArgumentException && e.message?.contains('/') == false ->
@@ -195,7 +201,20 @@ internal fun AssetPicker(
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .resolveActivity(context.packageManager) != null
         }
-    StudioDialog(if (zip) "导入主题包" else if (font) "字体库" else "图片库", { if (!loading) close() }) {
+    val title = when {
+        carZip -> "导入整套车模"
+        zip -> "导入主题包"
+        font -> "字体库"
+        else -> "图片库"
+    }
+    StudioDialog(title, { if (!loading) close() }) {
+        if (carZip) {
+            Text("选一个内置车模生成可编辑副本，或导入等尺寸图片 ZIP（含 body.png）。会替换本组件的素材，可撤销。")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Action("星光 S · F510S", enabled = !loading) { read { carSkinTemplate("F510S") } }
+                Action("星光 · F510C", enabled = !loading) { read { carSkinTemplate("F510C") } }
+            }
+        }
         Text("本机导入目录  ·  ${dirs.first().absolutePath}", color = BizColors.TextSecondary)
         Row(
             Modifier.horizontalScroll(rememberScrollState()),
@@ -250,12 +269,14 @@ internal fun AssetPicker(
                                     try {
                                         if (font)
                                             withContext(Dispatchers.IO) { FontAsset.load(file) }
-                                        useExisting(
-                                            file
-                                                .relativeTo(File(project!!.rootDirPath))
-                                                .invariantSeparatorsPath
-                                        )
+                                        val path = file.relativeTo(File(project!!.rootDirPath)).invariantSeparatorsPath
+                                        if (validateExisting != null) {
+                                            withContext(Dispatchers.IO) { validateExisting(path) }
+                                        }
+                                        useExisting(path)
                                         close()
+                                    } catch (e: IllegalArgumentException) {
+                                        error = e.message ?: "素材不可用，请重新导入"
                                     } catch (_: Exception) {
                                         error = "素材不可用，请重新导入"
                                     } finally {

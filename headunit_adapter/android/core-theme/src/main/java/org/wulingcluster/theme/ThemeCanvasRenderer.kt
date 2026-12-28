@@ -361,19 +361,14 @@ class ThemeCanvasRenderer {
                 // Resolve paths with the same containment check as the archive loader.
                 // Decode only the assets actually used on this page and in this day/night mode.
                 livePaths = theme.assets().associateWith { root.child(it) }
-                for (node in frame.compiled.nodes) {
-                    val w = node.widget
-                    for (path in listOf(w.assetLight, w.assetDark)) {
-                        if (path.isNotBlank()) targetSizes.getOrPut(path) { ImageTarget() }
-                            .include(w.width, w.height)
-                    }
-                }
+                for (node in frame.compiled.nodes) node.widget.indexImageTargets(targetSizes)
             }
             frame.baseDirty = true
         }
         if (darkMode != state.themeDark) {
             if (darkMode != null) {
                 val retained = theme.scene.ordered.mapTo(HashSet()) { it.asset(state.themeDark) }
+                theme.scene.ordered.forEach { w -> w.carSkin?.let { retained.addAll(it.paths) } }
                 for (key in bitmapCache.snapshot().keys) {
                     if (key !in retained) bitmapCache.remove(key)?.recycle()
                 }
@@ -482,8 +477,8 @@ class ThemeCanvasRenderer {
                 val source = bitmapCache.get(key) ?: continue
                 if (source.allocationByteCount >= 256 * 1024) {
                     bakedOnce.add(key)
-                    if (frame.normal.none { it.asset(state.themeDark) == key } &&
-                        frame.safety.none { it.asset(state.themeDark) == key })
+                    fun ThemeWidget.usesImage() = asset(state.themeDark) == key || carSkin?.paths?.contains(key) == true
+                    if (frame.normal.none { it.usesImage() } && frame.safety.none { it.usesImage() })
                         bitmapCache.remove(key)?.recycle()
                 }
             }
@@ -844,7 +839,9 @@ class ThemeCanvasRenderer {
         val asset = w.asset(dark)
         when (w.type) {
             WidgetType.GROUP -> Unit
-            WidgetType.INSTRUMENT -> components.draw(
+            WidgetType.INSTRUMENT -> if (w.carSkin?.custom == true) {
+                drawCarSkin(canvas, theme, w, dst, state)
+            } else components.draw(
                 canvas, w, state, live, iconProvider, accent(w, state), numeric(w, state),
             )
             WidgetType.BACKGROUND -> {
@@ -1031,6 +1028,24 @@ class ThemeCanvasRenderer {
         run.ink.offset(left.roundToInt(),run.y.roundToInt())
         if (w.overflow != "legacy" && !run.ink.intersect(w.x, w.y, w.x+w.width, w.y+w.height))
             run.ink.setEmpty()
+    }
+
+    /** All layers share the body's fitted destination, including its transparent margins. */
+    private fun drawCarSkin(
+        canvas: Canvas, theme: ThemePackage, widget: ThemeWidget, dst: RectF, state: StandardVehicleState,
+    ) {
+        val skin = widget.carSkin ?: return
+        val word = state.validBodyWord()
+        for (i in 0 until skin.layerCount) {
+            val path = skin.imageAt(i, word) ?: continue
+            val bitmap = loadThemeBitmap(theme, path, widget)
+            if (i == 0) {
+                if (bitmap == null) return
+                val scale = min(dst.width() / bitmap.width, dst.height() / bitmap.height)
+                dst.inset((dst.width() - bitmap.width * scale) / 2, (dst.height() - bitmap.height * scale) / 2)
+            }
+            if (bitmap != null) canvas.drawBitmap(bitmap, null, dst, imgPaint)
+        }
     }
 
     private fun image(c: Canvas, bmp: Bitmap, dst: RectF, w: ThemeWidget) {
@@ -1650,13 +1665,18 @@ class ThemeCanvasRenderer {
         else -> Signals.number(w.binding, s)
     }
 
-    private fun loadThemeBitmap(theme: ThemePackage, relPath: String): Bitmap? {
+    private fun loadThemeBitmap(theme: ThemePackage, relPath: String, car: ThemeWidget? = null): Bitmap? {
         if (relPath.isBlank() || theme.rootDirPath.isBlank()) return null
         val indexed = livePaths[relPath]
         val full = indexed ?: File(theme.rootDirPath).child(relPath)
-        val key = if (indexed != null) relPath else "${full.absolutePath}@${full.lastModified()}"
+        // In the editor, reuse the same decode while dragging between nearby sizes.
+        val preview = if (indexed == null) car else null
+        val width = if (preview != null) ((preview.width + 255) / 256) * 256 else 0
+        val height = if (preview != null) ((preview.height + 255) / 256) * 256 else 0
+        val key = if (indexed != null) relPath else "${full.absolutePath}@${full.lastModified()}:$width:$height"
         bitmapCache.get(key)?.let { return it }
-        val target = targetSizes[relPath]
+        val target = if (preview != null) ImageTarget().apply { include(width, height, carLayer = true) }
+            else targetSizes[relPath]
         val options = if (target != null && target.needsBounds) {
             BitmapFactory.Options().apply {
                 inJustDecodeBounds = true

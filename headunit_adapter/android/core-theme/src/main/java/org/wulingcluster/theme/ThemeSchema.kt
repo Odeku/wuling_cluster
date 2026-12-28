@@ -85,6 +85,8 @@ data class ThemeWidget(
     /** 解析一次复用：热路径不重复解析 JSON。 */
     val paramsValue: ThemeVisualParams by lazy(LazyThreadSafetyMode.NONE) { ThemeVisualParams(params) }
 
+    val carSkin: CarSkin? = if (component == ClusterComponent.CAR) CarSkin.parse(params) else null
+
     fun toJson(): JSONObject =
         JSONObject().apply {
             put("id", id)

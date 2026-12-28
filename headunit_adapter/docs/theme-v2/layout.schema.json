@@ -118,6 +118,46 @@
     "nodes"
   ],
   "$defs": {
+    "carImage": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^assets/(?:(?![.]{1,2}/)[^/\\\\]+/)*[^/\\\\]+\\.(?:[pP][nN][gG]|[wW][eE][bB][pP]|[jJ][pP][eE]?[gG])$"
+    },
+    "carSkin": {
+      "type": "object",
+      "properties": {
+        "source": { "enum": ["builtin", "custom"], "default": "builtin" },
+        "body": { "$ref": "#/$defs/carImage" },
+        "doors": {
+          "type": "object",
+          "propertyNames": { "enum": ["front_left", "front_right", "rear_left", "rear_right", "tail"] },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "open": { "$ref": "#/$defs/carImage" },
+              "close": { "$ref": "#/$defs/carImage" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "lights": {
+          "type": "object",
+          "propertyNames": {
+            "enum": ["low_beam", "high_beam", "turn_left", "turn_right", "position", "rear_fog", "brake", "reverse"]
+          },
+          "additionalProperties": { "$ref": "#/$defs/carImage" }
+        },
+        "combinations": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^(body|low_beam|high_beam|turn_left|turn_right|position|rear_fog|brake|reverse)([+](front_left|front_right|rear_left|rear_right|tail)){1,5}$"
+          },
+          "additionalProperties": { "$ref": "#/$defs/carImage" }
+        }
+      },
+      "if": { "required": ["source"], "properties": { "source": { "const": "custom" } } },
+      "then": { "required": ["body"] }
+    },
     "drawing": {
       "type": "object",
       "properties": {
@@ -282,7 +322,7 @@
         },
         "params": {
           "type": "object",
-          "description": "自绘视觉参数（如 carWidth/carHeight/showLimit 等），缺省使用默认画面"
+          "description": "组件参数。CAR 的 source 缺省时使用内置车模，其他组件沿用各自的视觉参数。"
         },
         "dynamic": {
           "type": "string",
@@ -319,7 +359,9 @@
       "then": {
         "required": [
           "component"
-        ]
+        ],
+        "if": { "properties": { "component": { "const": "CAR" } } },
+        "then": { "properties": { "params": { "$ref": "#/$defs/carSkin" } } }
       },
       "else": {
         "not": {

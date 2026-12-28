@@ -45,8 +45,7 @@ internal fun BakedScene.report(
     val assets = linkedSetOf<String>()
     for ((i, node) in nodes.withIndex()) {
         val w = node.widget
-        for (path in listOf(w.assetLight, w.assetDark)) if (path.isNotBlank())
-            sizes.getOrPut(path) { ImageTarget() }.include(w.width, w.height)
+        w.indexImageTargets(sizes)
         val role = layout[i]
         if (role == Layer.ABSENT) continue
         if (role == Layer.COVERED) {
@@ -56,6 +55,7 @@ internal fun BakedScene.report(
         }
         if (!node.enabled(state)) continue
         if (w.asset(state.themeDark).isNotBlank()) assets.add(w.asset(state.themeDark))
+        w.carSkin?.forEachImage(state) { assets.add(it) }
         if (role == Layer.BASE) baked++
         else {
             live++

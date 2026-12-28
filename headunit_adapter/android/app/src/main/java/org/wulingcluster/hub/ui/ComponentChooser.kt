@@ -22,7 +22,7 @@ private data class ComponentChoice(
     private val aliases = when (kind) {
         ClusterComponent.ALERTS -> "故障弹窗 告警 ADAS"
         ClusterComponent.DRIVER_ASSIST -> "ADAS 车道"
-        ClusterComponent.CAR -> "F510C F510S 车门 车灯 刹车 转向 远光 近光 雾灯"
+        ClusterComponent.CAR -> "F510C F510S 自定义车模 车模换肤 车门 车灯 刹车 转向 远光 近光 雾灯"
         ClusterComponent.POWER_STATE -> "READY HV 经济+ 运动 模式"
         ClusterComponent.ENERGY -> "能源 SOC"
         ClusterComponent.CRUISE -> "定速 ACC"

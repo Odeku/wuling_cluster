@@ -55,6 +55,46 @@ python3 -m zipfile -c /tmp/travel.wctheme.zip headunit_adapter/docs/theme-v2/exa
 - 显示条件见 [signals.json](signals.json) 中的 `instrumentConditions`。条件区分大小写，`drive:E` 为经济，`drive:e` 为经济+。车身信号无效时，开和关两种条件均不成立。
 - 旧版应用无法识别 `INSTRUMENT`。交换包含此组件的主题时，接收端也需要支持本组件库。导入旧主题时保留原有节点，需要的仪表组件可自行添加。
 
+## 自定义车模
+
+`INSTRUMENT` 的 `CAR` 组件默认按车型显示内置车模。自定义时设 `params.source` 为 `custom`，由主题提供图片。只需要一张车身底图。工作室允许暂存没有底图的草稿，应用、导出及导入自定义车模时需要底图。接收主题的应用需支持该功能，旧版可能仍显示内置车模。
+
+```json
+{
+  "type": "INSTRUMENT",
+  "component": "CAR",
+  "params": {
+    "source": "custom",
+    "body": "assets/car/body.png",
+    "doors": {
+      "front_left": {
+        "open": "assets/car/front_left_open.png",
+        "close": "assets/car/front_left_close.png"
+      }
+    },
+    "lights": { "brake": "assets/car/brake.png" },
+    "combinations": { "brake+tail": "assets/car/brake+tail.png" }
+  }
+}
+```
+
+### 素材 ZIP
+
+在车模属性中导入素材 ZIP。压缩包内只放图片，按文件名自动分配图层，可含子目录。完整主题使用「我的主题 → 导入主题」，需包含三份 JSON 和资源索引。工作室导出完整主题时会生成资源索引，带上未亮的灯、组合图及暂时切回内置的自定义配置。
+
+| 图层 | 文件名示例 | 可用名称 |
+| --- | --- | --- |
+| 车身底图 | `body.png` | `body`，只画固定部分 |
+| 车门 | `front_left_open.png`、`tail_close.png` | `front_left`、`front_right`、`rear_left`、`rear_right`、`tail`，加 `_open` 或 `_close` |
+| 车灯 | `low_beam.png`、`brake.png` | `low_beam`、`high_beam`、`turn_left`、`turn_right`、`position`、`rear_fog`、`brake`、`reverse` |
+| 组合图 | `body+tail.png`、`turn_left+front_left+tail.png` | 车身或灯名后接一个或多个 `+门名`，每扇门只能指定一次 |
+
+- 所有图片使用同一宽高和原点，保留透明边距。支持 PNG、WebP、JPEG，叠加层推荐透明 PNG。整个车模在节点矩形内等比居中，位置和尺寸由节点统一控制。单图最多 16 MiB、8,388,608 像素。素材 ZIP 解压总量最多 88 MiB，完整主题另有总量限制。
+- 绘制顺序为车身、各扇门、车灯。每扇门只画对应状态的图，每盏灯只在亮起时绘制，未配置的图层跳过。转向灯跟随报文相位。F510C 和 F510S 以外车型或信号失效时只画基础车身，不叠加关闭图和灯光。
+- 组合图替换单个图层。例子中的 `brake+tail` 只在尾门打开且刹车灯亮时替换普通刹车灯。额外打开其他车门不会取消匹配。优先匹配门数最多的图，数量相同时按门位掩码从小到大选择（左前 1、右前 2、左后 4、右后 8、尾门 32）。无匹配时使用普通图。
+- 例如要让左转向灯随左前门和尾门改变位置，可以准备 `turn_left.png`、`turn_left+front_left.png`、`turn_left+tail.png`、`turn_left+front_left+tail.png`。同一组合调换门名顺序仍算重复。
+- 从「套用内置素材 / 导入 ZIP」生成的星光 S 模板为 144 × 190，星光为 140 × 121。替换其中一层时保持原尺寸。整套重新制作时可以选择其他尺寸。
+
 ## 验证
 
 在 headunit_adapter/android 下运行 `gradle :core-theme:testDebugUnitTest :app:assembleDebug :demo-client:assembleDebug :app:lintDebug`。常规单元测试覆盖节点和文件包逻辑。两个带外部素材的测试分别检测 local_oem_themes/f510s_oem_1to1.wctheme.zip 及环境变量 CLUSTER_TEST_EXPORT 指向的实机导出包。仅在缺少相应文件时跳过。这两项测试使用的样本分别为原车 81 节点包和由它修改后导出的 81 节点、68 资源包。

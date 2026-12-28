@@ -4,21 +4,36 @@ package org.wulingcluster.theme
 internal class ImageTarget {
     private var width = 1
     private var height = 1
+    private var carOnly = true
 
-    fun include(w: Int, h: Int) {
+    fun include(w: Int, h: Int, carLayer: Boolean = false) {
         width = maxOf(width, w)
         height = maxOf(height, h)
+        carOnly = carOnly && carLayer
     }
 
     // A 4x source must fit in the archive's decoded image budget to be worth probing.
     val needsBounds
-        get() = width.toLong() * height * 16 <= 8_388_608L
+        get() = carOnly || width.toLong() * height * 16 <= 8_388_608L
 
     fun sample(sourceWidth: Int, sourceHeight: Int): Int {
         if (sourceWidth.toLong() * sourceHeight < 512L * 512) return 1
         var scale = 1
+        // Up to 14 aligned layers can be visible together. They always fit inside
+        // the widget, so only the limiting axis needs to reach the display size.
+        if (carOnly) {
+            while (sourceWidth / scale >= width * 2 || sourceHeight / scale >= height * 2) scale *= 2
+            return scale
+        }
         // Keep at least twice the largest target on both axes, including crop mode.
         while (sourceWidth / scale >= width * 4 && sourceHeight / scale >= height * 4) scale *= 2
         return scale
+    }
+}
+
+internal fun ThemeWidget.indexImageTargets(targets: MutableMap<String, ImageTarget>) {
+    for (path in imagePaths()) {
+        targets.getOrPut(path) { ImageTarget() }
+            .include(width, height, carLayer = path != assetLight && path != assetDark)
     }
 }

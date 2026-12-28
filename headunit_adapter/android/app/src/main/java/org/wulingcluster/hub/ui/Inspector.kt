@@ -144,7 +144,7 @@ private fun Num(
 }
 
 @Composable
-private fun Pick(name: String, key: String, values: Map<String, String>, change: (String) -> Unit) {
+internal fun Pick(name: String, key: String, values: Map<String, String>, change: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     if (open)
         Choices(name, values.values.toList(), { open = false }) {
@@ -403,6 +403,7 @@ internal fun Inspector(s: StudioState, modifier: Modifier) {
                         s.popup = "component"
                     }
                     if (n.type == WidgetType.TEXT) TextProperties(s, n)
+                    if (n.component == ClusterComponent.CAR) CarSkinProperties(s, n)
                     val example = when (n.component) {
                         ClusterComponent.CRUISE, ClusterComponent.DRIVER_ASSIST -> "巡航"
                         ClusterComponent.ALERTS, ClusterComponent.TIRE_STATUS -> "告警"

@@ -445,6 +445,7 @@ class LiveScene(val theme: ThemePackage) {
     ): Boolean {
         if (w.modeTint && a.driveModeDisplay != b.driveModeDisplay) return true
         if (w.type == WidgetType.PAGE_CARD) return pageChanged(a, b)
+        if (w.carSkin?.custom == true) return w.carSkin.changed(a, b)
         if (w.component != null && !w.component.isMeter) return w.component.changed(a, b)
         if (w.binding in InstrumentSignals.names) {
             return if (w.type == WidgetType.TEXT) {

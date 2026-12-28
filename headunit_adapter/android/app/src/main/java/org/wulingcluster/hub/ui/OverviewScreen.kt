@@ -1070,6 +1070,7 @@ private fun ThemeLibrary(back: () -> Unit, open: (ThemePackage, Boolean) -> Unit
         remember(dark) {
             StandardVehicleState(
                 themeDark = dark,
+                powertrainCode = 1, // 样本车身字为有效的全关帧
                 speedKmh = 86,
                 gear = "D",
                 powerPct = 32,

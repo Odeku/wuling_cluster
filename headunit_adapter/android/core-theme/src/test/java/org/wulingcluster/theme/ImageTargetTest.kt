@@ -5,6 +5,18 @@ import org.junit.Test
 
 class ImageTargetTest {
     @Test
+    fun fittedCarLayersKeepDisplayResolutionAndRespectSharedImages() {
+        val image = ImageTarget()
+        image.include(200, 272, carLayer = true)
+        assertEquals(2, image.sample(512, 512))
+        assertEquals(8, image.sample(1920, 1080))
+        assertEquals(1, image.sample(144, 190))
+        image.include(200, 272)
+        assertEquals(1, image.sample(512, 512))
+        assertEquals(1, image.sample(1920, 1080))
+    }
+
+    @Test
     fun sharedImagesUseTheLargestSlotOnBothAxes() {
         val image = ImageTarget()
         image.include(64, 64)

@@ -12,7 +12,7 @@ import org.wulingcluster.sdk.StandardVehicleState
 class ThemeRepository(context: Context, private val target: TargetProfile? = null) {
     private val bakeDir = File(context.cacheDir, "theme-bakes")
     private val root = File(context.filesDir, "themes")
-    private val archive = ThemeArchive(root, ::inspect)
+    private val archive = ThemeArchive(root, ::inspect, ::imageSize)
     private val prefs = context.getSharedPreferences("cluster_theme_prefs", Context.MODE_PRIVATE)
     private val presets = BuiltInPresets.all() + loadBundledPresets(context)
     fun getActiveThemeId() = prefs.getString("active_theme_id", null) ?: BuiltInPresets.DEFAULT_THEME_ID
@@ -119,7 +119,35 @@ class ThemeRepository(context: Context, private val target: TargetProfile? = nul
         }
     }
 
-    @Synchronized fun addAsset(id: String, font: Boolean, input: InputStream): String {
+    private fun imageSize(file: File): Pair<Int, Int> {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, opts)
+        require(opts.outWidth > 0 && opts.outHeight > 0) { "无法读取车模图片" }
+        return opts.outWidth to opts.outHeight
+    }
+
+    @Synchronized fun addCarSkin(id: String, input: InputStream): CarSkin {
+        require(!protected(id))
+        return importCarSkin(root.child(id), input) { file ->
+            val info = requireNotNull(inspectAsset(file))
+            info.width to info.height
+        }
+    }
+
+    fun checkCarImage(id: String, path: String, reference: String?) {
+        val dir = root.child(id)
+        checkCanvas(dir, dir.child(path), reference)
+    }
+
+    private fun checkCanvas(dir: File, file: File, reference: String?) {
+        if (reference == null) return
+        val expected = imageSize(dir.child(reference))
+        require(imageSize(file) == expected) { "车模图片画布须为 ${expected.first} × ${expected.second}" }
+    }
+
+    @Synchronized fun addAsset(
+        id: String, font: Boolean, input: InputStream, matchCanvasOf: String? = null,
+    ): String {
         require(!protected(id))
         val dir = root.child(id)
         val token = UUID.randomUUID().toString()
@@ -131,6 +159,7 @@ class ThemeRepository(context: Context, private val target: TargetProfile? = nul
                 FontAsset.extension(temp)
             } else {
                 inspect(temp)
+                checkCanvas(dir, temp, matchCanvasOf)
                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(temp.path,opts)
                 when (opts.outMimeType) {
@@ -197,7 +226,7 @@ class ThemeRepository(context: Context, private val target: TargetProfile? = nul
         val pkg = getTheme(id)
         val bytes = ByteArrayOutputStream()
         val bmp = Bitmap.createBitmap(480, (480L * pkg.manifest.height / pkg.manifest.width).toInt().coerceIn(1,480), Bitmap.Config.ARGB_8888)
-        ThemeCanvasRenderer().preview(Canvas(bmp), pkg, StandardVehicleState(speedKmh = 86))
+        ThemeCanvasRenderer().preview(Canvas(bmp), pkg, StandardVehicleState(speedKmh = 86, powertrainCode = 1))
         bmp.compress(Bitmap.CompressFormat.PNG, 100, bytes)
         bmp.recycle()
         val tmp = File.createTempFile("export", ".tmp", outputFile.parentFile)

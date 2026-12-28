@@ -331,6 +331,7 @@ class Scene(val theme: ThemePackage) {
             for (w in ordered) {
                 if (!w.visible) continue
                 val title = w.label
+                if (w.carSkin?.needsBody == true) add("$title 请选择自定义车身底图")
                 if (
                     w.type != WidgetType.GROUP &&
                         !(clipDecorations &&

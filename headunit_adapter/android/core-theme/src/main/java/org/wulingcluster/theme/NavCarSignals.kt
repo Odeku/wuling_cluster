@@ -1,5 +1,15 @@
 package org.wulingcluster.theme
 
+import org.wulingcluster.sdk.DriverAssistState
+import org.wulingcluster.sdk.StandardVehicleState
+
+/** 失联时三个字段都被清空。有效的全零帧与缺失信号必须区分。 */
+internal fun StandardVehicleState.validBodyWord(): Int? {
+    if (!DriverAssistState.supports(modelId)) return null
+    if (carBodyWord == 0 && driverAssist == null && powertrainCode == null) return null
+    return NavCarSignals.visibleWord(modelId, carBodyWord)
+}
+
 /** 10011 的 pkt10[0x10..0x11]。灯位是当前相位，不能从挡位、告警灯或本地时钟推算。 */
 object NavCarSignals {
     internal const val LEFT_FRONT = 0x0001

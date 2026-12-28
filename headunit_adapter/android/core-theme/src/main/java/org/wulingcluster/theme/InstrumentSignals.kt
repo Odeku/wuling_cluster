@@ -8,7 +8,7 @@ object InstrumentSignals {
     private const val UNAVAILABLE = "—"
     private class Field<T>(val key: String, val title: String, val read: T.() -> String?)
     private class Measure(val key: String, val title: String, val read: StandardVehicleState.() -> Number?)
-    private class Body(val key: String, val title: String, val mask: Int, val door: Boolean = false)
+    internal class Body(val key: String, val title: String, val mask: Int, val door: Boolean = false)
 
     private val StandardVehicleState.assist: DriverAssistState?
         get() = if (DriverAssistState.supports(modelId)) driverAssist else null
@@ -118,7 +118,7 @@ object InstrumentSignals {
     fun instrumentReadings(s: StandardVehicleState) = instrumentDetails.map { it.title to (it.read(s) ?: UNAVAILABLE) }
 
     // 车身字、告警灯字与挡位是互相独立的信号，不能从制动故障或 R 挡反推刹车灯、倒车灯。
-    private val body = with(NavCarSignals) {
+    internal val body = with(NavCarSignals) {
         listOf(
             Body("front_left", "左前门", LEFT_FRONT, true),
             Body("front_right", "右前门", RIGHT_FRONT, true),
@@ -138,12 +138,8 @@ object InstrumentSignals {
 
     val bodyBits = body.map { it.mask.countTrailingZeroBits() to it.title }
 
-    private fun StandardVehicleState.bodyActive(mask: Int): Boolean? {
-        if (!DriverAssistState.supports(modelId)) return null
-        // 连接失效时运行时会同时清空车身字、辅助快照和动力码。此时不能显示“全部关闭”。
-        if (carBodyWord == 0 && driverAssist == null && powertrainCode == null) return null
-        return NavCarSignals.visibleWord(modelId, carBodyWord) and mask != 0
-    }
+    private fun StandardVehicleState.bodyActive(mask: Int): Boolean? =
+        validBodyWord()?.let { it and mask != 0 }
 
     private val wheels = listOf("左前", "右前", "左后", "右后")
 

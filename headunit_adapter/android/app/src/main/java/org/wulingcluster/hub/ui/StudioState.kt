@@ -148,6 +148,10 @@ internal class StudioState(initial: ThemePackage) {
         change(doc.copy(widgets = doc.widgets.map { if (it.id == id) block(it) else it }))
     }
 
+    fun setCarSkin(id: String, skin: CarSkin) {
+        edit(id) { if (it.component == ClusterComponent.CAR) it.copy(params = skin.params(it.params)) else it }
+    }
+
     fun command(action: () -> ThemePackage) {
         runCatching { change(action()) }.onFailure { message = it.message ?: "操作失败" }
     }

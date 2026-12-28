@@ -54,14 +54,21 @@ private fun File.digest(): String {
 
 fun newThemeId() = "custom_" + UUID.randomUUID().toString()
 
-fun ThemePackage.assets() =
-    widgets
-        .flatMap { listOf(it.assetDark, it.assetLight, it.fontPath) }
-        .filter { it.isNotBlank() }
-        .distinct()
+internal val themeImageExtensions = setOf("png", "webp", "jpg", "jpeg")
+
+internal fun ThemeWidget.imagePaths() =
+    listOf(assetDark, assetLight).filter { it.isNotBlank() } + carSkin?.paths.orEmpty()
+
+fun ThemePackage.assets() = widgets.flatMap { it.imagePaths() + it.fontPath }.filter { it.isNotBlank() }.distinct()
 
 /** Same archive codec for the Android repository and host-side compatibility tests. */
-class ThemeArchive(private val root: File, private val inspect: (File) -> Unit = {}) {
+class ThemeArchive(
+    private val root: File,
+    private val inspect: (File) -> Unit = {},
+    private val carImageSize: ((File) -> Pair<Int, Int>)? = null,
+) {
+    constructor(root: File, inspect: (File) -> Unit) : this(root, inspect, null)
+
     init {
         root.mkdirs()
     }
@@ -112,7 +119,8 @@ class ThemeArchive(private val root: File, private val inspect: (File) -> Unit =
         val base = File(pkg.rootDirPath)
         pkg.widgets.forEach { w ->
             require(w.fontPath.isEmpty() || w.fontPath.startsWith("fonts/")) { "字体引用无效" }
-            require(listOf(w.assetDark, w.assetLight).all { it.isEmpty() || it.startsWith("assets/") }) { "图片引用无效" }
+            require(w.imagePaths().all { it.startsWith("assets/") }) { "图片引用无效" }
+            require(w.carSkin?.needsBody != true) { "${w.label} 请选择自定义车身底图" }
         }
         pkg.assets().forEach { path ->
             require(isAsset(path)) { "不支持的素材路径 $path" }
@@ -120,13 +128,19 @@ class ThemeArchive(private val root: File, private val inspect: (File) -> Unit =
             require(file.isFile) { "缺少资源 $path" }
             verify(file)
         }
+        carImageSize?.let { measure ->
+            val sizes = mutableMapOf<String, Pair<Int, Int>>()
+            for (w in pkg.widgets) {
+                w.carSkin?.checkCanvas { path -> sizes.getOrPut(path) { measure(base.child(path)) } }
+            }
+        }
     }
 
     private fun isAsset(path: String) =
         (path.startsWith("fonts/") &&
             path.substringAfterLast('.').lowercase() in listOf("ttf", "otf")) ||
             (path.startsWith("assets/") &&
-                path.substringAfterLast('.').lowercase() in listOf("png", "webp", "jpg", "jpeg"))
+                path.substringAfterLast('.').lowercase() in themeImageExtensions)
 
     fun importZip(src: InputStream): ThemePackage {
         val dir = Files.createTempDirectory(root.toPath(), ".import-").toFile()
