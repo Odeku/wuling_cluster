@@ -27,17 +27,19 @@ def f32(value):
     return struct.unpack(">f", struct.pack(">f", value))[0]
 
 
-def skin_paths(raw, key):
-    if isinstance(raw, str) and raw.strip().startswith("{"):
-        raw = json.loads(raw)
+def skin_paths(raw, key, draft=False):
+    if isinstance(raw, str):
+        raw = json.loads(raw) if raw.strip().startswith("{") else {}
     if not raw:
         return set()
     require(isinstance(raw, dict), f"{key} CAR.params 需为对象")
+    if "source" not in raw:
+        return set()
     require(raw.get("source") in ("custom", "builtin"), f"{key} 车模来源请指定 custom 或 builtin")
     paths = set()
     if "body" in raw:
         paths.add(raw["body"])
-    require(raw["source"] != "custom" or raw.get("body"), f"{key} 自定义车模缺少 body")
+    require(draft or raw["source"] != "custom" or raw.get("body"), f"{key} 自定义车模缺少 body")
     for door, pair in raw.get("doors", {}).items():
         require(door in DOORS and isinstance(pair, dict) and set(pair) <= {"open", "close"},
                 f"{key} 车门或状态无效 {door}")
@@ -66,12 +68,28 @@ def condition_ok(condition):
     return False
 
 
-def verify_scene(layout, w, h, title, asset, notes):
+def exclusive(a,b):
+    if {a,b} == {"night","day"}:
+        return True
+    op, _, x = a.partition(":")
+    other, _, y = b.partition(":")
+    if op == other and op in ("powertrain","gear"):
+        return x != y
+    if {op,other} == {"on","off"}:
+        return x == y
+    if {op,other} == {"lt","gt"}:
+        upper, lower = (x,y) if op=="lt" else (y,x)
+        return (upper.split(":")[0] == lower.split(":")[0] and
+                f32(float(upper.split(":")[1])) <= f32(float(lower.split(":")[1])))
+    return False
+
+
+def verify_scene(layout, w, h, title, asset, notes, draft=False):
     bounded(w, 32, 4096, "width")
     bounded(h, 32, 2160, "height")
     require(w * 480 == h * 1280, f"{title} 需要 8:3 画布，建议 1280×480")
     nodes = layout["nodes"]
-    require(isinstance(nodes, list) and 1 <= len(nodes) <= 1000, f"{title} 需要 1 至 1000 个节点")
+    require(isinstance(nodes, list) and len(nodes) <= 1000 and (draft or nodes), f"{title} 成品需要 1 至 1000 个节点")
     by_id, slots, rows = {}, set(), []
     for n in nodes:
         key = n["id"]
@@ -80,7 +98,7 @@ def verify_scene(layout, w, h, title, asset, notes):
     speed, bay, pages, lamps = False, False, False, False
     speed_boxes, foreground = {}, {}
 
-    def visit(n, parent, lineage):
+    def visit(n, parent, lineage, inherited_page=-1, active=True, rules=()):
         nonlocal speed, bay, pages, lamps
         key = n["id"]
         require(len(lineage) < 32, f"{key} 层级超过 32 或存在循环")
@@ -114,14 +132,23 @@ def verify_scene(layout, w, h, title, asset, notes):
         require((kind == "INSTRUMENT" and inst in CAT["components"]) or
                 (kind != "INSTRUMENT" and "component" not in d), f"{key} 无效仪表组件 {inst}")
         source = kinds["Binding"]["source"] if "Binding" in kinds else ""
-        require("Binding" not in kinds or source in CAT["signals"], f"{key} 无效绑定 {source}，请查 list signals")
+        require("Binding" not in kinds or not visible or source in KNOWN, f"{key} 无效绑定 {source}，请查 list signals")
+        if visible and source.startswith("lamp."):
+            notes.append(f"{key} 灯位绑定不提供普通文本，优先用 lampKey 或 on: 条件")
+        if visible and source == "vehicle.fault_active" and kind == "TEXT" and d.get("precision",-1) < 0:
+            notes.append(f"{key} 原始灯字非零包括 READY，显示 0/1 时请设 precision=0")
         vis = kinds.get("Visibility", {})
         require("Binding" not in kinds or set(kinds["Binding"]) == {"type","source"},
                 f"{key} Binding 只支持 type 和 source")
         require(set(vis) <= {"type","condition","page"}, f"{key} Visibility 请使用 condition 或 page")
         cond, page = vis.get("condition", ""), vis.get("page", -1)
-        require(type(page) is int and page in [-1] + CAT["pages"], f"{key} 页号 {page} 不可用")
-        require(isinstance(cond, str) and condition_ok(cond), f"{key} 无效显示条件 {cond!r}")
+        require(type(page) is int and (not visible or page in [-1] + CAT["pages"]), f"{key} 页号 {page} 不可用")
+        require(isinstance(cond, str) and (not visible or condition_ok(cond)), f"{key} 无效显示条件 {cond!r}")
+        if visible and cond:
+            active = active and not any(exclusive(cond, other) for other in rules)
+            rules += (cond,)
+        active = active and (inherited_page < 0 or page < 0 or inherited_page == page)
+        effective_page = inherited_page if page < 0 else page
         unconditional = unconditional and page == -1 and not cond
         for field, low, high in (("opacity", 0, 100), ("borderOpacity", 0, 100), ("precision", -1, 4),
                                  ("borderWidth", 0, 64), ("fontSize", 1, 512), ("stroke", .1, 512),
@@ -134,6 +161,12 @@ def verify_scene(layout, w, h, title, asset, notes):
         for field in ("colorDark", "colorLight", "borderColorDark", "borderColorLight", "accentColor"):
             if field in d:
                 require(re.fullmatch(r"#[a-fA-F0-9]{6}(?:[a-fA-F0-9]{2})?", d[field]), f"{key}.{field} 颜色错误")
+        if w != 1280 and not draft:
+            k = 1280 / w
+            for field, default, low, high in (("fontSize",24,1,512),("stroke",12,.1,512),("cornerRadius",14,0,4096)):
+                bounded(f32(f32(d.get(field,default))*f32(k)),low,high,f"{key} 投影后 {field}",False)
+            for field, limit in (("width",8192),("height",8192),("x",16384),("y",16384)):
+                require(abs(int(f32(t[field]*f32(k)))) <= limit, f"{key} 投影后 {field} 超限")
         opacity = po * d.get("opacity", 100) // 100
         fmt = d.get("format", "%s")
         require(isinstance(fmt, str) and len(fmt.encode("utf-16-le")) <= 1024, f"{key} format 超过 512 字或类型有误")
@@ -147,11 +180,17 @@ def verify_scene(layout, w, h, title, asset, notes):
             else:
                 raise ValueError(f"{key} 绝对坐标 {x},{y} 尺寸 {width}×{height} 超出 {w}×{h}")
         if visible and opacity > 0:
-            pages |= page >= 0 or kind == "PAGE_CARD"
+            drawable = (active and kind not in ("GROUP","VIDEO_SLOT") and
+                        not (kind == "TEXT" and not source and not fmt) and
+                        not (kind in ("IMAGE","LAMP") and d.get("lampKey") not in
+                             (None,"","turn_left","turn_right","ALL_STRIP") and "off:"+d["lampKey"] in rules))
+            pages |= drawable and (effective_page >= 0 or kind == "PAGE_CARD")
             bay |= inst == "NAV_BAY"
             lamps |= inst in ("SAFETY_BAR", "NAV_TOP_BAR") or d.get("lampKey") == "ALL_STRIP"
             readable = not any(re.fullmatch(r"#00[0-9a-fA-F]{6}", d.get(c, ""))
                                for c in ("colorDark", "colorLight"))
+            if d.get("modeTint") and re.fullmatch(r"#00[0-9a-fA-F]{6}", d.get("accentColor","")):
+                readable = False
             digits = kind == "TEXT" and source == "vehicle.speed" and "%s" in fmt and readable
             if kind in ("TEXT", "LAMP", "PAGE_CARD") or inst and inst not in ("MAP_FULLBLEED", "NEEDLE", "TRAIL", "NAV_BACKDROP"):
                 foreground[key] = (x, y, x + width, y + height)
@@ -162,32 +201,38 @@ def verify_scene(layout, w, h, title, asset, notes):
                 if width < 80 or height < 48 or opacity < 60:
                     notes.append(f"{key} 车速面积小或不透明度偏低，需实测可读性")
         lamp = d.get("lampKey", "")
-        if lamp or inst == "INDICATOR":
+        if visible and (lamp or inst == "INDICATOR"):
             require(lamp in CAT["lamps"] or (inst == "INDICATOR" and lamp == "hv") or
                     (inst != "INDICATOR" and lamp == "ALL_STRIP"), f"{key} 无效灯位 {lamp!r}")
-        if kind == "VIDEO_SLOT":
+        if visible and kind == "VIDEO_SLOT":
             slot = d.get("slotName", "")
             require(slot.strip() and slot not in slots, f"{key} 视频槽名称重复或为空")
             slots.add(slot)
-        if kind in ("PROGRESS_BAR", "ARC_GAUGE") or inst in ("NEEDLE", "TRAIL", "SEGMENTS"):
+            if not unconditional or opacity != 100:
+                notes.append(f"{key} 视频槽只提供位置、尺寸和默认圆角，条件或透明度不能控制外部视频")
+        if visible and (kind in ("PROGRESS_BAR", "ARC_GAUGE") or inst in ("NEEDLE", "TRAIL", "SEGMENTS")):
             lo = -100 if source == "vehicle.power_pct" else 0
             hi = 180 if source == "vehicle.speed" else 100
             require(source in CAT["numeric"] and f32(d.get("min",lo)) < f32(d.get("max",hi)), f"{key} 需数值绑定并满足 min < max")
-        if inst == "POWER_RAIL":
+        if visible and inst == "POWER_RAIL":
             require(source in ("", "vehicle.power_pct"), f"{key} 双向功率条只支持 vehicle.power_pct")
         if kind in ("PROGRESS_BAR", "ARC_GAUGE") and source=="fuel.bars" and d.get("max")==8 and d.get("min",0)==0:
             notes.append(f"{key} 油量旧量程 0–8 会由应用映射为 0–100，建议直接写 0–100")
-        if kind == "IMAGE":
-            require(d.get("assetDark") or d.get("assetLight"), f"{key} IMAGE 需要至少一张图片")
+        if visible and kind == "IMAGE" and not (d.get("assetDark") or d.get("assetLight")):
+            require(draft, f"{key} IMAGE 需要至少一张图片")
+            notes.append(f"{key} 交付前请补充日间或夜间图片")
         for field in ("assetDark", "assetLight", "fontPath"):
             if d.get(field):
                 asset(d[field], "fonts" if field == "fontPath" else "assets")
         if inst == "CAR":
-            sizes = {asset(p, "assets") for p in skin_paths(d.get("params"), key)}
+            params = d.get("params")
+            if isinstance(params, dict) and not params.get("source") and set(params) & {"body","doors","lights","combinations"}:
+                notes.append(f"{key} 未声明 source，App 使用内置车模，打包时忽略自定义图层")
+            sizes = {asset(p, "assets") for p in skin_paths(d.get("params"), key, draft)}
             require(len(sizes) < 2, f"{key} 车身和灯门图层尺寸不一致")
         rows.append((key, inst or kind, x, y, width, height, visible, top, page, cond))
         for child in children.get(key, ()):
-            visit(child, (x, y, width, height, visible, top, opacity, unconditional), lineage + [key])
+            visit(child, (x, y, width, height, visible, top, opacity, unconditional), lineage + [key], effective_page, active, rules)
 
     children = {}
     for n in nodes:
@@ -195,7 +240,9 @@ def verify_scene(layout, w, h, title, asset, notes):
     for n in children.get("", ()):
         visit(n, (0, 0, w, h, True, False, 100, True), [])
     require(len(rows) == len(nodes), f"{title} 父节点缺失或成环 {sorted(set(by_id)-{r[0] for r in rows})[:5]}")
-    require(speed, f"{title} 缺少常显置顶车速。检查 NAV_LEFT_WING 或 vehicle.speed 数字及其父级、分页、颜色与透明度")
+    if not speed:
+        require(draft, f"{title} 缺少常显置顶车速。检查 vehicle.speed 数字或 NAV_LEFT_WING 及其父级、分页、颜色与透明度")
+        notes.append(f"{title} 为未完成草稿，打包前请添加常显置顶车速，可用 SPEED_GROUP")
     for digit, (x1, y1, x2, y2) in speed_boxes.items():
         touched = [key for key, (u1, v1, u2, v2) in foreground.items()
                    if key != digit and max(x1,u1) < min(x2,u2) and max(y1,v1) < min(y2,v2)]

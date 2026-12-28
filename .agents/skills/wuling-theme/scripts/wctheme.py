@@ -14,6 +14,7 @@ import uuid
 import zipfile
 
 sys.dont_write_bytecode = True
+import studio
 from theme_check import CAT, KNOWN, require, verify_scene
 
 M = 1024 * 1024
@@ -78,11 +79,12 @@ def inspect_asset(name, raw):
     if name.startswith("fonts/"):
         require(len(raw) > 12 and raw[:4] in (b"\x00\x01\x00\x00",b"OTTO",b"true"), f"字体格式错误 {name}")
         count = int.from_bytes(raw[4:6],"big")
-        require(0 < count <= (len(raw)-12)//16, f"字体表损坏 {name}")
+        require(0 < count <= min(4095,(len(raw)-12)//16), f"字体表损坏 {name}")
         tags = set()
         for k in range(count):
             tag, _, offset, size = struct.unpack_from(">4sIII",raw,12+k*16)
-            require(offset+size <= len(raw), f"字体表越界 {name}")
+            require(tag not in tags and 12+16*count <= offset and offset+size <= len(raw), f"字体表重复或越界 {name}")
+            require(size >= {b"head":54,b"maxp":6,b"cmap":4}.get(tag,0), f"字体表不完整 {name}")
             tags.add(tag)
         require({b"head",b"maxp",b"cmap",b"hmtx",b"hhea"} <= tags and
                 ({b"glyf",b"loca"} <= tags or tags & {b"CFF ",b"CFF2"}), f"字体缺少字形或必要表 {name}")
@@ -98,7 +100,7 @@ def inspect_asset(name, raw):
         return im.size
 
 
-def validate(path, preview=None):
+def validate(path, preview=None, *, draft=False, overlay=None):
     """For a directory, compute a fresh resource index. For an archive, verify its actual index."""
     require(path.is_file() or path.is_dir(), f"主题路径不存在 {path}")
     data = read_zip(path) if path.is_file() else None
@@ -108,7 +110,9 @@ def validate(path, preview=None):
         if key in files:
             return files[key]
         limit = safe(key)
-        if data is not None:
+        if overlay and key in overlay:
+            raw = overlay[key]
+        elif data is not None:
             require(key in data, f"ZIP 缺少 {key}")
             raw = data[key]
         else:
@@ -134,14 +138,14 @@ def validate(path, preview=None):
     require(isinstance(needs,list) and len(needs) <= 512 and set(needs) <= KNOWN,
             "requiredSignals 包含未知信号，查 list signals")
     main = parse(read("layout.json"))
-    scene = verify_scene(main, manifest["width"], manifest["height"], "主布局", asset, notes)
+    scene = verify_scene(main, manifest["width"], manifest["height"], "主布局", asset, notes, draft)
     variants = manifest.get("variants",{})
     for target, key in variants.items():
         require(key.startswith("variants/") and key.endswith(".json"), f"变体路径错误 {key}")
         if target not in {"MULTI_XG10","F510C","F510S","ICV224_XG10"}:
             notes.append(f"当前车型档案可能无法匹配 {target}")
         variant = parse(read(key))
-        verify_scene(variant,variant["width"],variant["height"],target,asset,notes)
+        verify_scene(variant,variant["width"],variant["height"],target,asset,notes,draft)
 
     for key in sorted(set(sizes) | set(variants.values())):
         raw = files[key]
@@ -198,6 +202,8 @@ def element(key, label, box, kind, z, top=False, binding="", **style):
 
 
 def starter(mode):
+    if mode=="blank":
+        return []
     if mode=="nav":
         return [instrument(k) for k in CAT["official"]]
     def text(key,label,box,fmt,size,source="",accent=False,bold=False):
@@ -233,11 +239,11 @@ def new(args):
     require(re.fullmatch(r"[A-Za-z0-9_-]{1,128}",ident) and not ident.startswith("preset_")
             and ident not in RESERVED and args.name.strip(), "请使用有效的独立主题 ID 和名称")
     doc = dict(id=ident,name=args.name,modelId=args.model,width=1280,height=480,schemaVersion=2,
-               minRuntime=2,version="1.0.0",author=args.author,requiredSignals=["vehicle.speed"],variants={})
+               minRuntime=2,version="1.0.0",author=args.author,requiredSignals=[] if args.base=="blank" else ["vehicle.speed"],variants={})
     p.mkdir(parents=True)
     for key,value in [("manifest",doc),("layout",{"nodes":starter(args.base)}),("resources",{"resources":[]})]:
         (p/(key+".json")).write_bytes(encode(value))
-    validate(p)
+    validate(p, draft=args.base=="blank")
 
 
 def pack(args):
@@ -271,6 +277,62 @@ def unpack(args):
     print(f"已解包 {len(items)} 项。修改前请检查源包，打包时按引用重建资源索引。")
 
 
+def update(args):
+    """Validate a candidate layout before replacing the draft. Never edit a ZIP or an internal App project."""
+    root = args.directory.resolve()
+    require(root.is_dir() and not (root/"project.json").exists(), "请指定新建或解包的工作目录")
+    key = "layout.json"
+    if args.variant:
+        manifest = root/"manifest.json"
+        require(not manifest.is_symlink() and manifest.stat().st_size <= safe("manifest.json"), "清单无效")
+        key = parse(manifest.read_bytes()).get("variants",{}).get(args.variant)
+        require(key and key.startswith("variants/") and key.endswith(".json"), "清单未定义此变体")
+    limit = safe(key)
+    dest = root/key
+    require(root in dest.resolve().parents and not dest.is_symlink() and dest.is_file()
+            and dest.stat().st_size <= limit, f"待编辑布局无效 {key}")
+    original = dest.read_bytes()
+    doc = parse(original)
+    assets = {}
+    if args.command == "skin":
+        from skin_import import read_skin
+        n = next((n for n in doc["nodes"] if n["id"] == args.id), None)
+        require(n and studio.drawing(n).get("component")=="CAR", "请指定独立 CAR 节点的 ID")
+        d = studio.drawing(n)
+        params = d.get("params",{})
+        if isinstance(params,str):
+            params = json.loads(params) if params.lstrip().startswith("{") else {}
+        require(isinstance(params,dict), "车模参数格式异常")
+        next_params, assets = read_skin(args.zip, inspect_asset)
+        d["params"] = {k:v for k,v in params.items() if k not in ("source","body","doors","lights","combinations")}
+        d["params"].update(next_params)
+        ids = [n["id"]]
+    else:
+        ids = studio.change(doc, args)
+    candidate = encode(doc)
+    validate(root, draft=True, overlay={key:candidate, **assets})
+    require(dest.read_bytes() == original, "布局已被其他程序修改，请重新加载")
+    staged = dest.with_name("." + uuid.uuid4().hex + ".tmp")
+    created = []
+    try:
+        for name, data in assets.items():
+            target = root/name
+            require(root in target.resolve().parents, "车模路径越界")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as f:
+                created.append(target)
+                f.write(data)
+        with staged.open("xb") as f:
+            created.append(staged)
+            f.write(candidate)
+        staged.replace(dest)
+    except BaseException:
+        for f in reversed(created):
+            f.unlink(missing_ok=True)
+        raise
+    print(f"已更新 {key} · {', '.join(ids)}")
+
+
 def main():
     if hasattr(sys.stdout,"reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -279,20 +341,33 @@ def main():
     p=cmds.add_parser("new",help="新建可编辑工作目录")
     p.add_argument("directory",type=Path)
     p.add_argument("--name",required=True)
-    p.add_argument("--base",choices=("nav","basic","tour"),default="nav")
+    p.add_argument("--base",choices=("blank","basic","nav","tour"),default="blank",help="默认 blank，从零节点开始")
     p.add_argument("--model",default="MULTI_XG10")
     p.add_argument("--author",default="user")
     p.add_argument("--id")
-    p=cmds.add_parser("list",help="查字典，支持中文筛选")
-    p.add_argument("kind",choices=("components","signals","numeric","conditions","lamps"))
+    p=cmds.add_parser("list",help="查组件、条件和信号，支持中文与编辑器别名")
+    p.add_argument("kind",choices=("components","basic","instruments","presets","signals","numeric","conditions","lamps"))
     p.add_argument("query",nargs="?",default="")
-    p=cmds.add_parser("node",help="输出一个可直接放入 nodes 的组件")
-    p.add_argument("key",choices=tuple(CAT["components"]))
-    p.add_argument("--box",nargs=4,type=int,metavar=("X","Y","W","H"))
-    p.add_argument("--id")
+    for name, help_text in (("node","打印单节点，车速组打印三个节点的数组"),("add","在工作目录添加节点"),
+                            ("edit","编辑或替换现有节点"),("skin","给独立 CAR 节点导入整套车模 ZIP")):
+        p=cmds.add_parser(name,help=help_text)
+        if name!="node":
+            p.add_argument("directory", type=Path)
+            p.add_argument("--variant", help="目标变体 ID，默认只改主布局")
+        if name in ("edit","skin"):
+            p.add_argument("id")
+            if name=="skin":
+                p.add_argument("zip",type=Path)
+                continue
+            p.add_argument("--replace",choices=tuple(studio.SINGLE))
+        else:
+            p.add_argument("key",choices=tuple(studio.PALETTE))
+            p.add_argument("--id")
+        studio.options(p)
     p=cmds.add_parser("check",help="检查 ZIP 或项目目录")
     p.add_argument("path",type=Path)
     p.add_argument("--boxes",action="store_true")
+    p.add_argument("--draft",action="store_true",help="允许空白及未完成布局，不表示可应用")
     p=cmds.add_parser("pack",help="收集引用资源并生成 V2 主题包")
     p.add_argument("directory",type=Path)
     p.add_argument("output",type=Path)
@@ -302,31 +377,19 @@ def main():
     p.add_argument("directory",type=Path)
     args=cli.parse_args()
     if args.command=="list":
-        for k in CAT[args.kind]:
-            if args.kind=="components":
-                c=CAT["components"][k]
-                t=c["node"]["transform"]
-                info=f"{c['groupLabel']} · {c['label']}  {t['width']}×{t['height']}"
-            elif args.kind=="numeric":
-                info=CAT["signals"][k]
-            elif args.kind=="conditions":
-                info=CAT["conditionLabels"].get(k,"")
-            else:
-                info=CAT[args.kind][k]
-            line=f"{k}  {info}"
-            if args.query.casefold() in line.casefold():
-                print(line)
+        for line in studio.list_items(args.kind,args.query.strip().casefold()):
+            print(line)
     elif args.command=="node":
-        n=instrument(args.key,args.box)
-        if args.id:
-            n["id"]=args.id
-        print(encode(n).decode("utf-8"),end="")
+        nodes=studio.create(args)
+        print(encode(nodes[0] if len(nodes)==1 else nodes).decode("utf-8"),end="")
+    elif args.command in ("add","edit","skin"):
+        update(args)
     elif args.command=="check":
-        _,rows=validate(args.path)
+        _,rows=validate(args.path,draft=args.draft)
         if args.boxes:
             for key,typ,x,y,w,h,visible,top,page,cond in rows:
                 print(f"{key}  {typ}  ({x},{y}) {w}×{h}  visible={visible} top={top} page={page} {cond}")
-        print("静态检查通过")
+        print("草稿结构检查通过，交付前仍需严格检查" if args.draft else "静态检查通过")
     else:
         {"new":new,"pack":pack,"unpack":unpack}[args.command](args)
 

@@ -16,9 +16,9 @@
 
 复合组件由 App 自行绘制。主题能调节点位置、尺寸、可见性，内部字体、间距及颜色取决于该组件实现。如果要求局部改色或调字号，先核对渲染代码，可用拆分组件实现的再拆。保持用户需要的联动和告警能力。
 
-## 可执行的空白起点示例
+## 可执行的基础布局示例
 
-先用 `new work/draft --base basic --name "远行"`。把下列 Python 放在工作目录运行，首个参数传入 `wctheme.py` 的绝对路径。每次从新的 basic 目录开始，或先移除将要替换的同名节点。
+以下示例复用四个基础节点。从零节点开始可参考 [编辑器用法](studio.md)。先用 `new work/draft --base basic --name "远行"`。把下列 Python 放在工作目录运行，首个参数传入 `wctheme.py` 的绝对路径。每次从新的 basic 目录开始，或先移除将要替换的同名节点。
 
 ```python
 from pathlib import Path
@@ -59,7 +59,7 @@ p.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf8")
 
 - 原点左上，坐标向右、向下增加。`anchor` 按九宫格从左上 0 到右下 8，4 居中。有效位置为父级原点加局部位置及锚点偏移。父组继承隐藏、置顶、条件和锁定，不透明度逐级相乘。同层按 `zIndex` 升序及节点顺序绘制。
 - 每个布局必须有常显、可见、有效不透明度大于零且 `topSafety=true` 的 `NAV_LEFT_WING` 或绑定 `vehicle.speed` 且格式含 `%s` 的 `TEXT`。父级和自身不得有显示条件或指定分页。两种模式的车速颜色都要可读。保留单位、三位数空间和顶栏展开高度，避免大面积置顶背景盖住告警。另核对视频层级及车机设置。
-- `TEXT` 的 `format` 用 `%s` 插值，`%%` 为百分号。`precision` 为 -1 到 4。颜色写 `#RRGGBB` 或 `#AARRGGBB`。多次使用同一组件时换新 ID。普通绘制类型有 `GROUP`、`BACKGROUND`、`IMAGE`、`TEXT`、`ARC_GAUGE`、`PROGRESS_BAR`、`LAMP`、`PAGE_CARD`、`VIDEO_SLOT`。仪表组件的绘制类型是 `INSTRUMENT`。
+- 固定文字原样显示。绑定数据时，`TEXT` 的 `format` 用 `%s` 插值，`%%` 为百分号。`precision` 为 -1 到 4。颜色写 `#RRGGBB` 或 `#AARRGGBB`。多次使用同一组件时换新 ID。普通绘制类型有 `GROUP`、`BACKGROUND`、`IMAGE`、`TEXT`、`ARC_GAUGE`、`PROGRESS_BAR`、`LAMP`、`PAGE_CARD`、`VIDEO_SLOT`。仪表组件的绘制类型是 `INSTRUMENT`。
 
 ## 状态、分页和车型
 

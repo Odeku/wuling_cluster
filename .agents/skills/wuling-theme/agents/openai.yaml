@@ -1,4 +1,4 @@
 interface:
   display_name: "五菱仪表主题制作"
-  short_description: "制作、修改和校验五菱 F510C 与 F510S 可编辑仪表主题包"
-  default_prompt: "用 $wuling-theme 制作一套五菱仪表主题，保留常显车速、安全顶栏和可翻页副舱，检查后给我可导入的主题包。"
+  short_description: "从空白自由组合五菱 F510C 与 F510S 仪表组件，编辑、预览和打包主题"
+  default_prompt: "用 $wuling-theme 从零节点的空白画布制作五菱仪表主题，按我的需求自由选择组件，保留常显车速和安全告警，验证后给我可导入的主题包。"
