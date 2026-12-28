@@ -21,7 +21,22 @@ private data class ComponentChoice(
     val group = kind?.group?.label ?: "基础"
     private val aliases = when (kind) {
         ClusterComponent.ALERTS -> "故障弹窗 告警 ADAS"
-        ClusterComponent.DRIVER_ASSIST -> "ADAS 车道"
+        ClusterComponent.DRIVER_ASSIST -> "智驾 ADAS 车道 前车 跟车"
+        ClusterComponent.NAV_BACKDROP -> "官方导航 底图 分割线"
+        ClusterComponent.NAV_LEFT_WING -> "官方导航 左侧 时速 车速数字 定速 ACC 双向功率条 回收"
+        ClusterComponent.NAV_RIGHT_WING -> "官方导航 右侧 油量 燃油 电量 SOC 纯电 综合续航"
+        ClusterComponent.NAV_ODO -> "官方导航 ODO TRIP 里程表 小计里程"
+        ClusterComponent.NAV_BAY -> "官方导航 翻页 分页 副屏 歌词 胎压 音乐 行程"
+        ClusterComponent.NAV_TOP_BAR -> "官方导航 原车 45灯 灯带 指示灯 状态栏"
+        ClusterComponent.NAVIGATION -> "高德 中央 路线 导航全景 车模 智驾 车道"
+        ClusterComponent.NAV_SERVICE -> "收费站 服务区"
+        ClusterComponent.ASSIST_ROAD -> "官方导航 智驾 ADAS ACC 车道 变道 前方目标 路面 记忆领航"
+        ClusterComponent.FRONT_TARGET -> "智驾 ADAS 前车 非机动车 骑行者 自行车 行人 锥桶 小车 大车 货车 客车"
+        ClusterComponent.ROAD_MESSAGES -> "智驾 ADAS 地面 告警 弹窗 故障 接管 记忆领航 充电中"
+        ClusterComponent.TAKEOVER -> "智驾 ADAS 接管告警 方向盘图标"
+        ClusterComponent.REAR_WARNING -> "智驾 ADAS 后车 后方碰撞 告警"
+        ClusterComponent.LANE_DEPARTURE -> "智驾 ADAS 偏离预警"
+        ClusterComponent.LANE_CHANGE -> "智驾 ADAS 换道 左变道 右变道"
         ClusterComponent.CAR -> "F510C F510S 自定义车模 车模换肤 车门 车灯 刹车 转向 远光 近光 雾灯"
         ClusterComponent.POWER_STATE -> "READY HV 经济+ 运动 模式"
         ClusterComponent.ENERGY -> "能源 SOC"
@@ -102,12 +117,46 @@ internal fun VehicleExamples(s: StudioState) {
         }
     }
     Bar {
-        listOf("自选", "巡航", "告警", "充电").forEachIndexed { i, label ->
+        listOf("自选", "巡航", "告警", "充电", "智驾", "接管与预警").forEachIndexed { i, label ->
             CompactChip(label, selected = s.scenario == i) { s.scenario = i }
         }
         CompactChip("HV 高压上电", selected = "hv" in s.lamps) {
             s.lamps = if ("hv" in s.lamps) s.lamps - "hv" else s.lamps + "hv"
         }
         CompactChip("关闭车门和车灯") { s.bodyWord = 0 }
+    }
+    if (s.scenario == ComponentSamples.ASSIST || s.scenario == ComponentSamples.ASSIST_WARNING) {
+        val preview = s.assistPreview
+        Bar {
+            listOf("无目标", "小车", "货车", "骑行者", "行人", "锥桶", "客车", "未分类").forEachIndexed { code, label ->
+                CompactChip(label, selected = preview.targetType == code) {
+                    s.assistPreview = preview.copy(targetType = code)
+                }
+            }
+        }
+        if (preview.targetType !in listOf(0, 5)) {
+            Bar {
+                listOf("灰色", "蓝色", "黄色", "橙色", "红色").forEachIndexed { code, label ->
+                    CompactChip(label, selected = preview.targetColor == code) {
+                        s.assistPreview = preview.copy(targetColor = code)
+                    }
+                }
+            }
+        }
+        Bar {
+            if (s.scenario == ComponentSamples.ASSIST) {
+                listOf("不变道", "左变道", "右变道").forEachIndexed { code, label ->
+                    CompactChip(label, selected = preview.laneChange == code) {
+                        s.assistPreview = preview.copy(laneChange = code)
+                    }
+                }
+            } else {
+                PreviewWarning.entries.forEach { warning ->
+                    CompactChip(warning.label, selected = preview.warning == warning) {
+                        s.assistPreview = preview.copy(warning = warning)
+                    }
+                }
+            }
+        }
     }
 }

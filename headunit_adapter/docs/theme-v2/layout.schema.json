@@ -310,7 +310,20 @@
             "NEEDLE",
             "TRAIL",
             "SEGMENTS",
-            "POWER_RAIL"
+            "POWER_RAIL",
+            "ASSIST_ROAD",
+            "FRONT_TARGET",
+            "ROAD_MESSAGES",
+            "TAKEOVER",
+            "REAR_WARNING",
+            "LANE_DEPARTURE",
+            "LANE_CHANGE",
+            "NAV_BACKDROP",
+            "NAV_LEFT_WING",
+            "NAV_RIGHT_WING",
+            "NAV_BAY",
+            "NAV_ODO",
+            "NAV_TOP_BAR"
           ]
         },
         "modeTint": {

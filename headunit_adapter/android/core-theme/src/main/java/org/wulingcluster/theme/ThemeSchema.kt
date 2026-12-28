@@ -281,7 +281,16 @@ data class ThemePackage(
     val scene by lazy { Scene(this) }
     val components by lazy { widgets.mapNotNull { it.component }.toSet() }
     val usesNavigationWidgets by lazy { components.any { it.group == ComponentGroup.NAV } }
+    val usesNavBay by lazy { ClusterComponent.NAV_BAY in components }
+    val usesOfficialWidgets by lazy { components.any { it.isOfficialWing || it.isOfficialRoad } }
     val usesRoadWidgets by lazy { components.any { it.usesRoad } }
+    /** 包含驻车充电文字的自制组件，独立于高德桥接与官方顶栏能力。 */
+    val usesRoadMessageWidgets by lazy {
+        components.any {
+            it == ClusterComponent.NAVIGATION || it == ClusterComponent.NAV_LANES ||
+                it == ClusterComponent.ASSIST_ROAD || it == ClusterComponent.ROAD_MESSAGES
+        }
+    }
     val usesMusicWidgets by lazy { components.any { it.group == ComponentGroup.MEDIA } }
     /** 使用实时封面派生的氛围底图（播放期间需要持续动画重绘）。 */
     val usesMediaAmbient by lazy { widgets.any { it.dynamic == DYNAMIC_COVER_AMBIENT } }

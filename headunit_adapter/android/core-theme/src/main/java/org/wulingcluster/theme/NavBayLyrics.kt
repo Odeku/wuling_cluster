@@ -124,9 +124,26 @@ internal class NavBayLyrics {
     }
 }
 
-/** 官方导航副舱的歌词只占进度条下方，静止的前后句省略，当前句用独立裁剪区横移。 */
-internal class NavBayLyricCanvas {
+/** 每种歌词容器使用自己的原生坐标。邻句缩略，当前句按原始文本宽度横移。 */
+internal enum class NavLyricLayout(
+    val left: Float, val width: Float,
+    val previousY: Float, val currentY: Float, val nextY: Float,
+    val previousSize: Float, val currentSize: Float, val nextSize: Float,
+    val clipTop: Float, val clipBottom: Float,
+    val centered: Boolean,
+) {
+    BAY(L31AuroraWingLogic.SUB_BAY_X, L31AuroraWingLogic.SUB_BAY_W,
+        358f, 395f, 429f, 17f, 24f, 18f, 365f, 405f, false),
+    STANDALONE(2f, 416f, 20f, 55f, 86f, 16f, 23f, 16f, 26f, 65f, true),
+    CARD(16f, 428f, 131f, 157f, 182f, 15f, 20f, 15f, 136f, 165f, true),
+}
+
+internal class NavBayLyricCanvas(private val layout: NavLyricLayout = NavLyricLayout.BAY) {
     private val lyrics = NavBayLyrics()
+    private val left = layout.left
+    private val width = layout.width
+    private val anchor = if (layout.centered) left + width * .5f else left
+    private val align = if (layout.centered) Paint.Align.CENTER else Paint.Align.LEFT
     val isScrolling: Boolean get() = lyrics.isScrolling
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
     private var previous = ""
@@ -159,8 +176,8 @@ internal class NavBayLyricCanvas {
             val clear = color and 0x00ffffff
             val start = if (mask and 1 != 0) clear else color
             val end = if (mask and 2 != 0) clear else color
-            edgeFade = LinearGradient(LEFT, 0f, LEFT + WIDTH, 0f, intArrayOf(start, color, color, end),
-                floatArrayOf(0f, 16f / WIDTH, 1f - 16f / WIDTH, 1f), Shader.TileMode.CLAMP)
+            edgeFade = LinearGradient(left, 0f, left + width, 0f, intArrayOf(start, color, color, end),
+                floatArrayOf(0f, 16f / width, 1f - 16f / width, 1f), Shader.TileMode.CLAMP)
             edgeColor = color
             edgeMask = mask
         }
@@ -171,36 +188,38 @@ internal class NavBayLyricCanvas {
         lyrics.select(music, elapsedMs)
         paint.typeface = Typeface.DEFAULT
         paint.color = p.sub
-        paint.textSize = 17f
+        paint.textSize = layout.previousSize
+        paint.textAlign = align
         if (lyrics.current.isEmpty()) {
-            canvas.drawText("暂无歌词", LEFT, 395f, paint)
+            canvas.drawText("暂无歌词", anchor, layout.currentY, paint)
             return
         }
         if (previous != lyrics.prev) {
             previous = lyrics.prev
             previousLabel = fit(previous)
         }
-        if (previousLabel.isNotEmpty()) canvas.drawText(previousLabel, LEFT, 358f, paint)
-        paint.textSize = 18f
+        if (previousLabel.isNotEmpty()) canvas.drawText(previousLabel, anchor, layout.previousY, paint)
+        paint.textSize = layout.nextSize
         if (next != lyrics.next) {
             next = lyrics.next
             nextLabel = fit(next)
         }
-        if (nextLabel.isNotEmpty()) canvas.drawText(nextLabel, LEFT, 429f, paint)
+        if (nextLabel.isNotEmpty()) canvas.drawText(nextLabel, anchor, layout.nextY, paint)
 
         paint.typeface = Typeface.DEFAULT_BOLD
-        paint.textSize = 24f
+        paint.textSize = layout.currentSize
         if (music.snapshot.playbackState == L31MusicSnapshot.PLAYBACK_PLAYING) paint.color = p.lyric
         if (current != lyrics.current) {
             current = lyrics.current
-            overflow = (paint.measureText(current) - WIDTH).coerceAtLeast(0f)
+            overflow = (paint.measureText(current) - width).coerceAtLeast(0f)
         }
         val offset = lyrics.offsetPx(overflow, frozen)
         val save = canvas.save()
         try {
-            canvas.clipRect(LEFT, 365f, LEFT + WIDTH, 405f)
+            canvas.clipRect(left, layout.clipTop, left + width, layout.clipBottom)
+            if (overflow > 0f) paint.textAlign = Paint.Align.LEFT
             paint.shader = fade(paint.color, offset)
-            canvas.drawText(current, LEFT - offset, 395f, paint)
+            canvas.drawText(current, if (overflow > 0f) left - offset else anchor, layout.currentY, paint)
         } finally {
             paint.shader = null
             canvas.restoreToCount(save)
@@ -208,14 +227,9 @@ internal class NavBayLyricCanvas {
     }
 
     private fun fit(text: String): String {
-        if (text.isEmpty() || paint.measureText(text) <= WIDTH) return text
-        var n = paint.breakText(text, true, WIDTH - paint.measureText("…"), null)
+        if (text.isEmpty() || paint.measureText(text) <= width) return text
+        var n = paint.breakText(text, true, width - paint.measureText("…"), null)
         if (n > 0 && text[n - 1].isHighSurrogate()) n--
         return text.substring(0, n).trimEnd() + "…"
-    }
-
-    private companion object {
-        const val LEFT = L31AuroraWingLogic.SUB_BAY_X
-        const val WIDTH = L31AuroraWingLogic.SUB_BAY_W
     }
 }

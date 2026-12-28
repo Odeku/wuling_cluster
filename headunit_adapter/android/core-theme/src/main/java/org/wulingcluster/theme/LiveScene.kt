@@ -4,6 +4,7 @@ import java.util.BitSet
 import org.wulingcluster.sdk.ClusterNavSnapshot
 import org.wulingcluster.sdk.L31MusicRenderState
 import org.wulingcluster.sdk.L31MusicSnapshot
+import org.wulingcluster.sdk.L31VisualPrefs
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.pow
@@ -98,7 +99,22 @@ class LiveScene(val theme: ThemePackage) {
         private set
     private var timedMediaVisible = false
     private var timedRuleActive = false
-    val mediaTickVisible: Boolean get() = timedMediaVisible || timedRuleActive || wideCardVisible
+    private var bayVisible = false
+    private var bayMode: L31RightBayMode? = null
+    private var visualPrefs = L31VisualPrefs()
+    private val scrollingWidgets = HashSet<String>()
+    val lyricsScrolling: Boolean get() = scrollingWidgets.isNotEmpty()
+    internal fun setScrolling(id: String, active: Boolean) {
+        if (active) scrollingWidgets.add(id) else scrollingWidgets.remove(id)
+    }
+    val mediaTickVisible: Boolean get() = timedMediaVisible || timedRuleActive || wideCardVisible ||
+        bayMode == L31RightBayMode.MUSIC
+    var officialTopVisible = false
+        private set
+    var assistRoadVisible = false
+        private set
+    var navigationRoadVisible = false
+        private set
     val ambientVisible: Boolean get() = drawable.intersects(index.ambient)
     var navRoadVisible = false
         private set
@@ -163,6 +179,10 @@ class LiveScene(val theme: ThemePackage) {
         safety.clear()
         ultraSafety.clear()
         timedMediaVisible = false
+        bayVisible = false
+        officialTopVisible = false
+        assistRoadVisible = false
+        navigationRoadVisible = false
         navRoadVisible = false
         navigationVisible = false
         blinking.clear()
@@ -187,8 +207,14 @@ class LiveScene(val theme: ThemePackage) {
             if (component != null) {
                 instruments.add(i)
                 if (component.group == ComponentGroup.NAV) navigationVisible = true
-                if (component.usesRoad) navRoadVisible = true
-                if (component.group == ComponentGroup.MEDIA && component != ClusterComponent.COVER)
+                if (component.usesRoad) {
+                    navRoadVisible = true
+                    if (component == ClusterComponent.ASSIST_ROAD) assistRoadVisible = true
+                    else navigationRoadVisible = true
+                }
+                if (component == ClusterComponent.NAV_TOP_BAR) officialTopVisible = true
+                if (component == ClusterComponent.NAV_BAY) bayVisible = true
+                else if (component.group == ComponentGroup.MEDIA && component != ClusterComponent.COVER)
                     timedMediaVisible = true
             }
             if (w.binding.isTimedMediaSignal) timedMediaVisible = true
@@ -201,6 +227,9 @@ class LiveScene(val theme: ThemePackage) {
                 powerVisible = true
                 powerAnimated = powerAnimated || w.usesGaugeMotion
             }
+        }
+        if (scrollingWidgets.isNotEmpty()) {
+            scrollingWidgets.removeAll { id -> instruments.none { nodes[it].widget.id == id } }
         }
     }
 
@@ -220,6 +249,7 @@ class LiveScene(val theme: ThemePackage) {
         mediaDirty: Boolean? = null,
         ambientDue: Boolean = false,
         musicIntervalMs: Long = 200L,
+        prefs: L31VisualPrefs = visualPrefs,
     ): Boolean {
         allowNavRoadSimSpeed = allowSimSpeed
         allowNavRoadOfflineFallback = allowOfflineFallback
@@ -311,6 +341,19 @@ class LiveScene(val theme: ThemePackage) {
         if (speedAnimated && previousSpeed != speed) dirty.or(index.speed)
         if (powerAnimated && previousPower != power) dirty.or(index.power)
 
+        val oldBayMode = bayMode
+        bayMode = when {
+            !bayVisible -> null
+            prefs.inspectAll45Lamps && L31AuroraWingLogic.hasAlert(s) -> L31RightBayMode.ALERT_S5
+            else -> {
+                val stage = L31AuroraWingLogic.resolveStageMode(s, prefs, true, media)
+                L31AuroraWingLogic.resolveRightBayMode(stage, prefs, media, true)
+            }
+        }
+        val paletteChanged = visualPrefs.colorTone != prefs.colorTone ||
+            visualPrefs.followVehicleDayNight != prefs.followVehicleDayNight ||
+            visualPrefs.manualDayMode != prefs.manualDayMode
+        visualPrefs = prefs
         nextMediaCheck = when {
             !mediaTickVisible || !playing -> Long.MAX_VALUE
             progressDue || repaintAll || nextMediaCheck == Long.MAX_VALUE -> now + musicIntervalMs.coerceAtLeast(1L)
@@ -324,7 +367,8 @@ class LiveScene(val theme: ThemePackage) {
             nextBlink = min(nextBlink, (phase + 1) * w.blinkMs)
         }
         if (instruments.isNotEmpty()) {
-            updateInstruments(s, now, nav, oldMedia, advanceRoad, navDue, musicChanged, progressDue)
+            updateInstruments(s, now, nav, oldMedia, advanceRoad, navDue, musicChanged, progressDue,
+                paletteChanged, oldBayMode != bayMode)
         }
         frameTime = now
         last = s
@@ -337,6 +381,7 @@ class LiveScene(val theme: ThemePackage) {
         s: StandardVehicleState, now: Long, nav: ClusterNavSnapshot,
         oldMedia: L31MusicRenderState?, advance: Boolean, navDue: Boolean,
         musicChanged: Boolean, progressDue: Boolean,
+        paletteChanged: Boolean, bayChanged: Boolean,
     ) {
         val oldNav = navSnapshot
         navSnapshot = nav
@@ -346,7 +391,8 @@ class LiveScene(val theme: ThemePackage) {
             if (now / half != frameTime / half) dirty.set(index)
             nextBlink = min(nextBlink, now + half - now % half)
         }
-        val checkDate = (repaintAll || now >= nextDateCheck) && ClusterComponent.DATE in theme.components
+        val checkDate = (repaintAll || now >= nextDateCheck) &&
+            (ClusterComponent.DATE in theme.components || officialTopVisible)
         val oldDate = dateText
         if (checkDate) {
             dateText = instrumentDate()
@@ -355,29 +401,37 @@ class LiveScene(val theme: ThemePackage) {
         for (i in instruments) {
             val w = nodes[i].widget
             val type = w.component ?: continue
-            when (type.group) {
-                ComponentGroup.NAV -> {
-                    if ((advance && type.usesRoad) || navWidgetChanged(w, oldNav, nav, now, frameTime, navDue))
-                        dirty.set(i)
+            if (paletteChanged && (type.isOfficialRoad || type.isOfficialWing)) dirty.set(i)
+            if (type.group == ComponentGroup.NAV && navWidgetChanged(w, oldNav, nav, now, frameTime, navDue))
+                dirty.set(i)
+            if (advance && type.usesRoad) dirty.set(i)
+            if (type.group == ComponentGroup.MEDIA) {
+                val bay = type == ClusterComponent.NAV_BAY
+                if (bay && bayChanged) dirty.set(i)
+                if ((!bay || bayMode == L31RightBayMode.MUSIC) &&
+                    ((musicChanged && musicWidgetChanged(type, oldMedia, media)) ||
+                        (progressDue && type != ClusterComponent.COVER))) dirty.set(i)
+            }
+            if (type == ClusterComponent.DATE || type == ClusterComponent.NAV_TOP_BAR) {
+                if (oldDate != dateText) dirty.set(i)
+                nextBlink = min(nextBlink, nextDateCheck)
+            }
+            when (type) {
+                ClusterComponent.CRUISE, ClusterComponent.NAV_LEFT_WING, ClusterComponent.TAKEOVER -> {
+                    val cruise = type != ClusterComponent.TAKEOVER &&
+                        NavDriverAssist.visibleIndicator(NavDriverAssist.forVehicle(s)) == 1
+                    val takeover = type != ClusterComponent.CRUISE && NavAssistDisplay.takeoverFor(s) in 2..3
+                    if (cruise || takeover) blink(i, NavAssistDisplay.HALF_PERIOD_MS)
                 }
-                ComponentGroup.MEDIA -> {
-                    if ((musicChanged && musicWidgetChanged(type, oldMedia, media)) ||
-                        (progressDue && type != ClusterComponent.COVER)) dirty.set(i)
+                ClusterComponent.NAVIGATION, ClusterComponent.NAV_LANES, ClusterComponent.ASSIST_ROAD,
+                ClusterComponent.LANE_CHANGE -> if (NavAssistDisplay.resolve(s).laneChange != 0)
+                    blink(i, NavAssistDisplay.HALF_PERIOD_MS)
+                ClusterComponent.INDICATOR -> blink(i, F510sSafetyOverlayRenderer.blinkHalfPeriodMs(w.lampKey, s))
+                ClusterComponent.SAFETY_BAR, ClusterComponent.NAV_TOP_BAR -> {
+                    blink(i, F510sSafetyOverlayRenderer.blinkHalfPeriodMs("hdc", s))
+                    blink(i, F510sSafetyOverlayRenderer.blinkHalfPeriodMs("adas_collision", s))
                 }
-                else -> when (type) {
-                    ClusterComponent.DATE -> {
-                        if (oldDate != dateText) dirty.set(i)
-                        nextBlink = min(nextBlink, nextDateCheck)
-                    }
-                    ClusterComponent.CRUISE -> if (NavDriverAssist.visibleIndicator(NavDriverAssist.forVehicle(s)) == 1)
-                        blink(i, 500L)
-                    ClusterComponent.INDICATOR -> blink(i, F510sSafetyOverlayRenderer.blinkHalfPeriodMs(w.lampKey, s))
-                    ClusterComponent.SAFETY_BAR -> {
-                        blink(i, F510sSafetyOverlayRenderer.blinkHalfPeriodMs("hdc", s))
-                        blink(i, F510sSafetyOverlayRenderer.blinkHalfPeriodMs("adas_collision", s))
-                    }
-                    else -> Unit
-                }
+                else -> Unit
             }
         }
     }
@@ -446,6 +500,19 @@ class LiveScene(val theme: ThemePackage) {
         if (w.modeTint && a.driveModeDisplay != b.driveModeDisplay) return true
         if (w.type == WidgetType.PAGE_CARD) return pageChanged(a, b)
         if (w.carSkin?.custom == true) return w.carSkin.changed(a, b)
+        // A bay mode switch is handled separately after resolving media and vehicle alerts.
+        // Do not repaint hidden trip data or throttle music for an unrelated indicator.
+        if (w.component == ClusterComponent.NAV_BAY) {
+            if (a.modelId != b.modelId || a.driveModeDisplay.paletteKey != b.driveModeDisplay.paletteKey) return true
+            return when (bayMode) {
+                L31RightBayMode.TRIP -> ClusterComponent.TRIP.changed(a, b)
+                L31RightBayMode.TPMS, L31RightBayMode.ALERT_S5 ->
+                    !a.tireKpa.contentEquals(b.tireKpa) || !a.tireTempC.contentEquals(b.tireTempC) ||
+                        !a.tireAlert.contentEquals(b.tireAlert) ||
+                        L31AuroraWingLogic.isCritical(a) != L31AuroraWingLogic.isCritical(b)
+                else -> false
+            }
+        }
         if (w.component != null && !w.component.isMeter) return w.component.changed(a, b)
         if (w.binding in InstrumentSignals.names) {
             return if (w.type == WidgetType.TEXT) {

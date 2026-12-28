@@ -66,12 +66,13 @@ internal class NavAssistRoadCanvas {
             drawLane(canvas, p, -1f, assist.leftLineType, assist.leftLineColor)
             drawLane(canvas, p, 1f, assist.rightLineType, assist.rightLineColor)
             if (assist.laneChange != 0 && assist.blinkOn(nowElapsedMs)) {
-                drawChange(canvas, p, y, if (assist.laneChange == 1) -1f else 1f)
+                val side = if (assist.laneChange == 1) -1f else 1f
+                drawChange(canvas, p, NavCarPose.CX + side * 89.5f, y, side)
             }
             if (assist.laneDeparture != 0) {
-                drawDeparture(canvas, p, y, if (assist.laneDeparture == 1) p.red else p.amber)
+                drawDeparture(canvas, p, NavCarPose.CX - 204f, y, assist.laneDeparture)
             }
-            if (assist.rearCollision) drawRearWarning(canvas, p, y)
+            if (assist.rearCollision) drawRearWarning(canvas, p, NavCarPose.CX - 151f, y, underCar = true)
         } finally {
             canvas.restoreToCount(save)
         }
@@ -131,9 +132,29 @@ internal class NavAssistRoadCanvas {
         }
     }
 
+    /** 以组件中心为原点，单独显示时不带道路、跟车档位或自车下方的警示线。 */
+    fun drawSymbol(c: Canvas, p: M5Tokens, kind: ClusterComponent, a: NavAssistDisplay, elapsedMs: Long) {
+        when (kind) {
+            ClusterComponent.FRONT_TARGET -> {
+                val target = NavFrontTarget.fromCode(a.targetType) ?: return
+                val bitmap = target.icon(a.targetColor)?.bitmap
+                if (bitmap != null) drawTarget(c, bitmap, 0f, 0f, 60f, 60f) else {
+                    label.color = p.ink
+                    c.drawText(target.label, 0f, 5f, label)
+                }
+            }
+            ClusterComponent.LANE_CHANGE -> if (a.laneChange != 0 && a.blinkOn(elapsedMs)) {
+                drawChange(c, p, 0f, 0f, if (a.laneChange == 1) -1f else 1f)
+            }
+            ClusterComponent.LANE_DEPARTURE -> if (a.laneDeparture != 0) drawDeparture(c, p, 0f, 0f, a.laneDeparture)
+            ClusterComponent.REAR_WARNING -> if (a.rearCollision) drawRearWarning(c, p, 0f, 0f, underCar = false)
+            else -> Unit
+        }
+    }
+
     /** 目标的原始宽高比各不相同。这里只表示类别与颜色，不表示相对距离。 */
-    private fun drawTarget(c: Canvas, bitmap: Bitmap, x: Float, y: Float, height: Float) {
-        val scale = minOf(32f / bitmap.width, height / bitmap.height)
+    private fun drawTarget(c: Canvas, bitmap: Bitmap, x: Float, y: Float, height: Float, width: Float = 32f) {
+        val scale = minOf(width / bitmap.width, height / bitmap.height)
         val halfW = bitmap.width * scale * .5f
         val halfH = bitmap.height * scale * .5f
         iconBounds.set(x - halfW, y - halfH, x + halfW, y + halfH)
@@ -186,10 +207,10 @@ internal class NavAssistRoadCanvas {
         stroke(c, tone, 3.5f)
     }
 
-    private fun drawChange(c: Canvas, p: M5Tokens, y: Float, side: Float) {
+    private fun drawChange(c: Canvas, p: M5Tokens, cx: Float, y: Float, side: Float) {
         path.rewind()
         repeat(2) { i ->
-            val x = NavCarPose.CX + side * (80f + i * 11f)
+            val x = cx + side * (i * 11f - 9.5f)
             path.moveTo(x, y - 8f)
             path.lineTo(x + side * 8f, y)
             path.lineTo(x, y + 8f)
@@ -199,8 +220,8 @@ internal class NavAssistRoadCanvas {
     }
 
     // 偏离信号只给严重度，不指明侧别。用对称车道符号，避免暗示应向哪侧打方向。
-    private fun drawDeparture(c: Canvas, p: M5Tokens, y: Float, tone: Int) {
-        val x = NavCarPose.CX - 204f
+    private fun drawDeparture(c: Canvas, p: M5Tokens, x: Float, y: Float, level: Int) {
+        val tone = if (level == 1) p.red else p.amber
         brush.color = p.chip
         c.drawRoundRect(x - 20f, y - 15f, x + 20f, y + 15f, 8f, 8f, brush)
         path.rewind()
@@ -215,15 +236,14 @@ internal class NavAssistRoadCanvas {
         c.drawCircle(x, y + 7.5f, 2f, brush)
     }
 
-    private fun drawRearWarning(c: Canvas, p: M5Tokens, y: Float) {
-        val x = NavCarPose.CX - 151f
+    private fun drawRearWarning(c: Canvas, p: M5Tokens, x: Float, y: Float, underCar: Boolean) {
         brush.color = p.chip
         c.drawRoundRect(x - 20f, y - 15f, x + 20f, y + 15f, 8f, 8f, brush)
         drawRearCar(c, p, x, y - 4f)
         path.rewind()
         path.moveTo(x - 13f, y + 7f)
         path.quadTo(x, y + 14f, x + 13f, y + 7f)
-        repeat(2) { i ->
+        if (underCar) repeat(2) { i ->
             val row = NavCarPose.GROUND_Y + 1f + i * 4f
             path.moveTo(NavCarPose.CX - 24f, row)
             path.quadTo(NavCarPose.CX, row + 5f, NavCarPose.CX + 24f, row)

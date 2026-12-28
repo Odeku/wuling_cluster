@@ -4,6 +4,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.util.Log
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToLong
@@ -12,6 +13,7 @@ import org.wulingcluster.sdk.ClusterNavSnapshot
 import org.wulingcluster.sdk.L31ColorTone
 import org.wulingcluster.sdk.L31MusicRenderState
 import org.wulingcluster.sdk.L31MusicSnapshot
+import org.wulingcluster.sdk.L31VisualPrefs
 import org.wulingcluster.sdk.NavMode
 import org.wulingcluster.sdk.StandardVehicleState
 import org.wulingcluster.theme.F510sAmapNavVectorLogic as Nav
@@ -21,10 +23,15 @@ import org.wulingcluster.theme.L31AuroraWingPalette.Companion.withAlpha
 
 /** 每个绘制器独占缓存。组件收到本帧快照，在节点局部坐标中绘制，不自行订阅导航或媒体。 */
 internal class InstrumentExtras {
+    private var road: OfficialRoadComponents? = null
+    private var wings: OfficialWingComponents? = null
+    private var lastTopBarError: String? = null
     private var navRenderer: F510sAmapNavVectorRenderer? = null
     private var albumRenderer: L31AuroraWingRenderer? = null
     private val navigation get() = navRenderer ?: F510sAmapNavVectorRenderer().also { navRenderer = it }
     private val labelStyle = F510sNavVisualStyle()
+    private val cardLyrics = NavBayLyricCanvas(NavLyricLayout.CARD)
+    private val standaloneLyrics = NavBayLyricCanvas(NavLyricLayout.STANDALONE)
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val cardClip = Path()
@@ -42,12 +49,26 @@ internal class InstrumentExtras {
     private var lastHev = Long.MIN_VALUE
     private var hevLabel = ""
 
+    fun lyricsScrolling(kind: ClusterComponent): Boolean = when (kind) {
+        ClusterComponent.NAV_BAY -> wings?.lyricsScrolling == true
+        ClusterComponent.MUSIC -> cardLyrics.isScrolling
+        ClusterComponent.LYRICS -> standaloneLyrics.isScrolling
+        else -> false
+    }
+
     fun clear() {
+        road?.clear()
+        road = null
+        wings?.clear()
+        wings = null
+        lastTopBarError = null
         navRenderer?.clearCache()
         navRenderer = null
         albumRenderer?.clearCache()
         albumRenderer = null
         labelStyle.clearCache()
+        cardLyrics.reset()
+        standaloneLyrics.reset()
     }
 
     fun draw(
@@ -64,7 +85,27 @@ internal class InstrumentExtras {
         roadAdvance: Boolean = false,
         allowSimSpeed: Boolean = false,
         allowOfflineFallback: Boolean = false,
+        prefs: L31VisualPrefs = L31VisualPrefs(),
+        icons: ClusterIconProvider? = null,
+        lampsOnly: Boolean = false,
     ) {
+        if (kind.isOfficialRoad) {
+            val renderer = road ?: OfficialRoadComponents().also { road = it }
+            renderer.draw(canvas, kind, widget, state, elapsedMs, nav, prefs,
+                roadAdvance, allowSimSpeed, allowOfflineFallback)
+            return
+        }
+        if (kind.isOfficialWing) {
+            val renderer = wings ?: OfficialWingComponents().also { wings = it }
+            val result = renderer.draw(canvas, kind, widget, state, elapsedMs, prefs, music, dateText, icons,
+                lampsOnly = lampsOnly)
+            // 仅顶栏有安全回执。其他分区重绘时保留诊断，避免同一故障逐帧重复输出。
+            if (result != null && result.errorReason != lastTopBarError) {
+                lastTopBarError = result.errorReason
+                result.errorReason?.let { Log.w("InstrumentExtras", "官方导航顶栏绘制异常 $it") }
+            }
+            return
+        }
         val palette = L31AuroraWingPalette.resolve(L31ColorTone.BLUE, !state.themeDark)
         val p = palette.m5
         val modeKey = state.driveModeDisplay.paletteKey
@@ -72,21 +113,6 @@ internal class InstrumentExtras {
         val guiding = nav.mode == NavMode.NAVIGATING
         val active = nav.mode != NavMode.STANDBY
         when (kind) {
-            ClusterComponent.NAVIGATION, ClusterComponent.NAV_LANES -> {
-                val lanes = kind == ClusterComponent.NAV_LANES
-                canvas.fit(widget,
-                    if (lanes) Nav.ROAD_LEFT else Nav.STAGE_LEFT,
-                    if (lanes) Nav.ROAD_TOP else Nav.STAGE_TOP,
-                    if (lanes) Nav.ROAD_RIGHT else Nav.STAGE_RIGHT,
-                    if (lanes) Nav.ROAD_BOTTOM else Nav.STAGE_BOTTOM,
-                ) {
-                    navigation.render(canvas, nav, palette, modeKey, elapsedMs, state,
-                        navRoadAdvance = roadAdvance, roadOnly = lanes,
-                        allowNavRoadSimSpeed = allowSimSpeed,
-                        allowNavRoadOfflineFallback = allowOfflineFallback,
-                    )
-                }
-            }
             ClusterComponent.MAP_FULLBLEED -> {
                 if (ThemeVisualRegistry.keyOf(widget) == "nav.card") {
                     // 卡片式自绘地图：按节点圆角裁剪，1280×480 场景等比例 cover 缩放居中裁入卡片。
@@ -174,14 +200,13 @@ internal class InstrumentExtras {
             }
             ClusterComponent.MUSIC -> canvas.fit(widget, 0f, 0f, 460f, 196f) {
                 canvas.drawRoundRect(0f, 0f, 460f, 196f, 18f, 18f, ink(withAlpha(p.chip, .94f)))
-                cover(canvas, media, palette, 14f, 14f, 112f)
-                canvas.offset(142f, 10f) { track(canvas, media, elapsedMs, p, accent) }
-                canvas.offset(142f, 83f) { progress(canvas, media, elapsedMs, p, accent) }
-                canvas.drawRect(16f, 136f, 444f, 137f, ink(p.div))
-                val lyrics = media?.let { Wing.resolveLyricWindow(it.lyrics, it.snapshot.estimatePositionMs(elapsedMs)) }
-                label(canvas, lyrics?.current.orEmpty().ifBlank { if (media != null) "暂无歌词" else "" },
-                    230f, 161f, 422f, 19f, p.ink, true, Paint.Align.CENTER)
-                label(canvas, lyrics?.next.orEmpty(), 230f, 184f, 422f, 15f, p.sub, false, Paint.Align.CENTER)
+                // 保留旧主题的 460×196 画布、曲名、进度和时长，紧凑排列上半区给歌词留出三行。
+                cover(canvas, media, palette, 21f, 8f, 96f)
+                canvas.offset(142f, 0f) { track(canvas, media, elapsedMs, p, accent) }
+                canvas.offset(142f, 62f) { progress(canvas, media, elapsedMs, p, accent) }
+                canvas.drawRect(16f, 111f, 444f, 112f, ink(p.div))
+                if (media == null) cardLyrics.reset()
+                else cardLyrics.draw(canvas, media, elapsedMs, frozen = false, p = p)
             }
             ClusterComponent.COVER -> canvas.fit(widget, 0f, 0f, 152f, 152f) {
                 cover(canvas, media, palette, 0f, 0f, 152f)
@@ -192,11 +217,10 @@ internal class InstrumentExtras {
             ClusterComponent.MUSIC_PROGRESS -> canvas.fit(widget, 0f, 0f, 300f, 50f) {
                 progress(canvas, media, elapsedMs, p, accent)
             }
-            ClusterComponent.LYRICS -> if (media != null) canvas.fit(widget, 0f, 0f, 420f, 94f) {
-                val lyrics = Wing.resolveLyricWindow(media.lyrics, media.snapshot.estimatePositionMs(elapsedMs))
-                label(canvas, lyrics.prev, 210f, 20f, 416f, 16f, p.sub, false, Paint.Align.CENTER)
-                label(canvas, lyrics.current.ifBlank { "暂无歌词" }, 210f, 55f, 416f, 23f, p.ink, true, Paint.Align.CENTER)
-                label(canvas, lyrics.next, 210f, 86f, 416f, 16f, p.sub, false, Paint.Align.CENTER)
+            ClusterComponent.LYRICS -> if (media == null) standaloneLyrics.reset() else {
+                canvas.fit(widget, 0f, 0f, 420f, 94f) {
+                    standaloneLyrics.draw(canvas, media, elapsedMs, frozen = false, p = p)
+                }
             }
             ClusterComponent.DATE -> canvas.fit(widget, 0f, 0f, 126f, 38f) {
                 val date = dateText.ifBlank { instrumentDate() }

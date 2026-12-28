@@ -43,10 +43,32 @@ enum class ClusterComponent(
     NEEDLE(ComponentGroup.GAUGE, "动态指针", 280, 280),
     TRAIL(ComponentGroup.GAUGE, "弧形拖尾", 280, 280),
     SEGMENTS(ComponentGroup.GAUGE, "分段电量条", 300, 22),
-    POWER_RAIL(ComponentGroup.GAUGE, "驱动与回收双向功率条", 280, 54);
+    POWER_RAIL(ComponentGroup.GAUGE, "驱动与回收双向功率条", 280, 54),
+    ASSIST_ROAD(ComponentGroup.VEHICLE, "智驾道路、车模与跟车距离", 496, 120),
+    FRONT_TARGET(ComponentGroup.VEHICLE, "前方目标自动识别图标", 64, 64),
+    ROAD_MESSAGES(ComponentGroup.SAFETY, "路面中文提示与充电提醒", 496, 48),
+    TAKEOVER(ComponentGroup.SAFETY, "接管提醒方向盘", 64, 52),
+    REAR_WARNING(ComponentGroup.SAFETY, "后碰撞预警", 56, 42),
+    LANE_DEPARTURE(ComponentGroup.SAFETY, "车道偏离告警", 56, 42),
+    LANE_CHANGE(ComponentGroup.SAFETY, "辅助变道指示", 56, 48),
+    NAV_BACKDROP(ComponentGroup.VEHICLE, "官方导航背景与分隔线", 1280, 480),
+    NAV_LEFT_WING(ComponentGroup.VEHICLE, "官方左翼车速、功率与巡航", 380, 376),
+    NAV_RIGHT_WING(ComponentGroup.VEHICLE, "官方右翼能源与续航", 380, 126),
+    NAV_BAY(ComponentGroup.MEDIA, "官方智能副舱（音乐、行程、胎压）", 304, 220),
+    NAV_ODO(ComponentGroup.INFO, "官方总里程与小计", 520, 32),
+    NAV_TOP_BAR(ComponentGroup.SAFETY, "官方三态安全顶栏", 1280, 104);
 
     val isMeter get() = this == NEEDLE || this == TRAIL || this == SEGMENTS
-    val usesRoad get() = this == NAVIGATION || this == NAV_LANES || this == MAP_FULLBLEED
+    val usesRoad get() = this == NAVIGATION || this == NAV_LANES || this == MAP_FULLBLEED || this == ASSIST_ROAD
+    internal val isOfficialRoad get() = when (this) {
+        NAVIGATION, NAV_LANES, ASSIST_ROAD, FRONT_TARGET, ROAD_MESSAGES,
+        TAKEOVER, REAR_WARNING, LANE_DEPARTURE, LANE_CHANGE -> true
+        else -> false
+    }
+    internal val isOfficialWing get() = when (this) {
+        NAV_BACKDROP, NAV_LEFT_WING, NAV_RIGHT_WING, NAV_BAY, NAV_ODO, NAV_TOP_BAR -> true
+        else -> false
+    }
 
     /** 自绘视觉默认注册 key（布局未显式写 `visual` 时回退；旧主题包兼容）。 */
     val defaultVisualKey: String
@@ -66,12 +88,32 @@ enum class ClusterComponent(
             POWER_RAIL -> "power_pct"
             else -> ""
         }
+        // Official parts snap to their original positions only on the native canvas.
+        val native = canvasWidth == 1280 && canvasHeight == 480
+        val x = when {
+            native && this == NAV_LEFT_WING -> 0
+            native && this == NAV_RIGHT_WING -> 900
+            native && this == NAV_BAY -> 936
+            else -> (canvasWidth - w) / 2
+        }
+        val y = when {
+            this == SAFETY_BAR || this == NAV_TOP_BAR -> 0
+            native && (this == NAV_LEFT_WING || this == NAV_RIGHT_WING || this == NAVIGATION) -> 104
+            native && this == NAV_ODO -> 418
+            native && this == NAV_BAY -> 230
+            else -> (canvasHeight - h) / 2
+        }
         return ThemeWidget(
-            id, label, WidgetType.INSTRUMENT, (canvasWidth - w) / 2,
-            if (this == SAFETY_BAR) 0 else (canvasHeight - h) / 2, w, h,
+            id, label, WidgetType.INSTRUMENT, x, y, w, h,
             component = this, binding = source, modeTint = this == TRAIL || this == NEEDLE,
-            topSafety = group == ComponentGroup.SAFETY,
-            zIndex = when (this) { ALERTS -> 100; SAFETY_BAR -> 40; else -> 10 },
+            topSafety = group == ComponentGroup.SAFETY || this == NAV_LEFT_WING,
+            locked = this == NAV_BACKDROP,
+            zIndex = when (this) {
+                NAV_BACKDROP -> 0
+                ALERTS, ROAD_MESSAGES, TAKEOVER, REAR_WARNING, LANE_DEPARTURE, LANE_CHANGE -> 100
+                SAFETY_BAR, NAV_TOP_BAR -> 40
+                else -> 10
+            },
             lampKey = if (this == INDICATOR) "brake_system" else "",
         )
     }
@@ -80,7 +122,9 @@ enum class ClusterComponent(
 internal val ThemeWidget.isSafetyLamp: Boolean
     get() = type == WidgetType.LAMP || component == ClusterComponent.INDICATOR ||
         component == ClusterComponent.SAFETY_BAR || component == ClusterComponent.CRUISE ||
-        component == ClusterComponent.ALERTS
+        component == ClusterComponent.ALERTS || component == NAV_TOP_BAR || component == TAKEOVER ||
+        component == REAR_WARNING || component == LANE_DEPARTURE || component == LANE_CHANGE ||
+        component == ROAD_MESSAGES
 
 /** Each mode has a distinct tint, including the case-sensitive economy variants. */
 internal fun StandardVehicleState.modeAccent(fallback: Int): Int = when (driveModeDisplay) {
@@ -98,9 +142,30 @@ internal fun instrumentDate(): String {
 
 internal fun ClusterComponent.changed(a: StandardVehicleState, b: StandardVehicleState): Boolean {
     if (a.modelId != b.modelId) return true
-    if (group == ComponentGroup.NAV && a.driveModeDisplay.paletteKey != b.driveModeDisplay.paletteKey) return true
+    if ((group == ComponentGroup.NAV || isOfficialRoad || isOfficialWing) &&
+        a.driveModeDisplay.paletteKey != b.driveModeDisplay.paletteKey) return true
     return when (this) {
-        CAR, NAVIGATION, NAV_LANES, MAP_FULLBLEED ->
+        NAVIGATION, NAV_LANES, ASSIST_ROAD, ROAD_MESSAGES ->
+            (usesRoad && CAR.changed(a, b)) || a.faultPopupId != b.faultPopupId ||
+                a.adasPopupId != b.adasPopupId || NavAssistDisplay.resolve(a) != NavAssistDisplay.resolve(b) ||
+                NavRoadMessages.chargingFallbackId(a) != NavRoadMessages.chargingFallbackId(b) ||
+                (usesRoad && (a.speedKmh != b.speedKmh || a.gear != b.gear || a.gearValid != b.gearValid))
+        FRONT_TARGET -> {
+            val prev = NavAssistDisplay.resolve(a)
+            val next = NavAssistDisplay.resolve(b)
+            prev.targetType != next.targetType || prev.targetColor != next.targetColor
+        }
+        TAKEOVER -> NavAssistDisplay.takeoverFor(a) != NavAssistDisplay.takeoverFor(b)
+        LANE_DEPARTURE -> NavAssistDisplay.resolve(a).laneDeparture != NavAssistDisplay.resolve(b).laneDeparture
+        LANE_CHANGE -> NavAssistDisplay.resolve(a).laneChange != NavAssistDisplay.resolve(b).laneChange
+        REAR_WARNING -> NavAssistDisplay.resolve(a).rearCollision != NavAssistDisplay.resolve(b).rearCollision
+        NAV_LEFT_WING -> a.speedKmh != b.speedKmh || POWER_RAIL.changed(a, b) ||
+            CRUISE.changed(a, b) || TAKEOVER.changed(a, b)
+        NAV_TOP_BAR -> SAFETY_BAR.changed(a, b) || a.driveModeDisplay != b.driveModeDisplay
+        NAV_BAY -> TRIP.changed(a, b) || TIRE_STATUS.changed(a, b) || ALERTS.changed(a, b)
+        NAV_ODO -> TRIP.changed(a, b)
+        NAV_RIGHT_WING -> ENERGY.changed(a, b)
+        CAR, MAP_FULLBLEED ->
             NavCarSignals.visibleWord(a.modelId, a.carBodyWord) != NavCarSignals.visibleWord(b.modelId, b.carBodyWord) ||
                 (usesRoad && (a.speedKmh != b.speedKmh || a.gear != b.gear || a.gearValid != b.gearValid))
         CRUISE -> a.driverAssist != b.driverAssist

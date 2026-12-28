@@ -57,9 +57,11 @@ internal class StudioState(initial: ThemePackage) {
     var ids by
         mutableStateOf(
             setOfNotNull(
-                initial.widgets
-                    .firstOrNull { it.binding == "speed_kmh" && it.type == WidgetType.TEXT }
-                    ?.id ?: initial.widgets.firstOrNull { it.type != WidgetType.VIDEO_SLOT }?.id
+                initial.widgets.firstOrNull { !it.locked && it.component == ClusterComponent.NAV_LEFT_WING }?.id
+                    ?: initial.widgets.firstOrNull {
+                        !it.locked && it.binding == "speed_kmh" && it.type == WidgetType.TEXT
+                    }?.id
+                    ?: initial.widgets.firstOrNull { !it.locked && it.type != WidgetType.VIDEO_SLOT }?.id
             )
         )
     var multiple by mutableStateOf(false)
@@ -83,6 +85,7 @@ internal class StudioState(initial: ThemePackage) {
     var vehicleModel by mutableStateOf(if (initial.manifest.modelId == "F510C") "F510C" else "F510S")
     var driving by mutableStateOf("N")
     var scenario by mutableIntStateOf(0)
+    var assistPreview by mutableStateOf(AssistPreview())
     var bodyWord by mutableIntStateOf(0)
     var zoom by mutableFloatStateOf(1f)
     var pan by mutableStateOf(androidx.compose.ui.geometry.Offset.Zero)
@@ -106,7 +109,7 @@ internal class StudioState(initial: ThemePackage) {
                 odoKm = 38276,
                 clockText = "09:21",
                 activeLamps = lamps,
-            ), vehicleModel, driving, scenario, bodyWord)
+            ), vehicleModel, driving, scenario, bodyWord, assistPreview)
 
     val current
         get() = doc.scene.nodes[ids.lastOrNull()]

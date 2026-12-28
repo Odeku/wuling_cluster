@@ -79,7 +79,7 @@ class ThemeRepository(context: Context, private val target: TargetProfile? = nul
         try {
             if (source.rootDirPath.isNotBlank()) File(source.rootDirPath).copyRecursively(dir)
             val manifest = source.manifest.copy(id = id, name = name, builtIn = false, schemaVersion = 2, minRuntime = 2)
-            return archive.save(source.copy(manifest = manifest, rootDirPath = dir.absolutePath))
+            return archive.save(source.editable().copy(manifest = manifest, rootDirPath = dir.absolutePath))
         } catch (e: Exception) { dir.deleteRecursively(); throw e }
     }
 
@@ -222,8 +222,14 @@ class ThemeRepository(context: Context, private val target: TargetProfile? = nul
         return plan.report(projected,preview,images,issues)
     }
 
+    // A copy or re-import loses the built-in renderer ID. Persist real V2 nodes instead of its anchors.
+    private fun ThemePackage.editable(): ThemePackage =
+        if (manifest.builtIn && manifest.id == L31Constants.AMAP_NAV_VECTOR_THEME_ID)
+            copy(widgets = BuiltInPresets.editableNavWidgets())
+        else this
+
     fun exportThemeZip(id: String, outputFile: File) {
-        val pkg = getTheme(id)
+        val pkg = getTheme(id).editable()
         val bytes = ByteArrayOutputStream()
         val bmp = Bitmap.createBitmap(480, (480L * pkg.manifest.height / pkg.manifest.width).toInt().coerceIn(1,480), Bitmap.Config.ARGB_8888)
         ThemeCanvasRenderer().preview(Canvas(bmp), pkg, StandardVehicleState(speedKmh = 86, powertrainCode = 1))
@@ -262,6 +268,12 @@ object BuiltInPresets {
         f510sSport(),
         f510sAmapNavVector(),
     )
+
+    internal fun editableNavWidgets(): List<ThemeWidget> = listOf(
+        ClusterComponent.NAV_BACKDROP, ClusterComponent.NAV_LEFT_WING, ClusterComponent.NAVIGATION,
+        ClusterComponent.NAV_RIGHT_WING, ClusterComponent.NAV_BAY, ClusterComponent.NAV_ODO,
+        ClusterComponent.NAV_TOP_BAR,
+    ).map { it.create(it.name.lowercase(), 1280, 480) }
 
     fun f510sAmapNavVector(): ThemePackage = ThemePackage(
         manifest = ThemeManifest(

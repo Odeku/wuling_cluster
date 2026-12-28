@@ -646,7 +646,7 @@ object ClusterHubRuntime {
         resolveThemeCapabilities(theme.manifest.id).usesNavProtocol
 
     fun supportsL31VisualPrefs(theme: ThemePackage): Boolean =
-        resolveThemeCapabilities(theme.manifest.id).supportsL31VisualPrefs
+        theme.usesOfficialWidgets || resolveThemeCapabilities(theme.manifest.id).supportsL31VisualPrefs
 
     /** 仅当服务运行或预览页激活且当前主题依赖导航协议时保持真实导航桥接运行。 */
     private fun computeNavBridgeDesired(): Boolean {

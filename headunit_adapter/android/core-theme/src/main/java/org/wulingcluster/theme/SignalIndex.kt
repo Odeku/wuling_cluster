@@ -34,7 +34,17 @@ internal enum class Input {
         val instrumentFields = EXTRA.bit or CARD.bit or MODE.bit or LAMPS.bit or TIRES.bit or
             RANGE.bit or FUEL.bit
 
-        fun forComponent(kind: ClusterComponent): Int = when (kind.group) {
+        fun forComponent(kind: ClusterComponent): Int = when (kind) {
+            ClusterComponent.NAVIGATION, ClusterComponent.NAV_LANES, ClusterComponent.ASSIST_ROAD,
+            ClusterComponent.ROAD_MESSAGES -> EXTRA.bit or MODE.bit or CARD.bit or LAMPS.bit or SPEED.bit or GEAR.bit
+            ClusterComponent.NAV_LEFT_WING -> EXTRA.bit or CARD.bit or MODE.bit or SPEED.bit or POWER.bit or KW.bit
+            ClusterComponent.NAV_RIGHT_WING -> MODE.bit or EXTRA.bit or CARD.bit or SOC.bit or RANGE.bit or FUEL.bit
+            ClusterComponent.NAV_BAY -> instrumentFields or TRIP.bit or ODO.bit
+            ClusterComponent.NAV_ODO -> TRIP.bit or ODO.bit or MODE.bit or CARD.bit
+            else -> forGroup(kind)
+        }
+
+        private fun forGroup(kind: ClusterComponent): Int = when (kind.group) {
             ComponentGroup.SAFETY -> instrumentFields or CLOCK.bit or GEAR.bit
             ComponentGroup.VEHICLE -> instrumentFields or SOC.bit
             ComponentGroup.NAV -> MODE.bit or CARD.bit or

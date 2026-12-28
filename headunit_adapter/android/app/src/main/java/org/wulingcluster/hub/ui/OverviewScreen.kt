@@ -56,6 +56,7 @@ import org.wulingcluster.sdk.L31ColorTone
 import org.wulingcluster.sdk.L31Constants
 import org.wulingcluster.sdk.L31MusicSnapshot
 import org.wulingcluster.sdk.L31SubPanelMode
+import org.wulingcluster.sdk.L31VisualPrefs
 import org.wulingcluster.sdk.NavConnectionState
 import org.wulingcluster.sdk.NavMode
 import org.wulingcluster.sdk.NavPanelSettings
@@ -396,6 +397,8 @@ private fun OverviewScreen(
     val context = LocalContext.current
     val isNavVector = active?.let { Hub.isNavVectorTheme(it) } == true
     val showL31Panel = active?.let { Hub.supportsL31VisualPrefs(it) } == true
+    val customBay = active?.usesNavBay == true
+    val isWing = active?.manifest?.id == L31Constants.THEME_ID
     BackHandler(fullWidthNavPreview) { Hub.setFullWidthNavPreview(false) }
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
@@ -574,7 +577,8 @@ private fun OverviewScreen(
                             Text(
                                 when {
                                     isNavVector -> "矢量导航"
-                                    else -> "L3.1 视觉"
+                                    isWing -> "L3.1 视觉"
+                                    else -> "官方组件"
                                 },
                                 color = BizColors.TextSecondary,
                                 fontSize = 13.sp,
@@ -602,8 +606,14 @@ private fun OverviewScreen(
                             ) {
                                 Hub.setL31DayNightMode(followVehicle = false, manualDay = false)
                             }
-                            Spacer(Modifier.width(6.dp))
-                            SubPanelControls(l31Prefs.subPanelMode, if (isNavVector) l31Prefs.navPanels else null)
+                            if (isNavVector || isWing || customBay) {
+                                Spacer(Modifier.width(6.dp))
+                                SubPanelControls(
+                                    l31Prefs.subPanelMode,
+                                    if (isNavVector || customBay) l31Prefs.navPanels else null,
+                                    customBay,
+                                )
+                            }
                         }
                         Row(
                             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -615,7 +625,8 @@ private fun OverviewScreen(
                                 val captureName =
                                     when {
                                         isNavVector -> "amap_nav_vector_1280x480.png"
-                                        else -> "l31_cluster_1280x480.png"
+                                        isWing -> "l31_cluster_1280x480.png"
+                                        else -> "custom_cluster_1280x480.png"
                                     }
                                 scope.launch {
                                     val saved =
@@ -682,7 +693,7 @@ private fun OverviewScreen(
 }
 
 @Composable
-private fun SubPanelControls(current: L31SubPanelMode, settings: NavPanelSettings?) {
+private fun SubPanelControls(current: L31SubPanelMode, settings: NavPanelSettings?, customBay: Boolean) {
     Text("副舱", color = BizColors.TextSecondary, fontSize = 13.sp)
     val auto = L31SubPanelMode.AUTO
     val selected = current.takeUnless { settings != null && it in settings.disabled } ?: auto
@@ -696,12 +707,12 @@ private fun SubPanelControls(current: L31SubPanelMode, settings: NavPanelSetting
     if (settings != null) {
         var editing by remember { mutableStateOf(false) }
         CompactChip("翻页设置") { editing = true }
-        if (editing) NavPanelDialog(settings) { editing = false }
+        if (editing) NavPanelDialog(settings, customBay) { editing = false }
     }
 }
 
 @Composable
-private fun NavPanelDialog(initial: NavPanelSettings, close: () -> Unit) {
+private fun NavPanelDialog(initial: NavPanelSettings, customBay: Boolean, close: () -> Unit) {
     var draft by remember(initial) { mutableStateOf(initial) }
     val fixedPages = draft.order.filter { it.alwaysAvailable }
     val lastEnabled = fixedPages.singleOrNull { it !in draft.disabled }
@@ -713,13 +724,20 @@ private fun NavPanelDialog(initial: NavPanelSettings, close: () -> Unit) {
         draft = draft.copy(order = draft.order.toMutableList().apply { add(to, removeAt(from)) })
     }
 
-    StudioDialog("官方导航 · 副舱翻页设置", close) {
+    StudioDialog(if (customBay) "智能副舱 · 翻页设置" else "官方导航 · 副舱翻页设置", close) {
         Column(
             Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (customBay) {
+                Text(
+                    "与官方导航共用副舱偏好。主题设有分页时，方向盘只切换主题页，可在首页选择副舱内容。",
+                    color = BizColors.TextSecondary,
+                )
+            }
             Text(
-                "方向盘下翻按列表顺序循环，上翻反向循环。无歌曲时跳过音乐，安全告警优先显示。",
+                (if (customBay) "未设置主题分页时，" else "") +
+                    "方向盘下翻按列表顺序循环，上翻反向循环。无歌曲时跳过音乐，安全告警优先显示。",
                 color = BizColors.TextSecondary,
             )
             draft.order.forEachIndexed { index, panel ->
@@ -1003,6 +1021,14 @@ private fun LivePreview(width: Int, height: Int, fullResolution: Boolean) {
     )
 }
 
+// 主题库和编辑器沿用首页配色及副舱选择，昼夜仍由预览开关决定。
+@Composable
+internal fun previewVisualPrefs(pkg: ThemePackage): L31VisualPrefs? {
+    if (!pkg.usesOfficialWidgets) return null
+    val prefs by Hub.l31VisualPrefs.collectWhileStarted()
+    return prefs.copy(followVehicleDayNight = true)
+}
+
 @Composable
 internal fun ThemeImage(
     pkg: ThemePackage,
@@ -1028,17 +1054,19 @@ internal fun ThemeImage(
     } else state
     val assets = LocalContext.current.applicationContext.assets
     val icons = remember(assets) { AssetClusterIconProvider(assets) }
+    val customPrefs = previewVisualPrefs(pkg)
     val image by
-        produceState<Bitmap?>(null, pkg, previewState, sampleVideo, icons) {
+        produceState<Bitmap?>(null, pkg, previewState, sampleVideo, icons, customPrefs) {
             value =
                 withContext(Dispatchers.Default) {
                     runCatching {
                             val m = pkg.manifest
                             val bmp =
                                 Bitmap.createBitmap(m.width, m.height, Bitmap.Config.ARGB_8888)
-                            val now = android.os.SystemClock.elapsedRealtime()
+                            val now = if (studioDemo) ComponentSamples.PREVIEW_TIME_MS else android.os.SystemClock.elapsedRealtime()
                             ThemeCanvasRenderer().apply {
                                 setIconProvider(icons)
+                                if (customPrefs != null) setL31VisualPrefs(customPrefs)
                                 if (pkg.usesMusicWidgets) setL31MusicDataSource(ComponentSamples.music)
                                 showAllIconsPreview = false
                             }.preview(Canvas(bmp), pkg, previewState, sampleVideo = sampleVideo,

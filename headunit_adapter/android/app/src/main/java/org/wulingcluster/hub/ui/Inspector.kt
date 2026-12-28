@@ -405,7 +405,15 @@ internal fun Inspector(s: StudioState, modifier: Modifier) {
                     if (n.type == WidgetType.TEXT) TextProperties(s, n)
                     if (n.component == ClusterComponent.CAR) CarSkinProperties(s, n)
                     val example = when (n.component) {
-                        ClusterComponent.CRUISE, ClusterComponent.DRIVER_ASSIST -> "巡航"
+                        ClusterComponent.CRUISE, ClusterComponent.NAV_LEFT_WING -> "巡航与车速"
+                        ClusterComponent.DRIVER_ASSIST, ClusterComponent.ASSIST_ROAD,
+                        ClusterComponent.NAVIGATION, ClusterComponent.NAV_LANES,
+                        ClusterComponent.FRONT_TARGET, ClusterComponent.LANE_CHANGE -> "智驾、前方目标与变道"
+                        ClusterComponent.TAKEOVER, ClusterComponent.REAR_WARNING,
+                        ClusterComponent.LANE_DEPARTURE -> "接管与预警"
+                        ClusterComponent.ROAD_MESSAGES -> "充电、告警与记忆领航"
+                        ClusterComponent.NAV_TOP_BAR -> "指示灯与告警"
+                        ClusterComponent.NAV_RIGHT_WING -> "动力与电量"
                         ClusterComponent.ALERTS, ClusterComponent.TIRE_STATUS -> "告警"
                         ClusterComponent.CHARGING -> "充电"
                         ClusterComponent.CAR -> "车型、车门和车灯"
@@ -509,6 +517,9 @@ internal fun Inspector(s: StudioState, modifier: Modifier) {
                     Title("显示条件")
                     Toggle("显示节点", n.visible) { v -> s.edit { it.copy(visible = v) } }
                     Toggle("在普通视频上方显示", n.topSafety) { v -> s.edit { it.copy(topSafety = v) } }
+                    if (n.component == ClusterComponent.NAV_LEFT_WING && !n.topSafety) {
+                        Text("应用主题时，至少要有一处常显车速在视频上方。", color = BizColors.TextSecondary)
+                    }
                     Conditions(s, n)
                 }
             }

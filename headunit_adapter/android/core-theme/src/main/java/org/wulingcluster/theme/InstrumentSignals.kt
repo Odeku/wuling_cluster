@@ -284,5 +284,6 @@ object InstrumentSignals {
         a.carBodyWord != b.carBodyWord || a.driverAssist != b.driverAssist ||
             a.soundWord != b.soundWord || a.powertrainCode != b.powertrainCode ||
             a.autoHighBeamMode != b.autoHighBeamMode || a.brakeYellowActive != b.brakeYellowActive ||
-            a.gearValid != b.gearValid || a.unknownLampState != b.unknownLampState
+            a.gearValid != b.gearValid || a.unknownLampState != b.unknownLampState ||
+            a.hybridMode != b.hybridMode || a.fuelIndicator != b.fuelIndicator
 }

@@ -35,8 +35,8 @@ internal class ThemePager(initial: L31VisualPrefs) {
     fun updatePreferences(prefs: L31VisualPrefs, selectPanel: Boolean) {
         saved = prefs
         val settingsChanged = prefs.navPanels != effective.navPanels
-        val navChanged = settingsChanged && pages?.capabilities?.usesNavProtocol == true
-        if (selectPanel || navChanged) pending = null
+        val navChanged = settingsChanged && pages?.usesNavPanels == true
+        if ((selectPanel || navChanged) && pages?.pageKeysControlPanel == true) pending = null
         effective = if (selectPanel || (navChanged && effective.subPanelMode in prefs.navPanels.disabled)) {
             prefs
         } else {
@@ -89,15 +89,15 @@ internal class ThemePager(initial: L31VisualPrefs) {
         val turn = pending?.takeIf { it.page == state.curPage }
         pending = null
 
-        if (!active.capabilities.supportsL31VisualPrefs) {
-            // 普通主题无告警接管副舱，胎压告警时仍须能翻到胎压页。
+        if (!active.pageKeysControlPanel) {
+            // 自定义分页优先。告警只接管副舱内容，不阻断用户翻到自己的胎压页。
             active.observe(state.curPage, turn?.direction)
             return
         }
         if (turn == null || Wing.hasAlert(state)) return
         val hasMedia = Wing.hasValidMedia(music.snapshotMusic())
         val preferred = effective.subPanelMode
-        val next = if (active.capabilities.usesNavProtocol) {
+        val next = if (active.usesNavPanels) {
             effective.navPanels.next(preferred, hasMedia, turn.direction)
         } else {
             // 流光翼境无歌时 AUTO/MUSIC 实际显示行程，且不使用导航副舱的排序和隐藏设置。

@@ -384,14 +384,12 @@ class Scene(val theme: ThemePackage) {
             }
             if (
                 ordered.none { w ->
-                    w.type == WidgetType.TEXT &&
-                        w.binding == "speed_kmh" &&
-                        w.topSafety &&
-                        w.opacity > 0 &&
-                        w.format.contains("%s") &&
-                        listOf(w.colorDark, w.colorLight).none {
+                    val speedText = w.type == WidgetType.TEXT && w.binding == "speed_kmh" &&
+                        w.format.contains("%s") && listOf(w.colorDark, w.colorLight).none {
                             it.startsWith("#00") && it.length == 9
-                        } &&
+                        }
+                    val speedWing = w.type == WidgetType.INSTRUMENT && w.component == ClusterComponent.NAV_LEFT_WING
+                    (speedText || speedWing) && w.topSafety && w.opacity > 0 &&
                         lineage.getValue(w.id).all {
                             it.visible && it.condition.isEmpty() && it.pageFilter < 0
                         }

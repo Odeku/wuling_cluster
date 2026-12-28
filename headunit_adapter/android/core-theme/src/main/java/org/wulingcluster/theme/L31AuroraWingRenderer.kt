@@ -33,7 +33,9 @@ import org.wulingcluster.sdk.L31VisualPrefs
 import org.wulingcluster.sdk.StandardVehicleState
 
 /** 流光翼境和矢量导航共享表盘，顶栏在 TOP 视频之前合成。 */
-class L31AuroraWingRenderer {
+class L31AuroraWingRenderer private constructor(private val splitBackdrop: Boolean) {
+    constructor() : this(false)
+
     private val renderLock = Any()
     private val dayNightDebouncer = L31DayNightDebouncer(debounceMs = 1500L)
 
@@ -148,9 +150,11 @@ class L31AuroraWingRenderer {
         allowNavRoadSimSpeed: Boolean = false,
         allowNavRoadOfflineFallback: Boolean = false,
         regions: Int = L31Regions.ALL,
+        // 编辑器组件已持有合成器在帧起点选中的音乐，不再读取第二次媒体快照。
+        frameMusic: L31MusicRenderState? = null,
     ) {
         val panels = regions and (L31Regions.CENTER or L31Regions.BAY) != 0
-        val musicState = if (panels) musicSource?.snapshotMusic() else null
+        val musicState = if (panels) frameMusic ?: musicSource?.snapshotMusic() else null
         synchronized(renderLock) {
             lastFixedDateText = fixedDateText
             // 每个合成时刻只推进一次插值和昼夜防抖，避免多区重绘加速动画。
@@ -246,7 +250,18 @@ class L31AuroraWingRenderer {
         try {
             // 用内容的实际边界擦除。NV21 对齐后的矩形可能侵入另一个未变更区域。
             clipRect(area.left, area.top, area.right, area.bottom)
-            if (mask != L31Regions.ALL) drawBitmap(bundle.background, 0f, 0f, scratch.bmpPaint)
+            if (mask != L31Regions.ALL) {
+                // 组件只贡献自己的前景，允许其他节点从透明处透出。原生局部帧仍恢复整块底色。
+                val dial = bundle.isolatedDial
+                when {
+                    dial == null -> drawBitmap(bundle.background, 0f, 0f, scratch.bmpPaint)
+                    area.bit == L31Regions.LEFT -> drawBitmap(dial, 0f, area.top.toFloat(), scratch.bmpPaint)
+                    area.bit == L31Regions.ENERGY -> {
+                        glow(1074f, 151f, 166f, 86f, bundle.electric.glow, if (bundle.palette.m5.day) .03f else .06f)
+                        shade(920f, 219f, 1256f, 1f, bundle.energyRule)
+                    }
+                }
+            }
             draw()
         } finally {
             restoreToCount(saved)
@@ -707,7 +722,11 @@ class L31AuroraWingRenderer {
         val v = if (speedValid) motion.smoothSpeed.roundToInt().coerceIn(0, 180) else -1
         if (bundle.dialSpeed == v) return
         val canvas = bundle.dialCanvas
-        if (bundle.dialSpeed >= 0) canvas.drawBitmap(bundle.cleanDial, DIAL_X.toFloat(), DIAL_Y.toFloat(), null)
+        if (bundle.dialSpeed >= 0) {
+            // 透明表盘不能靠叠画底图擦除指针。此画布已单独裁剪到指针运动范围。
+            if (bundle.isolatedDial != null) canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+            canvas.drawBitmap(bundle.cleanDial, DIAL_X.toFloat(), DIAL_Y.toFloat(), null)
+        }
         bundle.dialSpeed = -1
         if (!speedValid) return
         val p = bundle.palette.m5
@@ -1490,9 +1509,24 @@ class L31AuroraWingRenderer {
         state: StandardVehicleState,
         elapsedMs: Long,
     ): L31AuroraWingPalette {
+        // 自制主题按变化局部重绘，不能等待另一个定时帧才切换到正确的昼夜色板。
+        if (splitBackdrop) return L31AuroraWingPalette.resolve(
+            prefs.colorTone, if (prefs.followVehicleDayNight) !state.themeDark else prefs.manualDayMode,
+        )
         // LIVE 期间仍推进原生昼夜防抖，断流时立即恢复真实设置。
         val isDay = dayNightDebouncer.update(prefs, state.themeDark, elapsedMs)
         return L31AuroraWingPalette.resolve(prefs.colorTone, isDay)
+    }
+
+    /** 可独立摆放的底图只保留环境光和舞台分隔，不包含表盘、车速、功率或状态图标。 */
+    internal fun drawComponentBackdrop(
+        canvas: Canvas, state: StandardVehicleState, prefs: L31VisualPrefs, elapsedMs: Long,
+    ) {
+        synchronized(renderLock) {
+            val palette = resolvePaletteLocked(prefs, state, elapsedMs)
+            val bundle = ensurePaletteBundleLocked(palette, state.driveModeDisplay.paletteKey)
+            canvas.drawBitmap(bundle.background, 0f, 0f, scratch.bmpPaint)
+        }
     }
 
     /** 帧边界原子构建/替换单套色板缓存，确保仅驻留 1 套色板并回收旧位图。 */
@@ -1501,7 +1535,7 @@ class L31AuroraWingRenderer {
         if (cur != null && cur.paletteId == palette.id && cur.modeKey == modeKey) {
             return cur
         }
-        val next = PaletteBundle(palette, modeKey)
+        val next = PaletteBundle(palette, modeKey, splitBackdrop)
         bakeBackground(next)
         paletteBundle = next
         lastRenderedPalette = palette
@@ -1577,11 +1611,19 @@ class L31AuroraWingRenderer {
     private class PaletteBundle(
         val palette: L31AuroraWingPalette,
         val modeKey: String,
+        splitBackdrop: Boolean,
     ) {
         val paletteId = palette.id
         private val t = palette.m5
         val background = Bitmap.createBitmap(1280, 480, Bitmap.Config.ARGB_8888).apply { density = Bitmap.DENSITY_NONE }
-        val dialCanvas = Canvas(background)
+        // 整屏主题复用背景；自制主题另存左翼的透明图层，坐标仍使用原生 1280×480。
+        val isolatedDial = if (splitBackdrop) L31Regions.leftWing.let {
+            Bitmap.createBitmap(it.right - it.left, it.bottom - it.top, Bitmap.Config.ARGB_8888)
+                .apply { density = Bitmap.DENSITY_NONE }
+        } else null
+        val dialCanvas = Canvas(isolatedDial ?: background).apply {
+            if (isolatedDial != null) translate(0f, -L31Regions.leftWing.top.toFloat())
+        }
         lateinit var cleanDial: Bitmap
         var dialSpeed = -1
 
@@ -1610,6 +1652,7 @@ class L31AuroraWingRenderer {
         val progressGlow = radial(t.progress)
         val topRule = rule(t.div, .92f)
         val tripRule = rule(t.div, 1f)
+        val energyRule = rule(t.div, .88f)
 
         // 流光翼境的车身材质。
         private val p = palette
@@ -1640,38 +1683,45 @@ class L31AuroraWingRenderer {
         fun recycle() {
             dialCanvas.setBitmap(null)
             cleanDial.recycle()
+            isolatedDial?.recycle()
             background.recycle()
         }
     }
 
     private fun bakeBackground(bundle: PaletteBundle) {
-        val canvas = bundle.dialCanvas
+        val dial = bundle.dialCanvas
+        val canvas = if (bundle.isolatedDial == null) dial else Canvas(bundle.background)
         val p = bundle.palette.m5
         // 环境光先覆盖整个 1280×480；顶端的柔和收光跨过 Y104，一直到 Y150。
         val paint = scratch.gradient
         paint.shader = LinearGradient(0f, 0f, 0f, 480f,
             intArrayOf(p.top, p.top, p.body, p.body, p.base), floatArrayOf(0f, .19f, .56f, .83f, 1f), Shader.TileMode.CLAMP)
         canvas.drawRect(0f, 0f, 1280f, 480f, paint)
-        canvas.glow(116f, 286f, 172f, 150f, bundle.iceGlow, if (p.day) .04f else .079f)
-        canvas.glow(194f, 298f, 181f, 160f, bundle.modeGlow, if (p.day) .012f else .027f)
+        dial.glow(116f, 286f, 172f, 150f, bundle.iceGlow, if (p.day) .04f else .079f)
+        dial.glow(194f, 298f, 181f, 160f, bundle.modeGlow, if (p.day) .012f else .027f)
         canvas.glow(640f, 221f, 454f, 167f, radial(p.peak), .97f)
         canvas.glow(640f, 232f, 316f, 95f, radial(if (p.day) 0xFFA8C1D7.toInt() else 0xFF6F8CB1.toInt()), if (p.day) .08f else .18f)
         canvas.glow(640f, 231f, 304f, 25f, radial(if (p.day) 0xFFB6C7D7.toInt() else 0xFFB6C9E6.toInt()), if (p.day) .14f else .09f)
-        canvas.glow(1074f, 151f, 166f, 86f, bundle.electric.glow, if (p.day) .03f else .06f)
-        canvas.glow(196f, 438f, 118f, 18f, bundle.iceGlow, if (p.day) .04f else .12f)
+        if (!splitBackdrop) canvas.glow(1074f, 151f, 166f, 86f, bundle.electric.glow, if (p.day) .03f else .06f)
+        dial.glow(196f, 438f, 118f, 18f, bundle.iceGlow, if (p.day) .04f else .12f)
         paint.shader = LinearGradient(0f, 0f, 0f, 150f,
             intArrayOf(p.top, p.top, alpha(p.top, .84f), alpha(p.top, .46f), alpha(p.top, .10f), alpha(p.top, 0f)),
             floatArrayOf(0f, .28f, .46f, .65f, .84f, 1f), Shader.TileMode.CLAMP)
         canvas.drawRect(0f, 0f, 1280f, 150f, paint)
         paint.shader = null
         canvas.clipRect(0f, 104f, 1280f, 480f)
-        canvas.shade(92f, 447f, 300f, 1f, rule(p.ice, .52f))
+        dial.shade(92f, 447f, 300f, 1f, rule(p.ice, .52f))
         canvas.shade(370f, 233f, 902f, 1f, rule(p.div, .32f))
         scratch.gradient.shader = LinearGradient(910f, 104f, 910f, 450f,
             intArrayOf(alpha(p.hair, 0f), alpha(p.hair, .52f), alpha(p.hair, 0f)), null, Shader.TileMode.CLAMP)
         canvas.drawRect(910f, 104f, 911f, 450f, scratch.gradient)
         scratch.gradient.shader = null
-        canvas.shade(920f, 219f, 1256f, 1f, rule(p.div, .88f))
+        if (!splitBackdrop) canvas.shade(920f, 219f, 1256f, 1f, bundle.energyRule)
+        bakeDial(bundle, dial)
+    }
+
+    private fun bakeDial(bundle: PaletteBundle, canvas: Canvas) {
+        val p = bundle.palette.m5
         canvas.arc(151f, 128f, 168f, p.track, 1.25f)
         canvas.arc(153f, 128f, 168f, alpha(p.tick, .20f), .5f)
         canvas.arc(137f, 128f, 168f, alpha(p.tick, .39f), .75f)
@@ -1695,7 +1745,9 @@ class L31AuroraWingRenderer {
         }
         setTextStyle(scratch.text, 17f, p.sub, false, Paint.Align.LEFT)
         powerUnitWidth = scratch.text.measureText(" kW")
-        bundle.cleanDial = Bitmap.createBitmap(bundle.background, DIAL_X, DIAL_Y, DIAL_W, DIAL_H)
+        val source = bundle.isolatedDial ?: bundle.background
+        val y = if (bundle.isolatedDial == null) DIAL_Y else DIAL_Y - L31Regions.leftWing.top
+        bundle.cleanDial = Bitmap.createBitmap(source, DIAL_X, y, DIAL_W, DIAL_H)
         canvas.clipRect(DIAL_X, DIAL_Y, DIAL_X + DIAL_W, DIAL_Y + DIAL_H)
     }
 
@@ -1706,6 +1758,8 @@ class L31AuroraWingRenderer {
     }
 
     internal companion object {
+        fun forComponents() = L31AuroraWingRenderer(splitBackdrop = true)
+
         // 128°..296°，指针光晕的最大半径为 146 + 26，左右端点及所有弧线均在该框内。
         internal const val DIAL_X = 16
         internal const val DIAL_Y = 104

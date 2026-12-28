@@ -4,6 +4,7 @@ import android.graphics.Canvas
 import org.wulingcluster.sdk.ClusterNavSnapshot
 import org.wulingcluster.sdk.L31MusicDataSource
 import org.wulingcluster.sdk.L31MusicRenderState
+import org.wulingcluster.sdk.L31VisualPrefs
 import org.wulingcluster.sdk.StandardVehicleState
 
 /** Per-canvas resources. A live scene never falls back to a simulated value. */
@@ -32,7 +33,8 @@ internal class ComponentRenderer {
 
     fun draw(
         canvas: Canvas, w: ThemeWidget, state: StandardVehicleState, live: LiveScene?,
-        icons: ClusterIconProvider?, accent: Int, numeric: Float?,
+        icons: ClusterIconProvider?, accent: Int, numeric: Float?, prefs: L31VisualPrefs,
+        lampsOnly: Boolean = false,
     ) {
         val kind = w.component ?: return
         val saved = canvas.save()
@@ -40,19 +42,25 @@ internal class ComponentRenderer {
             canvas.translate(w.x.toFloat(), w.y.toFloat())
             if (!canvas.clipRect(0, 0, w.width, w.height)) return
             val time = live?.frameTime ?: previewTime
-            if (kind.group == ComponentGroup.SAFETY || kind.group == ComponentGroup.VEHICLE) {
+            val music = if (live != null) live.media else previewMedia
+            val date = if (kind == ClusterComponent.DATE || kind == ClusterComponent.NAV_TOP_BAR)
+                live?.dateText ?: previewDate ?: instrumentDate() else ""
+            if (!kind.isOfficialRoad && !kind.isOfficialWing &&
+                (kind.group == ComponentGroup.SAFETY || kind.group == ComponentGroup.VEHICLE)) {
                 val renderer = safety ?: InstrumentSafety().also { safety = it }
                 renderer.draw(canvas, kind, w, state, time, icons)
             } else {
                 val renderer = extras ?: InstrumentExtras().also { extras = it }
                 renderer.draw(canvas, kind, w, state, time,
                     live?.navSnapshot ?: previewNav,
-                    if (live != null) live.media else previewMedia, accent,
-                    if (kind == ClusterComponent.DATE) live?.dateText ?: previewDate ?: instrumentDate() else "",
+                    music, accent, date,
                     numeric, live?.roadAdvance == true,
                     allowSimSpeed = live?.allowNavRoadSimSpeed == true,
                     allowOfflineFallback = live?.allowNavRoadOfflineFallback == true,
+                    prefs = prefs, icons = icons, lampsOnly = lampsOnly,
                 )
+                if (kind == ClusterComponent.MUSIC || kind == ClusterComponent.LYRICS || kind == ClusterComponent.NAV_BAY)
+                    live?.setScrolling(w.id, renderer.lyricsScrolling(kind))
             }
         } finally {
             canvas.restoreToCount(saved)

@@ -561,7 +561,9 @@ class ThemeCanvasRenderer {
         if (paintMusic) drawLegacyMusicOverlay(target, frame, state)
         if (!safetyOverlay) for (w in safetyPatch) drawItem(target, frame.theme, w, state, false)
         val result = video(target)
-        if (safetyOverlay) for (w in safetyPatch) drawItem(target, frame.theme, w, state, false)
+        if (safetyOverlay) for (w in safetyPatch) {
+            drawItem(target, frame.theme, w, state, guides = false, lampsOnly = lampOnlySafety)
+        }
         if (target === canvas) return result
         val scratch = checkNotNull(staging)
         for (i in 0 until damage.count * 4 step 4) {
@@ -608,7 +610,7 @@ class ThemeCanvasRenderer {
             if (safety) {
                 if (lampOnlySafety) frame.ultraSafety else frame.safety
             } else frame.normal
-        for (w in widgets) drawItem(canvas, frame.theme, w, state, false)
+        for (w in widgets) drawItem(canvas, frame.theme, w, state, guides = false, lampsOnly = lampOnlySafety)
     }
 
     private fun arcOval(w: ThemeWidget): RectF {
@@ -804,6 +806,7 @@ class ThemeCanvasRenderer {
         widget: ThemeWidget,
         state: StandardVehicleState,
         guides: Boolean,
+        lampsOnly: Boolean = false,
     ) {
         if (widget.opacity < 100) {
             val alpha = widget.opacity * 255 / 100
@@ -814,7 +817,7 @@ class ThemeCanvasRenderer {
                 canvas.saveLayerAlpha(r.left - 3f, r.top - 3f, r.right + 3f, r.bottom + 3f, alpha)
             }
         }
-        drawWidget(canvas, theme, widget, state, guides)
+        drawWidget(canvas, theme, widget, state, guides, lampsOnly)
         if (widget.opacity < 100) canvas.restore()
     }
 
@@ -832,6 +835,7 @@ class ThemeCanvasRenderer {
         w: ThemeWidget,
         state: StandardVehicleState,
         showVideoSlotGuides: Boolean,
+        lampsOnly: Boolean,
     ) {
         val dark = state.themeDark
         val dst = RectF(w.x.toFloat(), w.y.toFloat(), (w.x + w.width).toFloat(), (w.y + w.height).toFloat())
@@ -842,7 +846,8 @@ class ThemeCanvasRenderer {
             WidgetType.INSTRUMENT -> if (w.carSkin?.custom == true) {
                 drawCarSkin(canvas, theme, w, dst, state)
             } else components.draw(
-                canvas, w, state, live, iconProvider, accent(w, state), numeric(w, state),
+                canvas, w, state, live, iconProvider, accent(w, state), numeric(w, state), l31VisualPrefs,
+                lampsOnly = lampsOnly,
             )
             WidgetType.BACKGROUND -> {
                 if (w.dynamic == DYNAMIC_COVER_AMBIENT) {

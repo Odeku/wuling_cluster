@@ -245,7 +245,10 @@ internal class InstrumentSafety {
         box(126f, 6f, 148f, 188f, p.chip, 12f)
         lane(133f, a.leftLineType, a.leftLineColor)
         lane(263f, a.rightLineType, a.rightLineColor)
-        label("前方目标", 200f, 30f, 14f, 110f, p.sub)
+        // 与道路和独立前向目标组件共用原车图。下方仍保留文字，缺图或未知码可直接辨认。
+        label("前方目标", 200f, 20f, 14f, 110f, p.sub)
+        val bitmap = NavFrontTarget.fromCode(a.targetType)?.icon(a.targetColor)?.bitmap
+        art(bitmap, 200f, 49f, 56f, 36f)
         val targetTint = when (a.targetType) {
             1, 2, 3, 4, 6, 7 -> when (a.targetColor) {
                 1 -> blue
@@ -256,10 +259,10 @@ internal class InstrumentSafety {
             }
             else -> p.ink
         }
-        label(InstrumentSignals.targetLabel(a), 200f, 56f, 19f, 112f, targetTint, true)
+        label(InstrumentSignals.targetLabel(a), 200f, 82f, 19f, 112f, targetTint, true)
         val gap = a.followingGap
         if (gap != null) {
-            repeat(4) { i -> box(154f + 24f * i, 96f, 20f, 6f, if (i < gap) p.ice else p.track) }
+            repeat(4) { i -> box(154f + 24f * i, 105f, 20f, 6f, if (i < gap) p.ice else p.track) }
         }
         label("跟车间距", 200f, 139f, 14f, 110f, p.sub)
         label(InstrumentSignals.gapLabel(a), 200f, 164f, 19f, 112f, bold = true)

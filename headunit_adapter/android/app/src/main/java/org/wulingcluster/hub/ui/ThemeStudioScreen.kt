@@ -348,7 +348,12 @@ private fun Simulation(s: StudioState, close: () -> Unit) {
                     enabled = s.scenario != 3, valueRange = 0f..240f)
                 Bar {
                     Action("全部点亮") { s.lamps = (lamps.map { it.key } + "hv").distinct() }
-                    Action("清空") { s.lamps = emptyList(); s.scenario = 0; s.bodyWord = 0 }
+                    Action("清空") {
+                        s.lamps = emptyList()
+                        s.scenario = 0
+                        s.bodyWord = 0
+                        s.assistPreview = AssistPreview()
+                    }
                     Action("查看效果", primary = true, click = close)
                 }
             }
@@ -515,20 +520,22 @@ private fun Tree(s: StudioState, modifier: Modifier) {
 private fun StudioCanvas(s: StudioState, modifier: Modifier) {
     val m = s.doc.manifest
     val assets = LocalContext.current.applicationContext.assets
-    val renderer = remember(assets) {
+    val customPrefs = previewVisualPrefs(s.doc)
+    val renderer = remember(assets, customPrefs) {
         ThemeCanvasRenderer().apply {
             setIconProvider(AssetClusterIconProvider(assets))
             setL31MusicDataSource(ComponentSamples.music)
+            if (customPrefs != null) setL31VisualPrefs(customPrefs)
         }
     }
-    val demoNow = remember { android.os.SystemClock.elapsedRealtime() }
+    val demoNow = ComponentSamples.PREVIEW_TIME_MS
     val demoNav = remember(s.doc.usesNavigationWidgets) {
         if (s.doc.usesNavigationWidgets) ComponentSamples.nav(demoNow) else null
     }
     DisposableEffect(renderer) { onDispose { renderer.clearCache() } }
     val state =
         remember(s.dark, s.speed, s.page, s.sample, s.lamps, s.electric, s.demoGear,
-            s.vehicleModel, s.driving, s.scenario, s.bodyWord) { s.preview }
+            s.vehicleModel, s.driving, s.scenario, s.bodyWord, s.assistPreview) { s.preview }
     // Keep gesture detectors alive across selection and drag while always hit-testing the
     // same projection that painted the current frame.
     val editor by

@@ -4,8 +4,23 @@ import org.wulingcluster.protocol.Xg10Protocol
 import org.wulingcluster.sdk.*
 import org.wulingcluster.theme.NavCarSignals
 
+internal enum class PreviewWarning(val label: String) {
+    ALL("全部预警"), TAKEOVER("接管"), REAR("后碰撞"), DEPARTURE("车道偏离")
+}
+
+internal data class AssistPreview(
+    val targetType: Int = 3,
+    val targetColor: Int = 1,
+    val laneChange: Int = 1,
+    val warning: PreviewWarning = PreviewWarning.ALL,
+)
+
 /** 仅供主题编辑器预览，独立于实车数据源及主题文件。 */
 internal object ComponentSamples {
+    // 静态画布固定在闪烁亮相，避免进入编辑器时碰巧看不到变道指示。
+    const val PREVIEW_TIME_MS = 60_000L
+    const val ASSIST = 4
+    const val ASSIST_WARNING = 5
     private val lampBits = (Xg10Protocol.F510S_LAMP_TABLE + Xg10Protocol.HV_LAMP).associateBy { it.key }
 
     fun nav(now: Long): ClusterNavSnapshot {
@@ -66,13 +81,18 @@ internal object ComponentSamples {
 
     fun vehicle(
         base: StandardVehicleState, model: String, mode: String, scenario: Int, bodyWord: Int,
+        preview: AssistPreview = AssistPreview(),
     ): StandardVehicleState {
-        val cruise = scenario == 1
+        val drivingAssist = scenario == ASSIST || scenario == ASSIST_WARNING
+        fun show(kind: PreviewWarning) = scenario == ASSIST_WARNING &&
+            (preview.warning == PreviewWarning.ALL || preview.warning == kind)
+        val takeover = show(PreviewWarning.TAKEOVER)
+        val cruise = scenario == 1 || drivingAssist
         val warning = scenario == 2
         val charging = scenario == 3
         val hybrid = base.powertrain == "PHEV"
         val lamps = (base.activeLamps + when (scenario) {
-            1 -> listOf("hv_ready")
+            1, ASSIST, ASSIST_WARNING -> listOf("hv_ready")
             2 -> listOf("tire_pressure", "adas_collision")
             3 -> listOf("charging_line", "charging_status")
             else -> emptyList()
@@ -82,14 +102,25 @@ internal object ComponentSamples {
         val yellowBrake = "brake_system" in lamps
         val assist = if (DriverAssistState.supports(model)) {
             // 按 DriverAssistState 的位域构造，确保车道、跟车和巡航文字来自同一组原字。
-            val speed = if (cruise) {
-                (1L shl 5) or (90L shl 8) or (3L shl 16) or (2L shl 19) or (17L shl 24)
-            } else 0L
-            val lanes = if (cruise) {
-                (1L shl 2) or (1L shl 5) or (2L shl 8) or (1L shl 11) or
-                    (3L shl 14) or (1L shl 16) or (1L shl 20)
-            } else 0L
-            DriverAssistState(speed or collision.toLong(), lanes, chargingPage = if (charging) 3 else 0)
+            var speed = collision.toLong()
+            var lanes = 0L
+            if (cruise) {
+                val indicator = if (drivingAssist) 4L else 2L
+                speed = speed or (1L shl 5) or (90L shl 8) or (3L shl 16) or
+                    (indicator shl 19) or (17L shl 24)
+                val type = if (drivingAssist) preview.targetType.coerceIn(0, 7) else 1
+                val color = if (drivingAssist && type != 5) preview.targetColor.coerceIn(0, 4) else 1
+                lanes = (1L shl 2) or (1L shl 5) or (2L shl 8) or (1L shl 11) or
+                    (3L shl 14) or (type.toLong() shl 16) or (color.toLong() shl 20)
+            }
+            if (scenario == ASSIST) {
+                speed = speed or (2L shl 29)
+                lanes = lanes or preview.laneChange.coerceIn(0, 2).toLong()
+            }
+            if (takeover) speed = speed or (2L shl 22)
+            if (show(PreviewWarning.REAR)) speed = speed or (1L shl 3)
+            if (show(PreviewWarning.DEPARTURE)) lanes = lanes or (1L shl 28)
+            DriverAssistState(speed, lanes, chargingPage = if (charging) 3 else 0)
         } else null
         var word1 = 0L
         var word2 = if (charging && hybrid) (2L shl 17) or (1L shl 20) else 0L
@@ -116,7 +147,12 @@ internal object ComponentSamples {
             activeLamps = lamps, hdcState = hdc, brakeYellowActive = yellowBrake,
             lampWord1 = word1, lampWord2 = word2,
             driverAssist = assist, adasCollisionState = collision,
-            faultPopupId = if (warning) 6 else 0, adasPopupId = if (warning) 2 else 0,
+            faultPopupId = if (warning) 6 else 0,
+            adasPopupId = when {
+                warning -> 2
+                takeover -> 6
+                else -> 0
+            },
             tireKpa = if (warning) intArrayOf(182, 238, 242, 245) else base.tireKpa,
             tireAlert = if (warning) intArrayOf(1, 0, 0, 0) else base.tireAlert,
         )

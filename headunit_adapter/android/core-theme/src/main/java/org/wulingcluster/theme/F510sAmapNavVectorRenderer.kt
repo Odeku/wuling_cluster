@@ -944,7 +944,7 @@ internal class F510sAmapNavVectorRenderer(showRoadMessages: Boolean = false) {
     private val style = F510sNavVisualStyle()
     private val assets = F510sNavVectorAssets(style)
     private val road = F510sNavRoadCanvas(style, assets)
-    // 仅官方导航开启；独立车道、导航组件和自绘主题继续由编辑器自由组合弹窗组件。
+    // 内置导航、编辑器全景和智驾道路共用原车消息及避让。单项导航控件仍可独立组合。
     private val messages = if (showRoadMessages) NavRoadMessageCanvas() else null
     private val assistRoad = if (showRoadMessages) NavAssistRoadCanvas() else null
     private val visualFrame = ThemeVisualFrame()
@@ -1040,7 +1040,7 @@ internal class F510sAmapNavVectorRenderer(showRoadMessages: Boolean = false) {
                 canvas.clipRect(logic.STAGE_LEFT, logic.STAGE_TOP, logic.STAGE_RIGHT, logic.STAGE_BOTTOM)
                 canvas.clipRect(logic.STAGE_LEFT, logic.STAGE_TOP, logic.STAGE_RIGHT, footer.bottom)
             }
-            val notice = messages?.takeIf { vehicleState != null && !roadOnly && !fullBleed }
+            val notice = messages?.takeIf { vehicleState != null && !fullBleed }
             val assist = if (notice != null && vehicleState != null)
                 NavAssistDisplay.resolve(vehicleState) else NavAssistDisplay.NONE
             var messageBottom = logic.ROAD_TOP
@@ -1083,34 +1083,39 @@ internal class F510sAmapNavVectorRenderer(showRoadMessages: Boolean = false) {
                     }
                     return
                 }
-                if (roadOnly) {
-                    if (mode != NavMode.STANDBY) {
-                        road.draw(canvas, logic.ROAD_TOP, mode == NavMode.CRUISE, visual, laneLayout, motion, snap.location)
-                    }
-                    return
-                }
                 if (notice != null && vehicleState != null) {
                     messageBottom = notice.prepare(vehicleState, laneLayout.hasProtocolData, assist)
                 }
-                drawModeLabel(canvas, logic.resolveModeChipText(snap))
-                if (mode == NavMode.STANDBY) {
+                if (!roadOnly) drawModeLabel(canvas, logic.resolveModeChipText(snap))
+                if (mode == NavMode.STANDBY && !roadOnly) {
                     displayLight.reset()
                     drawStandby(canvas, snap)
                 } else {
-                    val hasLight = logic.resolveDisplayTrafficLight(snap.trafficLight, visual, mode, nowElapsedMs, displayLight)
-                    road.draw(canvas, logic.ROAD_TOP, mode == NavMode.CRUISE, visual, laneLayout, motion,
+                    if (mode == NavMode.STANDBY) {
+                        // 单独的智驾道路无需高德。没有引导时只按真实 D 挡车速滚动，不推断导航状态。
+                        if (notice == null || vehicleState == null) return
+                        val speed = if (vehicleState.gearValid && vehicleState.gear == "D")
+                            vehicleState.speedKmh.coerceAtLeast(0).toFloat() else 0f
+                        if (navRoadAdvance || speed == 0f) {
+                            motion.advance(nowElapsedMs, speed, 0f, 0, rolling = speed > 0f)
+                        }
+                    }
+                    road.draw(canvas, logic.ROAD_TOP, mode != NavMode.NAVIGATING, visual, laneLayout, motion,
                         snap.location, warningBottomY = messageBottom)
                     if (laneLayout.hasProtocolData) roadWithLanes = road
-                    if (visual != null) {
-                        drawTurnHeader(canvas, snap, visual, hasLight)
-                        widgets.drawFooter(canvas, snap, nowElapsedMs)
-                    } else {
-                        drawCruise(canvas, snap, hasLight)
+                    if (!roadOnly) {
+                        val hasLight = logic.resolveDisplayTrafficLight(snap.trafficLight, visual, mode, nowElapsedMs, displayLight)
+                        if (visual != null) {
+                            drawTurnHeader(canvas, snap, visual, hasLight)
+                            widgets.drawFooter(canvas, snap, nowElapsedMs)
+                        } else {
+                            drawCruise(canvas, snap, hasLight)
+                        }
+                        if (hasLight) widgets.drawSignal(canvas, displayLight)
+                        val limit = snap.guide?.limitedSpeed ?: 0
+                        if (limit > 0) widgets.drawLimit(canvas, limit)
+                        widgets.drawEvent(canvas, snap.safetyAlert, snap.camera, nowElapsedMs)
                     }
-                    if (hasLight) widgets.drawSignal(canvas, displayLight)
-                    val limit = snap.guide?.limitedSpeed ?: 0
-                    if (limit > 0) widgets.drawLimit(canvas, limit)
-                    widgets.drawEvent(canvas, snap.safetyAlert, snap.camera, nowElapsedMs)
                 }
             } catch (_: Exception) {
                 canvas.restoreToCount(stage)

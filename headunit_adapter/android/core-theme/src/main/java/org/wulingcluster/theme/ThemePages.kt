@@ -7,7 +7,7 @@ import org.wulingcluster.sdk.resolveThemeCapabilities
 /** 每次应用主题创建一个实例。Hub 处理按键，合成线程只读取当前逻辑页。 */
 class ThemePages(val theme: ThemePackage, supportedPages: List<Int> = CARD_PAGES) {
     val capabilities = resolveThemeCapabilities(theme.manifest.id)
-    val order: List<Int> = when {
+    private val layoutPages: List<Int> = when {
         capabilities.supportsL31VisualPrefs || theme.fullscreenPreview -> emptyList()
         else -> {
             // 编译结果包含父组的分页条件，并已剔除隐藏、越界和条件冲突的节点。
@@ -17,10 +17,15 @@ class ThemePages(val theme: ThemePackage, supportedPages: List<Int> = CARD_PAGES
                 if (page != null) declared.add(page)
                 else if (node.widget.type == WidgetType.PAGE_CARD) declared.addAll(CARD_PAGES)
             }
-            // 只有一个条件页时保留原筛选语义，避免把仅在某页出现的组件变成常显。
-            supportedPages.filter { it in declared }.distinct().takeIf { it.size > 1 }.orEmpty()
+            supportedPages.filter { it in declared }.distinct()
         }
     }
+
+    // 单个条件页仍按原车页筛选。它也会随按键改变可见性，不再同时翻副舱。
+    val order: List<Int> = layoutPages.takeIf { it.size > 1 }.orEmpty()
+    val usesNavPanels = capabilities.usesNavProtocol || theme.usesNavBay
+    val pageKeysControlPanel = capabilities.supportsL31VisualPrefs ||
+        (theme.usesNavBay && layoutPages.isEmpty())
 
     @Volatile private var selected: Int? = null
 
