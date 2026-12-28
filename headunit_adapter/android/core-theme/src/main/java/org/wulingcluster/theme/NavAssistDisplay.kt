@@ -56,12 +56,8 @@ data class NavAssistDisplay(
             val request = takeoverFor(state)
             val a = NavDriverAssist.forVehicle(state) ?: return if (request != 0) TAKEOVER_ONLY else NONE
             val gap = a.followingGap ?: 0
-            // 只展示明确的小车、货车、客车。行人、骑行者、锥桶和未分类目标不能画成车。
-            val target = when {
-                a.accState !in 1..2 || a.targetColor !in 0..4 -> 0
-                a.targetType == 1 || a.targetType == 2 || a.targetType == 6 -> a.targetType
-                else -> 0
-            }
+            // 目标识别与 ACC 档位是独立信号。仅档位受 ACC 状态约束。
+            val target = NavFrontTarget.fromCode(a.targetType)?.takeIf { it.icon(a.targetColor) != null }
 
             // 13 是明确的记忆领航退出弹窗。无信号时直接清空，不根据颜色变化推断退出。
             val memory = if (state.adasPopupId != 13 && a.memoryDriving in 1..2) a.memoryDriving else 0
@@ -71,14 +67,14 @@ data class NavAssistDisplay(
             // 变道和告警都有独立信号。即使车道线不显示也不能丢弃。
             val change = if (a.laneChange in 1..2) a.laneChange else 0
             val departure = if (a.laneDeparture in 1..2) a.laneDeparture else 0
-            if (gap == 0 && target == 0 && left == 0 && right == 0 && memory == 0 &&
+            if (gap == 0 && target == null && left == 0 && right == 0 && memory == 0 &&
                 change == 0 && departure == 0 && !a.rearCollision && request == 0
             ) return NONE
 
             return NavAssistDisplay(
                 followingGap = gap,
-                targetType = target,
-                targetColor = if (target != 0) a.targetColor else 0,
+                targetType = target?.code ?: 0,
+                targetColor = target?.colorCode(a.targetColor) ?: 0,
                 leftLineType = left,
                 leftLineColor = if (left != 0) a.leftLineColor else 0,
                 rightLineType = right,

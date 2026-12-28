@@ -71,10 +71,17 @@ internal enum class AssistArtwork(nameInRom: String) {
     SET_GRAY("ADAS_ACCSetG"),
     SET_LV01("ADAS_ACCSetLv01");
 
+    private val icon = AssistIcon(nameInRom)
+    val path get() = icon.path
+    val bitmap get() = icon.bitmap
+}
+
+/** 同一张原厂图只解码一次。巡航灯和目标图共用资源目录。 */
+internal class AssistIcon(nameInRom: String) {
     val path = "/org/wulingcluster/theme/navassist/$nameInRom.png"
     val bitmap: Bitmap? by lazy {
         try {
-            AssistArtwork::class.java.getResourceAsStream(path)?.use { BitmapFactory.decodeStream(it) }
+            AssistIcon::class.java.getResourceAsStream(path)?.use { BitmapFactory.decodeStream(it) }
         } catch (_: Exception) {
             null
         }

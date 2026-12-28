@@ -1,8 +1,10 @@
 package org.wulingcluster.theme
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Typeface
 
 /** 自车后轮位置不动。车头前优先保留原车文字和高德指引，不把跟车目标画进相邻车道。 */
@@ -47,6 +49,8 @@ internal class NavAssistRoadCanvas {
         textAlign = Paint.Align.CENTER
     }
     private val path = Path()
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val iconBounds = RectF()
 
     fun draw(
         canvas: Canvas, p: M5Tokens, assist: NavAssistDisplay, messageBottom: Float,
@@ -74,42 +78,46 @@ internal class NavAssistRoadCanvas {
     }
 
     private fun drawFront(c: Canvas, p: M5Tokens, a: NavAssistDisplay) {
-        val target = a.targetType != 0
+        val target = NavFrontTarget.fromCode(a.targetType)
+        val bitmap = target?.icon(a.targetColor)?.bitmap
         val gap = a.followingGap != 0
-        val pair = target && gap
+        val pair = target != null && gap
         val cx = NavCarPose.CX
         val y = layout.frontY
         val stacked = layout.front == NavAssistRoadLayout.Front.STACK
         val side = layout.front == NavAssistRoadLayout.Front.SIDE
-        val x = if (side) cx + 184f else cx
-        val dy = if (pair && stacked) 10f else 0f
-        val dx = if (pair && !stacked) 17f else 0f
-        if (side) {
-            // 空间不足时把目标及间距组合成有明确标签的状态牌，避免误读为右侧相邻车辆。
-            val width = if (pair) 114f else 78f
-            val left = x - width * .5f - 18f
-            brush.color = p.chip
-            c.drawRoundRect(left, y - 14f, left + width, y + 14f, 8f, 8f, brush)
-            label.color = p.sub
-            c.drawText(if (target) "前车" else "车距", left + 21f, y + 5f, label)
-        } else if (!stacked) {
-            val half = if (pair) 37f else 20f
-            brush.color = p.chip
-            c.drawRoundRect(x - half, y - 10.5f, x + half, y + 10.5f, 6f, 6f, brush)
-        }
-        if (target) {
-            val tint = when (a.targetColor) {
-                1 -> blue(p)
-                2 -> p.amber
-                3 -> if (p.day) 0xFFAD3D00.toInt() else 0xFFFF9550.toInt()
-                4 -> p.red
-                else -> p.mute
+        var gapX = cx
+        var gapY = y
+        if (stacked) {
+            // 无车道指引时沿中轴排列。上方目标与下方四档间距之间保留间隙。
+            val iconY = if (pair) y - 10.5f else y
+            if (bitmap != null) {
+                drawTarget(c, bitmap, cx, iconY, if (pair) 26f else 36f)
+            } else if (target != null) {
+                label.color = p.ink
+                c.drawText(target.label, cx, iconY + 5f, label)
             }
-            drawTarget(c, p, x - dx, y - dy, a.targetType, tint)
+            if (pair) gapY += 13f
+        } else {
+            // 普通车道上方只有 24px；有特殊车道或两行告警时改用右侧状态牌。
+            // 右侧固定左边距，三字标签向右扩展，避开辅助变道箭头。
+            val title = target?.label ?: "车距"
+            val textWidth = title.length * label.textSize
+            val width = textWidth + (if (pair) 86f else 50f)
+            val left = if (side) cx + (if (pair) 109f else 127f) else cx - width * .5f
+            val halfHeight = if (side) 14f else 10.5f
+            brush.color = p.chip
+            c.drawRoundRect(left, y - halfHeight, left + width, y + halfHeight, 7f, 7f, brush)
+            label.color = p.ink
+            c.drawText(title, left + 7f + textWidth * .5f, y + 5f, label)
+            if (bitmap != null) {
+                drawTarget(c, bitmap, left + textWidth + 30f, y, if (side) 24f else 18f)
+            }
+            gapX = left + width - 22f
         }
         if (gap) {
-            val center = x + dx
-            val top = y + dy + 6f
+            val center = gapX
+            val top = gapY + 6f
             val width = if (stacked) 20f else 14f
             // 第一档贴近自车，逐级向远端点亮。空档保留暗轨。
             for (i in 0..3) {
@@ -123,24 +131,28 @@ internal class NavAssistRoadCanvas {
         }
     }
 
-    /** 原车未给出左右偏移和实际距离。这里只画正后视识别符号，位置与大小均不表示距离。 */
-    private fun drawTarget(c: Canvas, p: M5Tokens, x: Float, y: Float, type: Int, tint: Int) {
-        val car = type == 1
-        val half = if (car) 13f else 10f
-        val roof = if (car) 9f else half
+    /** 目标的原始宽高比各不相同。这里只表示类别与颜色，不表示相对距离。 */
+    private fun drawTarget(c: Canvas, bitmap: Bitmap, x: Float, y: Float, height: Float) {
+        val scale = minOf(32f / bitmap.width, height / bitmap.height)
+        val halfW = bitmap.width * scale * .5f
+        val halfH = bitmap.height * scale * .5f
+        iconBounds.set(x - halfW, y - halfH, x + halfW, y + halfH)
+        c.drawBitmap(bitmap, null, iconBounds, iconPaint)
+    }
+
+    // 后碰撞使用独立的警示符号，不复用前向识别到的目标类别。
+    private fun drawRearCar(c: Canvas, p: M5Tokens, x: Float, y: Float) {
+        val half = 13f
+        val roof = 9f
         brush.color = p.body
         c.drawRoundRect(x - half - 1f, y - 8.5f, x + half + 1f, y + 9f, 4f, 4f, brush)
-        brush.color = tint
+        brush.color = p.amber
         c.drawRoundRect(x - roof, y - 8f, x + roof, y + 4f, 3f, 3f, brush)
         c.drawRoundRect(x - half, y - 2f, x + half, y + 6f, 2.5f, 2.5f, brush)
         c.drawRect(x - half + 1f, y + 4f, x - half + 5f, y + 8f, brush)
         c.drawRect(x + half - 5f, y + 4f, x + half - 1f, y + 8f, brush)
         brush.color = p.body
-        if (type == 2) {
-            c.drawRect(x - .7f, y - 7f, x + .7f, y + 3f, brush)
-        } else {
-            c.drawRoundRect(x - roof + 2f, y - 6f, x + roof - 2f, y - 2f, 1.6f, 1.6f, brush)
-        }
+        c.drawRoundRect(x - roof + 2f, y - 6f, x + roof - 2f, y - 2f, 1.6f, 1.6f, brush)
         c.drawRect(x - half + 1.5f, y, x - half + 6f, y + 2.5f, brush)
         c.drawRect(x + half - 6f, y, x + half - 1.5f, y + 2.5f, brush)
     }
@@ -207,7 +219,7 @@ internal class NavAssistRoadCanvas {
         val x = NavCarPose.CX - 151f
         brush.color = p.chip
         c.drawRoundRect(x - 20f, y - 15f, x + 20f, y + 15f, 8f, 8f, brush)
-        drawTarget(c, p, x, y - 4f, 1, p.amber)
+        drawRearCar(c, p, x, y - 4f)
         path.rewind()
         path.moveTo(x - 13f, y + 7f)
         path.quadTo(x, y + 14f, x + 13f, y + 7f)

@@ -46,9 +46,10 @@ object InstrumentSignals {
     }
 
     fun targetLabel(a: DriverAssistState): String {
-        val target = a.targetType.code("无图标", "小车", "货车", "骑行者", "行人", "锥桶", "客车", "未分类")
-        if (a.targetType !in 1..7 || a.targetType == 5) return target
-        return a.targetColor.code("灰色", "蓝色", "黄色", "橙色", "红色") + target
+        if (a.targetType == 0) return "无图标"
+        val target = NavFrontTarget.fromCode(a.targetType) ?: return "未知码 ${a.targetType}"
+        if (target == NavFrontTarget.CONE) return target.label
+        return a.targetColor.code("灰色", "蓝色", "黄色", "橙色", "红色") + target.label
     }
 
     private fun message(id: Int, text: String?): String = when {
