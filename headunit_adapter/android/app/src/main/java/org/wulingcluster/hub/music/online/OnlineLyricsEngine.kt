@@ -28,6 +28,11 @@ data class HttpReply(val status: Int, val body: ByteArray) {
 
 interface HttpTransport {
     fun get(url: String, headers: Map<String, String> = emptyMap()): HttpReply
+
+    /** Form-encoded POST (NetEase search rejects repeated GETs with HTTP 405). */
+    fun post(url: String, headers: Map<String, String> = emptyMap(), form: Map<String, String> = emptyMap()): HttpReply {
+        throw UnsupportedOperationException("POST is not supported by this transport")
+    }
 }
 
 /** Standard JVM TLS only: HTTPS uses the platform trust store, redirects stay in HTTPS. */
@@ -36,17 +41,33 @@ class UrlConnectionTransport(
     private val connectTimeoutMs: Int = 8_000,
     private val readTimeoutMs: Int = 10_000,
 ) : HttpTransport {
-    override fun get(url: String, headers: Map<String, String>): HttpReply {
+    override fun get(url: String, headers: Map<String, String>): HttpReply = execute(url, "GET", headers, null)
+
+    override fun post(url: String, headers: Map<String, String>, form: Map<String, String>): HttpReply {
+        val body = form.entries.joinToString("&") { encoded(it.key) + "=" + encoded(it.value) }
+            .toByteArray(Charsets.UTF_8)
+        val merged = LinkedHashMap<String, String>()
+        merged["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
+        merged.putAll(headers)
+        return execute(url, "POST", merged, body)
+    }
+
+    private fun execute(url: String, method: String, headers: Map<String, String>, body: ByteArray?): HttpReply {
         val target = URL(url)
         require(target.protocol == "https") { "Only HTTPS lyric endpoints are allowed" }
         val connection = (target.openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
+            requestMethod = method
             instanceFollowRedirects = true
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs
             setRequestProperty("User-Agent", userAgent)
             setRequestProperty("Accept", "application/json,text/plain,*/*")
             for ((name, value) in headers) setRequestProperty(name, value)
+            if (body != null) {
+                doOutput = true
+                setFixedLengthStreamingMode(body.size)
+                outputStream.use { it.write(body) }
+            }
         }
         try {
             val status = connection.responseCode
@@ -109,19 +130,86 @@ private fun fetchCover(transport: HttpTransport, url: String?): Pair<String, Byt
     }.getOrElse { "" to null }
 }
 
+private fun decodeHtmlEntities(raw: String): String {
+    if ('&' !in raw) return raw
+    val out = StringBuilder(raw.length)
+    var i = 0
+    while (i < raw.length) {
+        val c = raw[i]
+        if (c == '&') {
+            val semi = raw.indexOf(';', i + 1)
+            if (semi in (i + 2)..(i + 12)) {
+                val body = raw.substring(i + 1, semi)
+                val decoded = when {
+                    body == "amp" -> "&"
+                    body == "lt" -> "<"
+                    body == "gt" -> ">"
+                    body == "quot" -> "\""
+                    body == "apos" || body == "#39" -> "'"
+                    body == "nbsp" -> " "
+                    body.startsWith("#x") || body.startsWith("#X") ->
+                        body.substring(2).toIntOrNull(16)?.let { codePoint(it) }
+                    body.startsWith("#") -> body.substring(1).toIntOrNull()?.let { codePoint(it) }
+                    else -> null
+                }
+                if (decoded != null) {
+                    out.append(decoded)
+                    i = semi + 1
+                    continue
+                }
+            }
+        }
+        out.append(c)
+        i++
+    }
+    return out.toString()
+}
+
+private fun codePoint(value: Int): String? =
+    if (value in 1..0x10FFFF) runCatching { String(Character.toChars(value)) }.getOrNull() else null
+
+/**
+ * Shared lookup flow: search "title artist" first, then retry with title only. Strict matching
+ * wins; when nothing matches strictly, a variant-free base-title match is allowed (for example a
+ * provider listing "若月亮没来 (若是月亮还没来)" for the track "若月亮没来").
+ */
+abstract class KeywordLyricsProvider(protected val transport: HttpTransport) : LyricsProvider {
+    protected abstract fun search(keyword: String): List<TrackCandidate>
+    protected abstract fun fetchLyrics(track: ObservedTrack, candidate: TrackCandidate): OnlineLyricsResult?
+
+    override fun resolve(track: ObservedTrack): OnlineLyricsResult? {
+        val title = track.title.trim()
+        if (title.isEmpty()) return null
+        val artist = track.artist.trim()
+        val keywords = LinkedHashSet<String>()
+        if (artist.isNotEmpty()) keywords += "$title $artist"
+        keywords += title
+        for (keyword in keywords) {
+            val candidates = search(keyword)
+            if (candidates.isEmpty()) continue
+            val strict = TrackMatcher.choose(track, candidates)
+            if (strict != null) {
+                fetchLyrics(track, strict)?.let { return it }
+                continue
+            }
+            val relaxed = TrackMatcher.choose(track, candidates, allowBaseTitle = true) ?: continue
+            fetchLyrics(track, relaxed)?.let { return it }
+        }
+        return null
+    }
+}
+
 /** KuGou: exact recording selected by title/duration/hash, official LRC, 480px cover. */
-class KugouLyricsProvider(private val transport: HttpTransport) : LyricsProvider {
+class KugouLyricsProvider(transport: HttpTransport) : KeywordLyricsProvider(transport) {
     override val id = "kugou"
     override val displayName = "酷狗"
 
-    override fun resolve(track: ObservedTrack): OnlineLyricsResult? {
-        val keyword = listOf(track.title.trim(), track.artist.trim()).filter { it.isNotEmpty() }.joinToString(" ")
-        if (keyword.isEmpty()) return null
+    override fun search(keyword: String): List<TrackCandidate> {
         val searchUrl = SEARCH + "?" + query(
             "format" to "json", "keyword" to keyword, "page" to 1, "pagesize" to 30, "showtype" to 1,
         )
         val root = JSONObject(transport.get(searchUrl).text())
-        val info = root.optJSONObject("data")?.optJSONArray("info") ?: return null
+        val info = root.optJSONObject("data")?.optJSONArray("info") ?: return emptyList()
         val candidates = ArrayList<TrackCandidate>(info.length())
         for (i in 0 until info.length()) {
             val item = info.optJSONObject(i) ?: continue
@@ -139,7 +227,11 @@ class KugouLyricsProvider(private val transport: HttpTransport) : LyricsProvider
                 coverUrl = cover.orEmpty(),
             )
         }
-        val best = TrackMatcher.choose(track, candidates) ?: return null
+        return candidates
+    }
+
+    override fun fetchLyrics(track: ObservedTrack, candidate: TrackCandidate): OnlineLyricsResult? {
+        val best = candidate
         val lyricSearch = LYRICS_SEARCH + "?" + query(
             "ver" to 1, "man" to "yes", "client" to "pc",
             "keyword" to (best.title + " " + best.artist),
@@ -153,10 +245,10 @@ class KugouLyricsProvider(private val transport: HttpTransport) : LyricsProvider
                 val d = it.optLong("duration", best.durationMs)
                 if (d > 0 && track.durationMs > 0) abs(d - track.durationMs) else Long.MAX_VALUE / 4
             }.thenByDescending { it.optInt("score", 0) })
-        for (candidate in ordered.take(3)) {
+        for (entry in ordered.take(3)) {
             val download = LYRICS_DOWNLOAD + "?" + query(
-                "ver" to 1, "client" to "pc", "id" to candidate.optString("id"),
-                "accesskey" to candidate.optString("accesskey"), "fmt" to "lrc", "charset" to "utf8",
+                "ver" to 1, "client" to "pc", "id" to entry.optString("id"),
+                "accesskey" to entry.optString("accesskey"), "fmt" to "lrc", "charset" to "utf8",
             )
             val encoded = JSONObject(transport.get(download).text()).optString("content")
             if (encoded.isBlank()) continue
@@ -177,22 +269,76 @@ class KugouLyricsProvider(private val transport: HttpTransport) : LyricsProvider
     }
 }
 
-/** NetEase Cloud Music: alternate provider with its own timing; used only if KuGou misses. */
-class NeteaseLyricsProvider(private val transport: HttpTransport) : LyricsProvider {
+/** QQ Music: wide short-video-hit catalogue; public search and LRC endpoints need no login. */
+class QqLyricsProvider(transport: HttpTransport) : KeywordLyricsProvider(transport) {
+    override val id = "qq"
+    override val displayName = "QQ音乐"
+
+    override fun search(keyword: String): List<TrackCandidate> {
+        val url = SEARCH + "?" + query(
+            "p" to 1, "n" to 30, "w" to keyword, "format" to "json", "cr" to 1,
+        )
+        val root = JSONObject(transport.get(url, HEADERS).text())
+        val list = root.optJSONObject("data")?.optJSONObject("song")?.optJSONArray("list") ?: return emptyList()
+        val candidates = ArrayList<TrackCandidate>(list.length())
+        for (i in 0 until list.length()) {
+            val song = list.optJSONObject(i) ?: continue
+            val singers = song.optJSONArray("singer")
+            val names = ArrayList<String>()
+            if (singers != null) for (n in 0 until singers.length()) {
+                singers.optJSONObject(n)?.optString("name")?.takeIf { it.isNotBlank() }?.let { names += it }
+            }
+            val albumMid = song.optString("albummid")
+            val cover = if (albumMid.isBlank()) null else validateCover(COVER_TEMPLATE + albumMid + ".jpg")
+            candidates += TrackCandidate(
+                title = song.optString("songname"),
+                artist = names.joinToString("/"),
+                album = song.optString("albumname"),
+                durationMs = song.optLong("interval", 0L) * 1000L,
+                id = song.optString("songmid"),
+                coverUrl = cover.orEmpty(),
+            )
+        }
+        return candidates
+    }
+
+    override fun fetchLyrics(track: ObservedTrack, candidate: TrackCandidate): OnlineLyricsResult? {
+        val url = LYRIC + "?" + query(
+            "songmid" to candidate.id, "format" to "json", "nobase64" to 1, "g_tk" to 5381,
+        )
+        val root = JSONObject(transport.get(url, HEADERS).text())
+        val raw = decodeHtmlEntities(root.optString("lyric"))
+        val lines = LyricsParser.parse(raw)
+        if (lines.isEmpty()) return null
+        val (coverUrl, cover) = fetchCover(transport, validateCover(candidate.coverUrl))
+        return OnlineLyricsResult(lines, displayName, candidate.title, candidate.artist, coverUrl, cover)
+    }
+
+    companion object {
+        private const val SEARCH = "https://c.y.qq.com/soso/fcgi-bin/client_search_cp"
+        private const val LYRIC = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg"
+        private const val COVER_TEMPLATE = "https://y.gtimg.cn/music/photo_new/T002R300x300M000"
+        private val HEADERS = mapOf("Referer" to "https://y.qq.com/")
+    }
+}
+
+/** NetEase Cloud Music: third provider, search via POST because repeated GETs get HTTP 405. */
+class NeteaseLyricsProvider(transport: HttpTransport) : KeywordLyricsProvider(transport) {
     override val id = "netease"
     override val displayName = "网易云"
 
-    private fun api(pathAndQuery: String): JSONObject = JSONObject(
-        transport.get(API_BASE + pathAndQuery, mapOf("Referer" to "https://music.163.com/")).text()
-    )
+    private fun api(pathAndQuery: String): JSONObject =
+        JSONObject(transport.get(API_BASE + pathAndQuery, HEADERS).text())
 
-    override fun resolve(track: ObservedTrack): OnlineLyricsResult? {
-        val keyword = listOf(track.title.trim(), track.artist.trim()).filter { it.isNotEmpty() }.joinToString(" ")
-        if (keyword.isEmpty()) return null
-        val root = api("/api/search/get/web?" + query(
-            "csrf_token" to "", "s" to keyword, "type" to 1, "offset" to 0, "total" to "true", "limit" to 30,
-        ))
-        val songs = root.optJSONObject("result")?.optJSONArray("songs") ?: return null
+    override fun search(keyword: String): List<TrackCandidate> {
+        val root = JSONObject(
+            transport.post(
+                "$API_BASE/api/search/get",
+                HEADERS,
+                mapOf("s" to keyword, "type" to "1", "offset" to "0", "total" to "true", "limit" to "30"),
+            ).text()
+        )
+        val songs = root.optJSONObject("result")?.optJSONArray("songs") ?: return emptyList()
         val candidates = ArrayList<TrackCandidate>(songs.length())
         for (i in 0 until songs.length()) {
             val song = songs.optJSONObject(i) ?: continue
@@ -209,21 +355,28 @@ class NeteaseLyricsProvider(private val transport: HttpTransport) : LyricsProvid
                 id = song.optString("id"),
             )
         }
-        val best = TrackMatcher.choose(track, candidates) ?: return null
-        val lyric = api("/api/song/lyric?" + query("id" to best.id, "lv" to 1, "kv" to 1, "tv" to -1))
+        return candidates
+    }
+
+    override fun fetchLyrics(track: ObservedTrack, candidate: TrackCandidate): OnlineLyricsResult? {
+        val lyric = api("/api/song/lyric?" + query("id" to candidate.id, "lv" to 1, "kv" to 1, "tv" to -1))
             .optJSONObject("lrc")?.optString("lyric").orEmpty()
         val lines = LyricsParser.parse(lyric)
         if (lines.isEmpty()) return null
         val cover = runCatching {
-            val detail = api("/api/song/detail/?" + query("id" to best.id, "ids" to "[${best.id}]"))
+            val detail = api("/api/song/detail/?" + query("id" to candidate.id, "ids" to "[${candidate.id}]"))
             validateCover(detail.optJSONArray("songs")?.optJSONObject(0)?.optJSONObject("album")?.optString("picUrl").orEmpty())
         }.getOrNull()
         val (coverUrl, coverBytes) = fetchCover(transport, cover)
-        return OnlineLyricsResult(lines, displayName, best.title, best.artist, coverUrl, coverBytes)
+        return OnlineLyricsResult(lines, displayName, candidate.title, candidate.artist, coverUrl, coverBytes)
     }
 
     companion object {
         private const val API_BASE = "https://music.163.com"
+        private val HEADERS = mapOf(
+            "Referer" to "https://music.163.com/",
+            "Cookie" to "os=pc; appver=2.9.7",
+        )
     }
 }
 
@@ -359,7 +512,11 @@ class OnlineLyricsEngine(
         fun production(cacheDir: File): OnlineLyricsEngine {
             val transport = UrlConnectionTransport()
             return OnlineLyricsEngine(
-                providers = listOf(KugouLyricsProvider(transport), NeteaseLyricsProvider(transport)),
+                providers = listOf(
+                    KugouLyricsProvider(transport),
+                    QqLyricsProvider(transport),
+                    NeteaseLyricsProvider(transport),
+                ),
                 cache = OnlineLyricsDiskCache(File(cacheDir, "online_lyrics")),
             )
         }

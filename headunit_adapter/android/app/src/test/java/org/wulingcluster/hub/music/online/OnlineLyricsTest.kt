@@ -96,7 +96,7 @@ class OnlineLyricsTest {
     fun neteaseProviderParsesSearchLyricsAndCover() {
         val transport = FakeTransport { url, _ ->
             when {
-                url.startsWith("https://music.163.com/api/search/get/web") -> HttpReply(200, """
+                url == "https://music.163.com/api/search/get" -> HttpReply(200, """
                     {"result":{"songs":[{"id":42,"name":"借二两清风","duration":166584,"artists":[{"name":"某歌手"}],"album":{"name":"专辑"}}]}}
                 """.trimIndent().toByteArray())
                 url.startsWith("https://music.163.com/api/song/lyric") -> HttpReply(200, """{"lrc":{"lyric":"[00:02.50]云村歌词"}}""".toByteArray())
@@ -111,6 +111,65 @@ class OnlineLyricsTest {
         assertEquals(2500L, result.lines.single().timeMs)
         assertEquals("某歌手", result.matchedArtist)
         assertEquals(24, result.coverBytes?.size)
+        assertTrue(transport.posts.any { it.first == "https://music.163.com/api/search/get" && it.second["s"] == "借二两清风" })
+        assertFalse(transport.urls.any { it.contains("/api/search/get/web") })
+    }
+
+    @Test
+    fun qqProviderParsesSearchEncodedLyricsAndCover() {
+        val transport = FakeTransport { url, _ ->
+            when {
+                url.startsWith("https://c.y.qq.com/soso/fcgi-bin/client_search_cp") -> HttpReply(200, """
+                    {"data":{"song":{"list":[
+                      {"songname":"若月亮没来 (Live)","songmid":"live","albummid":"","interval":213,"singer":[{"name":"王宇宙Leto"}]},
+                      {"songname":"若月亮没来","songmid":"mid1","albummid":"alb1","interval":213,"singer":[{"name":"王宇宙Leto"}]}
+                    ]}}}
+                """.trimIndent().toByteArray())
+                url.startsWith("https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg") -> HttpReply(200, """
+                    {"retcode":0,"lyric":"[00&#58;01.00]第一句\n[00:02.50]第二句 &amp; 副歌"}
+                """.trimIndent().toByteArray())
+                url == "https://y.gtimg.cn/music/photo_new/T002R300x300M000alb1.jpg" -> HttpReply(200, ByteArray(20) { 5 })
+                else -> error("unexpected URL $url")
+            }
+        }
+        val result = QqLyricsProvider(transport).resolve(ObservedTrack("若月亮没来", "王宇宙Leto", "", 213_000))
+        assertNotNull(result)
+        assertEquals("QQ音乐", result!!.provider)
+        assertEquals(listOf(1000L to "第一句", 2500L to "第二句 & 副歌"), result.lines.map { it.timeMs to it.text })
+        assertEquals("王宇宙Leto", result.matchedArtist)
+        assertEquals(20, result.coverBytes?.size)
+        assertTrue(transport.urls.any { it.contains("songmid=mid1") && it.contains("nobase64=1") })
+    }
+
+    @Test
+    fun matcherRelaxedAllowsAlternativeTitleButRejectsVariants() {
+        val observed = ObservedTrack("若月亮没来", "王宇宙Leto", durationMs = 213_000)
+        val alt = TrackCandidate("若月亮没来 (若是月亮还没来)", "王宇宙Leto", "", 213_000, "alt")
+        val live = TrackCandidate("若月亮没来 (Live)", "王宇宙Leto", "", 213_000, "live")
+        assertNull(TrackMatcher.choose(observed, listOf(alt, live)))
+        assertEquals(alt, TrackMatcher.choose(observed, listOf(alt, live), allowBaseTitle = true))
+        assertNull(TrackMatcher.choose(observed, listOf(live), allowBaseTitle = true))
+    }
+
+    @Test
+    fun providerFallsBackToTitleOnlySearchAndRelaxedMatch() {
+        val seen = ArrayList<String>()
+        val provider = object : KeywordLyricsProvider(FakeTransport { _, _ -> HttpReply(200, ByteArray(0)) }) {
+            override val id = "test"
+            override val displayName = "测试"
+            override fun search(keyword: String): List<TrackCandidate> {
+                seen += keyword
+                if (keyword == "若月亮没来") {
+                    return listOf(TrackCandidate("若月亮没来 (若是月亮还没来)", "王宇宙Leto", "", 213_000, "alt"))
+                }
+                return emptyList()
+            }
+            override fun fetchLyrics(track: ObservedTrack, candidate: TrackCandidate): OnlineLyricsResult? =
+                OnlineLyricsResult(listOf(TimedLyricLine(1000, "歌词")), displayName, candidate.title, candidate.artist)
+        }
+        val result = provider.resolve(ObservedTrack("若月亮没来", "王宇宙Leto", "", 213_000))
+        assertNotNull(result)
+        assertEquals(listOf("若月亮没来 王宇宙Leto", "若月亮没来"), seen)
     }
 
     @Test
@@ -195,8 +254,14 @@ class OnlineLyricsTest {
 
     private class FakeTransport(private val handler: (String, Map<String, String>) -> HttpReply) : HttpTransport {
         val urls = ArrayList<String>()
+        val posts = ArrayList<Pair<String, Map<String, String>>>()
         override fun get(url: String, headers: Map<String, String>): HttpReply {
             urls += url
+            return handler(url, headers)
+        }
+        override fun post(url: String, headers: Map<String, String>, form: Map<String, String>): HttpReply {
+            urls += url
+            posts += url to form
             return handler(url, headers)
         }
     }

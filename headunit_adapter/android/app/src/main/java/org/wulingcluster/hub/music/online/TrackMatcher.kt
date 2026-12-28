@@ -53,6 +53,27 @@ object TrackMatcher {
             (candidate.id.isNotEmpty() && observed == candidate.id.lowercase(Locale.ROOT))
     }
 
+    private val BRACKETS = Regex("[\\(（\\[【].*?[\\)）\\]】]")
+    private val WHITESPACE = Regex("\\s+")
+    private val VARIANT_MARKERS = listOf(
+        "live", "dj", "remix", "cover", "inst", "karaoke",
+        "伴奏", "翻唱", "现场", "片段", "铃声", "纯音乐", "加速", "降速", "变调",
+        "串烧", "混音", "舞曲", "电音", "改编", "女声版", "男声版", "钢琴版", "吉他版", "架子鼓",
+    )
+
+    fun baseTitle(value: String): String = BRACKETS.replace(value, " ").let { WHITESPACE.replace(it, " ").trim() }
+
+    private fun hasVariantMarker(value: String): Boolean {
+        val lower = value.lowercase(Locale.ROOT)
+        return VARIANT_MARKERS.any { marker ->
+            if (marker.all { it.code < 128 }) {
+                Regex("(?<![a-z0-9])" + Regex.escape(marker) + "(?![a-z0-9])").containsMatchIn(lower)
+            } else {
+                marker in lower
+            }
+        }
+    }
+
     private fun titleMatches(observedTitle: String, candidateTitle: String, candidateArtist: String): Boolean {
         if (observedTitle == candidateTitle) return true
         // Some AVRCP stacks deliver "title - artist" as one TITLE field with no ARTIST key.
@@ -66,16 +87,22 @@ object TrackMatcher {
         track: ObservedTrack,
         candidates: List<TrackCandidate>,
         toleranceMs: Long = DEFAULT_TOLERANCE_MS,
+        allowBaseTitle: Boolean = false,
     ): TrackCandidate? {
         val wantedTitle = normalize(track.title)
         if (wantedTitle.isEmpty()) return null
         val wantedArtist = normalize(track.artist)
+        val relaxedAllowed = allowBaseTitle && !hasVariantMarker(track.title)
+        val wantedBase = if (relaxedAllowed) normalize(baseTitle(track.title)) else ""
         val observedDuration = track.durationMs.coerceAtLeast(0L)
         val scored = ArrayList<Pair<TrackCandidate, Long>>()
         for (candidate in candidates) {
             val candidateTitle = normalize(candidate.title)
             val candidateArtist = normalize(candidate.artist)
-            if (!titleMatches(wantedTitle, candidateTitle, candidateArtist)) continue
+            val titleOk = titleMatches(wantedTitle, candidateTitle, candidateArtist) ||
+                (wantedBase.isNotEmpty() && candidateTitle != wantedTitle && !hasVariantMarker(candidate.title) &&
+                    normalize(baseTitle(candidate.title)) == wantedBase)
+            if (!titleOk) continue
             val candidateDuration = candidate.durationMs.coerceAtLeast(0L)
             val durationKnown = observedDuration > 0L && candidateDuration > 0L
             val delta = if (durationKnown) {
