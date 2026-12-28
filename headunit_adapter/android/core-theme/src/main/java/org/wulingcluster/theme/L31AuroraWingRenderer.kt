@@ -329,6 +329,7 @@ class L31AuroraWingRenderer {
         elapsedMs: Long,
         drawOpaqueBackground: Boolean = true,
         fixedDateText: String? = null,
+        lampsOnly: Boolean = false,
     ): SafetyRenderResult {
         val topBarMode = L31AuroraWingLogic.resolveTopBarMode(state, prefs)
         val missingIcons = ArrayList<String>(4)
@@ -346,34 +347,39 @@ class L31AuroraWingRenderer {
             try {
                 val top = L31Regions.topBar
                 canvas.clipRect(top.left, top.top, top.right, top.bottom)
-                // 三态都从同一张 1280×480 底图取样。展开/检修也不允许在 104 上方铺平色。
-                if (drawOpaqueBackground) {
-                    canvas.drawBitmap(bundle.background, 0f, 0f, scratch.bmpPaint)
-                }
-                canvas.label(state.clockText.ifBlank { "--:--" }, 24f, 37f, 26f, t.ink, maxWidth = 92f)
-                drawGearStripLocked(canvas, state, bundle)
-                canvas.label(state.driveModeDisplay.label, 770f, 35f, 17f, t.ink, align = Paint.Align.CENTER)
-                if (topBarMode != L31TopBarMode.INSPECT_45) {
-                    val date = fixedDateText ?: lastFixedDateText ?: run {
-                        ensureDateStringsLocked()
-                        cachedMonthDay
+                // 全屏外部视频（如 CarPlay Ultra 主题或 altScreen 全屏）已自带车速/挡位，
+                // lampsOnly 只保留法规安全灯，不再铺主题顶栏底图、时钟、挡位、模式与日期。
+                if (!lampsOnly) {
+                    // 三态都从同一张 1280×480 底图取样。展开/检修也不允许在 104 上方铺平色。
+                    if (drawOpaqueBackground) {
+                        canvas.drawBitmap(bundle.background, 0f, 0f, scratch.bmpPaint)
                     }
-                    setTextStyle(scratch.text, 15f, t.sub, false, Paint.Align.RIGHT)
-                    val dp = L31AuroraWingLogic.resolveDatePlacement(state, topBarMode, "", "", date) {
-                        scratch.text.measureText(it)
+                    canvas.label(state.clockText.ifBlank { "--:--" }, 24f, 37f, 26f, t.ink, maxWidth = 92f)
+                    drawGearStripLocked(canvas, state, bundle)
+                    canvas.label(state.driveModeDisplay.label, 770f, 35f, 17f, t.ink, align = Paint.Align.CENTER)
+                    if (topBarMode != L31TopBarMode.INSPECT_45) {
+                        val date = fixedDateText ?: lastFixedDateText ?: run {
+                            ensureDateStringsLocked()
+                            cachedMonthDay
+                        }
+                        setTextStyle(scratch.text, 15f, t.sub, false, Paint.Align.RIGHT)
+                        val dp = L31AuroraWingLogic.resolveDatePlacement(state, topBarMode, "", "", date) {
+                            scratch.text.measureText(it)
+                        }
+                        if (dp.text.isNotEmpty()) {
+                            scratch.text.textAlign = if (dp.align == "center") Paint.Align.CENTER else Paint.Align.RIGHT
+                            canvas.drawText(dp.text, dp.x, 35f, scratch.text)
+                        }
                     }
-                    if (dp.text.isNotEmpty()) {
-                        scratch.text.textAlign = if (dp.align == "center") Paint.Align.CENTER else Paint.Align.RIGHT
-                        canvas.drawText(dp.text, dp.x, 35f, scratch.text)
+                    val ruleY = when (topBarMode) {
+                        L31TopBarMode.NORMAL_56 -> 56f
+                        L31TopBarMode.EXPANDED_104 -> 103f
+                        L31TopBarMode.INSPECT_45 -> 101f
                     }
+                    canvas.shade(12f, ruleY, 1256f, 1f, bundle.topRule)
                 }
-                val ruleY = when (topBarMode) {
-                    L31TopBarMode.NORMAL_56 -> 56f
-                    L31TopBarMode.EXPANDED_104 -> 103f
-                    L31TopBarMode.INSPECT_45 -> 101f
-                }
-                canvas.shade(12f, ruleY, 1256f, 1f, bundle.topRule)
-                    // 复用 45 个灯位及其图标完整性检查。
+                // 复用 45 个灯位及其图标完整性检查；lampsOnly 时只画活跃灯图标，
+                // 不铺条底、不画未亮槽位、不画图标上方的强调色小横条。
                 drawSafetySlotsLocked(
                     canvas = canvas,
                     state = state,
@@ -382,6 +388,7 @@ class L31AuroraWingRenderer {
                     elapsedMs = elapsedMs,
                     isDay = p.isDay,
                     missingIcons = missingIcons,
+                    lampsOnly = lampsOnly,
                 )
             } catch (e: Exception) {
                 renderEx = e.message ?: e.javaClass.simpleName
@@ -459,6 +466,7 @@ class L31AuroraWingRenderer {
         isDay: Boolean,
         missingIcons: MutableList<String>?,
         localExample: Boolean = false,
+        lampsOnly: Boolean = false,
     ) {
         val bar = F510sSafetyOverlayRenderer
         val slots = if (localExample) bar.localExampleSlots else bar.F510S_SAFETY_SLOTS
@@ -466,7 +474,10 @@ class L31AuroraWingRenderer {
             val slot = if (localExample) baseSlot else bar.displaySlot(baseSlot, state)
             val separateReady = localExample && slot.key == "hv_ready"
             val logicalActive = if (separateReady) state.hasLamp(slot.key) else bar.isSlotActive(slot.key, state)
-            val shouldDrawSlot = when (topBarMode) {
+            val shouldDrawSlot = if (lampsOnly) {
+                // 全屏视频层上只显示当前真正点亮的灯（两排都算），检修/展开态也不铺全量槽位。
+                logicalActive
+            } else when (topBarMode) {
                 L31TopBarMode.INSPECT_45 -> true
                 L31TopBarMode.EXPANDED_104 -> logicalActive
                 L31TopBarMode.NORMAL_56 -> slot.row == 1 && logicalActive
@@ -505,7 +516,7 @@ class L31AuroraWingRenderer {
                 bmp = bmp,
                 active = visibleActive || localExample,
                 accent = accent,
-                showTopBar = visibleActive && topBarMode != L31TopBarMode.NORMAL_56,
+                showTopBar = !lampsOnly && visibleActive && topBarMode != L31TopBarMode.NORMAL_56,
                 isDay = isDay,
             )
         }

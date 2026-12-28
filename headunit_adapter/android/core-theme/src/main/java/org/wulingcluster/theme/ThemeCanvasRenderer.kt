@@ -192,6 +192,7 @@ class ThemeCanvasRenderer {
         elapsedMs: Long,
         showAllIconsPreview: Boolean = this.showAllIconsPreview,
         fixedDateText: String? = null,
+        lampsOnly: Boolean = false,
     ): SafetyRenderResult {
         val sameFrameState = if (elapsedMs == lastSafetyElapsedMs) lastSafetyState ?: state else state
         return when (lastRenderKind) {
@@ -204,6 +205,7 @@ class ThemeCanvasRenderer {
                     iconProvider = iconProvider,
                     elapsedMs = elapsedMs,
                     fixedDateText = fixedDateText ?: lastFixedDateText,
+                    lampsOnly = lampsOnly,
                 )
             }
             ActiveRenderKind.LEGACY -> {

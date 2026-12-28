@@ -1099,19 +1099,25 @@ class ClusterCompositorEngine(
                             )
                         }
                         if (!safety) drawWidgets(false)
+                        // A visible opaque fullscreen external video layer (CarPlay Ultra theme /
+                        // map projection) owns the whole 1280x480 area: the procedural theme must
+                        // not paint its speed wing or READY/gear/clock top bar over the phone's
+                        // picture, leaving only the statutory safety lamps.
+                        val fullscreenVideo = videoManager.hasFullscreenLayer()
                         drawn = snapshot.composeVideoPasses(
                             separateTop = true,
                             below = { end ->
                                 videoManager.compositeOnto(buffer.canvas, snapshot, damage, end = end)
                             },
                             overlay = { normal ->
-                                if (safety) drawWidgets(normal.count > 0)
+                                if (safety && !fullscreenVideo) drawWidgets(normal.count > 0)
                                 if (regions and L31Regions.TOP != 0) renderTopBar {
                                     renderer.renderSafetyOverlay(
                                         canvas = buffer.canvas,
                                         state = state,
                                         elapsedMs = now,
                                         showAllIconsPreview = false,
+                                        lampsOnly = fullscreenVideo,
                                     )
                                 }
                             },
