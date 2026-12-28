@@ -526,10 +526,11 @@ object ClusterHubRuntime {
         addLog("ok", "车型档案切换：$label")
     }
 
-    fun exportThemeToExternal(themeId: String): File {
+    fun exportThemeToExternal(themeId: String, staticCompatible: Boolean = false): File {
         val exportDir = appContext.getExternalFilesDir("exports") ?: File(appContext.filesDir, "exports")
-        val outFile = File(exportDir, "${themeId}.wctheme.zip")
-        themeRepo.exportThemeZip(themeId, outFile)
+        val suffix = if (staticCompatible) ".static" else ""
+        val outFile = File(exportDir, "$themeId$suffix.wctheme.zip")
+        themeRepo.exportThemeZip(themeId, outFile, staticCompatible)
         addLog("ok", "主题已导出: ${outFile.absolutePath}")
         return outFile
     }

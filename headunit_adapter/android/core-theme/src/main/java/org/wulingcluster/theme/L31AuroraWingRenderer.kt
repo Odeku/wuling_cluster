@@ -1521,11 +1521,16 @@ class L31AuroraWingRenderer private constructor(private val splitBackdrop: Boole
     /** 可独立摆放的底图只保留环境光和舞台分隔，不包含表盘、车速、功率或状态图标。 */
     internal fun drawComponentBackdrop(
         canvas: Canvas, state: StandardVehicleState, prefs: L31VisualPrefs, elapsedMs: Long,
+        decorationsOnly: Boolean = false,
     ) {
         synchronized(renderLock) {
             val palette = resolvePaletteLocked(prefs, state, elapsedMs)
             val bundle = ensurePaletteBundleLocked(palette, state.driveModeDisplay.paletteKey)
-            canvas.drawBitmap(bundle.background, 0f, 0f, scratch.bmpPaint)
+            if (decorationsOnly) {
+                // Keep the official center/bay lines and light, omitting the opaque gradient.
+                // The left dial has a separate transparent surface and is never redrawn here.
+                drawBackdropDetails(canvas, bundle, null)
+            } else canvas.drawBitmap(bundle.background, 0f, 0f, scratch.bmpPaint)
         }
     }
 
@@ -1697,27 +1702,33 @@ class L31AuroraWingRenderer private constructor(private val splitBackdrop: Boole
         paint.shader = LinearGradient(0f, 0f, 0f, 480f,
             intArrayOf(p.top, p.top, p.body, p.body, p.base), floatArrayOf(0f, .19f, .56f, .83f, 1f), Shader.TileMode.CLAMP)
         canvas.drawRect(0f, 0f, 1280f, 480f, paint)
-        dial.glow(116f, 286f, 172f, 150f, bundle.iceGlow, if (p.day) .04f else .079f)
-        dial.glow(194f, 298f, 181f, 160f, bundle.modeGlow, if (p.day) .012f else .027f)
-        canvas.glow(640f, 221f, 454f, 167f, radial(p.peak), .97f)
+        drawBackdropDetails(canvas, bundle, dial)
+        bakeDial(bundle, dial)
+    }
+
+    private fun drawBackdropDetails(canvas: Canvas, bundle: PaletteBundle, dial: Canvas?) {
+        val p = bundle.palette.m5
+        val paint = scratch.gradient
+        dial?.glow(116f, 286f, 172f, 150f, bundle.iceGlow, if (p.day) .04f else .079f)
+        dial?.glow(194f, 298f, 181f, 160f, bundle.modeGlow, if (p.day) .012f else .027f)
+        canvas.glow(640f, 221f, 454f, 167f, radial(p.peak), if (dial == null) .18f else .97f)
         canvas.glow(640f, 232f, 316f, 95f, radial(if (p.day) 0xFFA8C1D7.toInt() else 0xFF6F8CB1.toInt()), if (p.day) .08f else .18f)
         canvas.glow(640f, 231f, 304f, 25f, radial(if (p.day) 0xFFB6C7D7.toInt() else 0xFFB6C9E6.toInt()), if (p.day) .14f else .09f)
         if (!splitBackdrop) canvas.glow(1074f, 151f, 166f, 86f, bundle.electric.glow, if (p.day) .03f else .06f)
-        dial.glow(196f, 438f, 118f, 18f, bundle.iceGlow, if (p.day) .04f else .12f)
+        dial?.glow(196f, 438f, 118f, 18f, bundle.iceGlow, if (p.day) .04f else .12f)
         paint.shader = LinearGradient(0f, 0f, 0f, 150f,
             intArrayOf(p.top, p.top, alpha(p.top, .84f), alpha(p.top, .46f), alpha(p.top, .10f), alpha(p.top, 0f)),
             floatArrayOf(0f, .28f, .46f, .65f, .84f, 1f), Shader.TileMode.CLAMP)
-        canvas.drawRect(0f, 0f, 1280f, 150f, paint)
+        if (dial != null) canvas.drawRect(0f, 0f, 1280f, 150f, paint)
         paint.shader = null
         canvas.clipRect(0f, 104f, 1280f, 480f)
-        dial.shade(92f, 447f, 300f, 1f, rule(p.ice, .52f))
+        dial?.shade(92f, 447f, 300f, 1f, rule(p.ice, .52f))
         canvas.shade(370f, 233f, 902f, 1f, rule(p.div, .32f))
         scratch.gradient.shader = LinearGradient(910f, 104f, 910f, 450f,
             intArrayOf(alpha(p.hair, 0f), alpha(p.hair, .52f), alpha(p.hair, 0f)), null, Shader.TileMode.CLAMP)
         canvas.drawRect(910f, 104f, 911f, 450f, scratch.gradient)
         scratch.gradient.shader = null
         if (!splitBackdrop) canvas.shade(920f, 219f, 1256f, 1f, bundle.energyRule)
-        bakeDial(bundle, dial)
     }
 
     private fun bakeDial(bundle: PaletteBundle, canvas: Canvas) {

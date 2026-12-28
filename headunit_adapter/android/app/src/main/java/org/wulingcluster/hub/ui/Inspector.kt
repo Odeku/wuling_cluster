@@ -132,7 +132,7 @@ private fun Field(
 }
 
 @Composable
-private fun Num(
+internal fun Num(
     name: String,
     value: Number,
     modifier: Modifier = Modifier,
@@ -156,7 +156,7 @@ internal fun Pick(name: String, key: String, values: Map<String, String>, change
 }
 
 @Composable
-private fun PaintField(name: String, color: String, change: (String) -> Unit) {
+internal fun PaintField(name: String, color: String, change: (String) -> Unit) {
     val notify = rememberNotice()
     Row(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -343,6 +343,14 @@ internal fun Inspector(s: StudioState, modifier: Modifier) {
                         Text("${n.label} · 已锁定，请先解锁自身或上级节点。", color = BizColors.Warn)
                         return@panel
                     }
+                    if (n.supportsWallpaper) {
+                        Action("壁纸 · 裁剪、调色与视频", Modifier.fillMaxWidth(), selected = true) {
+                            s.popup = "wallpaper"
+                        }
+                        n.wallpaper?.let { wall ->
+                            Text("已设置 ${wall.rules.size} 条规则，按优先级显示。", color = BizColors.TextSecondary)
+                        }
+                    }
                     Field("名称", n.label, Modifier.fillMaxWidth()) { v ->
                         if (v.isNotBlank()) s.edit { it.copy(label = v) }
                     }
@@ -445,7 +453,7 @@ internal fun Inspector(s: StudioState, modifier: Modifier) {
                     if (
                         n.type in
                             listOf(WidgetType.IMAGE, WidgetType.LAMP, WidgetType.BACKGROUND) &&
-                            n.lampKey != "ALL_STRIP"
+                            n.lampKey != "ALL_STRIP" && n.wallpaper == null
                     ) {
                         for ((label, path) in listOf("夜间图" to n.assetDark, "日间图" to n.assetLight)) {
                             val dark = label == "夜间图"
@@ -510,7 +518,7 @@ internal fun Inspector(s: StudioState, modifier: Modifier) {
                         PaintField("强调色", n.accentColor) { v ->
                             s.edit { it.copy(accentColor = v) }
                         }
-                    else if (n.type in listOf(WidgetType.TEXT, WidgetType.BACKGROUND)) {
+                    else if (n.type in listOf(WidgetType.TEXT, WidgetType.BACKGROUND) && n.wallpaper == null) {
                         PaintField("夜间色", n.colorDark) { v -> s.edit { it.copy(colorDark = v) } }
                         PaintField("日间色", n.colorLight) { v -> s.edit { it.copy(colorLight = v) } }
                     }

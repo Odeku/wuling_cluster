@@ -71,6 +71,6 @@ p.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf8")
 
 ## 文件和容量
 
-`manifest.json` 中保留 `schemaVersion=2`、`minRuntime=2` 和独立 ID。图片放 `assets/` 下，支持 PNG、WebP、JPG、JPEG。`IMAGE` 至少提供 `assetDark` 或 `assetLight`，`imageFit` 用 `fit`、`crop` 或 `stretch`。动态封面用 `media.cover` 并留静态回退图，背景氛围用 `media.cover_ambient`，会增加动态绘制。字体用 `fonts/*.ttf` 或 `fonts/*.otf`，确认字形、来源和使用授权。只需要系统字体时省略 `fontPath`。
+`manifest.json` 中保留 `schemaVersion=2` 和独立 ID。普通主题使用 `minRuntime=2`，有 [壁纸规则](wallpaper.md) 的主题需要 `minRuntime=3`。图片放 `assets/` 下，支持 PNG、WebP、JPG、JPEG。`IMAGE` 至少提供 `assetDark` 或 `assetLight`，`imageFit` 用 `fit`、`crop` 或 `stretch`。动态封面用 `media.cover` 并留静态回退图，背景氛围用 `media.cover_ambient`，会增加动态绘制。字体用 `fonts/*.ttf` 或 `fonts/*.otf`，确认字形、来源和使用授权。只需要系统字体时省略 `fontPath`。
 
 `pack` 读取主布局和变体引用，重建 `resources.json`，不收集旧预览、未引用素材或编辑器状态。需要封面时显式传 `--preview`。每份 JSON 最多 4 MiB，单个二进制文件最多 16 MiB，图片最多 8,388,608 像素。整个 ZIP 解压后最多 96 MiB 和 1024 项，工具还为 App 再导出预留空间。使用相对路径和正斜杠。优先小素材，避免不必要的全屏透明图层。

@@ -12,7 +12,7 @@ import org.wulingcluster.sdk.StandardVehicleState
 class ThemeRepository(context: Context, private val target: TargetProfile? = null) {
     private val bakeDir = File(context.cacheDir, "theme-bakes")
     private val root = File(context.filesDir, "themes")
-    private val archive = ThemeArchive(root, ::inspect, ::imageSize)
+    private val archive = ThemeArchive(root, ::inspect, ::imageSize) { WallpaperVideo.inspect(it).durationMs }
     private val prefs = context.getSharedPreferences("cluster_theme_prefs", Context.MODE_PRIVATE)
     private val presets = BuiltInPresets.all() + loadBundledPresets(context)
 
@@ -109,7 +109,7 @@ class ThemeRepository(context: Context, private val target: TargetProfile? = nul
         val dir = root.child(id)
         try {
             if (source.rootDirPath.isNotBlank()) File(source.rootDirPath).copyRecursively(dir)
-            val manifest = source.manifest.copy(id = id, name = name, builtIn = false, schemaVersion = 2, minRuntime = 2)
+            val manifest = source.manifest.copy(id = id, name = name, builtIn = false, schemaVersion = 2)
             return archive.save(source.editable().copy(manifest = manifest, rootDirPath = dir.absolutePath))
         } catch (e: Exception) { dir.deleteRecursively(); throw e }
     }
@@ -125,7 +125,7 @@ class ThemeRepository(context: Context, private val target: TargetProfile? = nul
     }
 
     private fun inspect(file: File) {
-        inspectAsset(file)
+        if (file.extension.equals("mp4", true)) WallpaperVideo.inspect(file) else inspectAsset(file)
     }
 
     private fun inspectAsset(file: File): ImageInfo? {
@@ -207,6 +207,48 @@ class ThemeRepository(context: Context, private val target: TargetProfile? = nul
         } finally { temp.delete() }
     }
 
+    /** Import a private copy so the removable drive is no longer needed at playback time. */
+    @Synchronized fun addWallpaperVideo(id: String, input: InputStream): WallpaperStyle {
+        require(!protected(id))
+        val dir = root.child(id)
+        val path = "videos/${UUID.randomUUID()}.mp4"
+        val file = dir.child(path)
+        try {
+            input.copyBounded(file, 16L * 1024 * 1024)
+            WallpaperVideo.inspect(file)
+            return WallpaperStyle(kind = "video", asset = path, poster = savePoster(dir, file, 0L))
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        }
+    }
+
+    @Synchronized fun addWallpaperPoster(id: String, asset: String, atMs: Long): String {
+        require(!protected(id) && isWallpaperVideo(asset))
+        val dir = root.child(id)
+        val file = dir.child(asset)
+        require(atMs in 0 until WallpaperVideo.inspect(file).durationMs) { "请在视频时长内选择封面" }
+        return savePoster(dir, file, atMs)
+    }
+
+    private fun savePoster(dir: File, file: File, atMs: Long): String {
+        val path = "assets/custom/${UUID.randomUUID()}.jpg"
+        val out = dir.child(path)
+        val bitmap = WallpaperVideo.poster(file, atMs)
+        try {
+            out.parentFile?.mkdirs()
+            out.outputStream().buffered().use {
+                require(bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it)) { "无法保存视频封面" }
+            }
+            return path
+        } catch (e: Exception) {
+            out.delete()
+            throw e
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
     @Synchronized fun importThemeZip(input: InputStream) = archive.importZip(input).also(::prewarm)
 
     /** Incomplete drafts and variants for a different vehicle remain editable. */
@@ -259,13 +301,28 @@ class ThemeRepository(context: Context, private val target: TargetProfile? = nul
             copy(widgets = BuiltInPresets.editableNavWidgets())
         else this
 
-    fun exportThemeZip(id: String, outputFile: File) {
-        val pkg = getTheme(id).editable()
+    fun exportThemeZip(id: String, outputFile: File, staticCompatible: Boolean = false) {
+        val source = getTheme(id).editable()
+        if (!staticCompatible) return writePackage(source, outputFile)
+        val temp = Files.createTempDirectory(root.toPath(), ".flatten-").toFile()
+        try {
+            writePackage(source.staticWallpaperCopy(temp), outputFile)
+        } finally {
+            temp.deleteRecursively()
+        }
+    }
+
+    private fun writePackage(pkg: ThemePackage, outputFile: File) {
         val bytes = ByteArrayOutputStream()
         val bmp = Bitmap.createBitmap(480, (480L * pkg.manifest.height / pkg.manifest.width).toInt().coerceIn(1,480), Bitmap.Config.ARGB_8888)
-        ThemeCanvasRenderer().preview(Canvas(bmp), pkg, StandardVehicleState(speedKmh = 86, powertrainCode = 1))
-        bmp.compress(Bitmap.CompressFormat.PNG, 100, bytes)
-        bmp.recycle()
+        val renderer = ThemeCanvasRenderer()
+        try {
+            renderer.preview(Canvas(bmp), pkg, StandardVehicleState(speedKmh = 86, powertrainCode = 1))
+            check(bmp.compress(Bitmap.CompressFormat.PNG, 100, bytes))
+        } finally {
+            renderer.clearCache()
+            bmp.recycle()
+        }
         val tmp = File.createTempFile("export", ".tmp", outputFile.parentFile)
         try {
             archive.exportZip(pkg, tmp.outputStream(), bytes.toByteArray())

@@ -60,6 +60,11 @@ class ThemeCanvasRenderer {
 
     private var live: LiveScene? = null
     private val components = ComponentRenderer()
+    private val wallpapers = WallpaperLayers()
+
+    /** Explicit editor preview only. Ordinary exports and thumbnails always use the poster. */
+    fun setWallpaperPreview(style: WallpaperStyle?, bitmap: Bitmap?) = wallpapers.setPreview(style, bitmap)
+
     private var backdrop: Bitmap? = null
     private var staging: Bitmap? = null
     private var stagingCanvas: Canvas? = null
@@ -316,6 +321,7 @@ class ThemeCanvasRenderer {
         lastFixedDateText = null
         l31Renderer.clearCache()
         components.clear()
+        wallpapers.clear()
     }
 
     fun clearCache() {
@@ -747,6 +753,7 @@ class ThemeCanvasRenderer {
             legacyFrameMs = elapsedMs
             legacyNeedsMotion = false
         }
+        wallpapers.navigating = navSnapshot?.mode == NavMode.NAVIGATING
         components.preview(elapsedMs, navSnapshot, l31MusicDataSource, fixedDateText)
         val scene = theme.scene
         for (w in scene.ordered) {
@@ -783,6 +790,7 @@ class ThemeCanvasRenderer {
         canvas: Canvas, editor: EditorScene, showSlot: Boolean,
         navSnapshot: ClusterNavSnapshot? = null, elapsedMs: Long = SystemClock.elapsedRealtime(),
     ) {
+        wallpapers.navigating = navSnapshot?.mode == NavMode.NAVIGATING
         components.preview(elapsedMs, navSnapshot, l31MusicDataSource, null)
         val theme = editor.scene.theme
         smoothSpeed = editor.state.speedKmh.toFloat()
@@ -841,6 +849,18 @@ class ThemeCanvasRenderer {
         val dst = RectF(w.x.toFloat(), w.y.toFloat(), (w.x + w.width).toFloat(), (w.y + w.height).toFloat())
 
         val asset = w.asset(dark)
+        if (w.wallpaper != null) {
+            val style = if (live == null) w.wallpaper.resolve(state, dark, wallpapers.navigating)
+                else live?.wallpapers?.get(w.id)
+            if (style != null) {
+                wallpapers.draw(canvas, theme, w, style, live) { loadThemeBitmap(theme, it) }
+                if (w.type == WidgetType.BACKGROUND) {
+                    drawGlassBorder(canvas, w, dst, dark)
+                    return
+                }
+                if (!w.wallpaper.decorations) return
+            }
+        }
         when (w.type) {
             WidgetType.GROUP -> Unit
             WidgetType.INSTRUMENT -> if (w.carSkin?.custom == true) {

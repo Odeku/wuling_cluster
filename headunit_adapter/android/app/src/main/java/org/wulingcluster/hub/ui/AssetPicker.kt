@@ -112,6 +112,7 @@ internal fun <T> AssetPicker(
     useExisting: ((String) -> Unit)? = null,
     onLoaded: (T) -> Unit = {},
     validateExisting: ((String) -> Unit)? = null,
+    loadExisting: ((String) -> T)? = null,
     load: (InputStream) -> T,
 ) {
     val context = LocalContext.current
@@ -124,7 +125,12 @@ internal fun <T> AssetPicker(
     val carZip = kind == "cars"
     val zip = kind == "themes" || carZip
     val font = kind == "fonts"
-    val folder = if (font) "fonts" else "assets"
+    val video = kind == "videos"
+    val folder = when {
+        font -> "fonts"
+        video -> "videos"
+        else -> "assets"
+    }
     val local = project?.rootDirPath?.let { File(it, folder) }
     val dirs = remember(kind, revision) { Hub.platform.folders(kind) }
     val files by
@@ -136,6 +142,7 @@ internal fun <T> AssetPicker(
                             carZip -> listOf("zip")
                             zip -> listOf("zip", "wctheme")
                             font -> listOf("ttf", "otf")
+                            video -> listOf("mp4")
                             else -> listOf("png", "jpg", "jpeg", "webp")
                         }
                     (listOfNotNull(local) + dirs)
@@ -169,6 +176,8 @@ internal fun <T> AssetPicker(
                         (carZip || validateExisting != null) && e is IllegalArgumentException ->
                             e.message ?: "请检查车模图片和画布尺寸"
                         carZip -> "请检查车模 ZIP 和图片格式"
+                        video -> e.message?.takeIf { e is IllegalArgumentException }
+                            ?: "视频无法读取，请选用支持的 MP4"
                         font -> "无法导入 · 请选择可解析的 TTF 或 OTF 字体"
                         !zip -> "无法导入 · 请检查图片格式和尺寸"
                         e is IllegalArgumentException && e.message?.contains('/') == false ->
@@ -192,6 +201,7 @@ internal fun <T> AssetPicker(
         when {
             zip -> "application/zip"
             font -> "*/*"
+            video -> "video/mp4"
             else -> "image/*"
         }
     val canPick =
@@ -205,6 +215,7 @@ internal fun <T> AssetPicker(
         carZip -> "导入整套车模"
         zip -> "导入主题包"
         font -> "字体库"
+        video -> "视频库 · MP4"
         else -> "图片库"
     }
     StudioDialog(title, { if (!loading) close() }) {
@@ -263,7 +274,7 @@ internal fun <T> AssetPicker(
                         .clip(RoundedCornerShape(10.dp))
                         .background(BizColors.CardSub)
                         .clickable(enabled = !loading) {
-                            if (existing && useExisting != null) {
+                            if (existing && (useExisting != null || loadExisting != null)) {
                                 loading = true
                                 scope.launch {
                                     try {
@@ -273,7 +284,9 @@ internal fun <T> AssetPicker(
                                         if (validateExisting != null) {
                                             withContext(Dispatchers.IO) { validateExisting(path) }
                                         }
-                                        useExisting(path)
+                                        if (loadExisting != null) {
+                                            onLoaded(withContext(Dispatchers.IO) { loadExisting(path) })
+                                        } else requireNotNull(useExisting)(path)
                                         close()
                                     } catch (e: IllegalArgumentException) {
                                         error = e.message ?: "素材不可用，请重新导入"
@@ -289,11 +302,12 @@ internal fun <T> AssetPicker(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    if (!zip) AssetThumb(file, font)
+                    if (video) BizPill("MP4") else if (!zip) AssetThumb(file, font)
                     Column(Modifier.weight(1f)) {
                         Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            if (existing) "当前主题" else file.parent.orEmpty(),
+                            (if (video) "${file.length() / 1024} KiB  ·  " else "") +
+                                if (existing) "当前主题" else file.parent.orEmpty(),
                             color = BizColors.TextSecondary,
                             fontSize = 13.sp,
                         )

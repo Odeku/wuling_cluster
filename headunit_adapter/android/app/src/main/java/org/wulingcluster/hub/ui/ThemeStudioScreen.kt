@@ -108,6 +108,16 @@ fun ThemeStudioScreen(initial: ThemePackage, back: () -> Unit, applied: () -> Un
         }
     }
     // Stay inside the same inset-aware host, including OEM overlays not reported as insets.
+    if (s.popup == "wallpaper") {
+        val target = s.wallpaperTarget ?: s.current
+        if (target?.supportsWallpaper == true) {
+            WallpaperEditor(s, target, apply = { save(apply = true) }) {
+                s.wallpaperTarget = null
+                s.popup = ""
+            }
+            return
+        }
+    }
     if (s.popup == "preview") {
         BackHandler { s.popup = "" }
         Column(Modifier.fillMaxSize().background(BizColors.Bg)) {
@@ -166,6 +176,7 @@ fun ThemeStudioScreen(initial: ThemePackage, back: () -> Unit, applied: () -> Un
                         Action(s.lampView.title, selected = s.lampView != LampView.SIMULATED) {
                             s.popup = "lampView"
                         }
+                        Action("壁纸") { s.popup = "chooseWallpaper" }
                         Action("模拟车况") { s.popup = "simulate" }
                         Action(if (s.dark) "夜间" else "日间", selected = true) { s.dark = !s.dark }
                         Action("第 ${s.page} 页") { s.popup = "page" }
@@ -250,6 +261,7 @@ fun ThemeStudioScreen(initial: ThemePackage, back: () -> Unit, applied: () -> Un
                 }
                 Text("灯位辅助不会改变主题或实际投屏。点“预览”查看模拟效果。", color = BizColors.TextSecondary)
             }
+        "chooseWallpaper" -> WallpaperPicker(s, ::close)
         "simulate" -> Simulation(s, ::close)
         "performance" -> BakeDialog(s.doc, s.preview, ::close)
         "apply" -> Confirm("应用到仪表？", "校验通过后使用真实车况，保留上一版本。", ::close) { save(apply = true) }

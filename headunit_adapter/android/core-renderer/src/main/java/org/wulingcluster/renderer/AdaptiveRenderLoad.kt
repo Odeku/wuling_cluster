@@ -17,6 +17,40 @@ internal class AdaptiveRenderLoad {
         else -> minimal
     }
 
+    // CPU can exceed 100% on this multithreaded process while the receiver is healthy.
+    // Reduce readback resolution and cadence first. A poster is reserved for delivery
+    // failures or sustained stalls, so ordinary load cannot restart a movie every 3 s.
+    private var posterUntil = 0L
+    private var stalledWindows = 0
+    private var pressure: String? = null
+    private var holdReason = ""
+    var wallpaperReason = "normal"
+        private set
+
+    fun wallpaperFps(now: Long, ceiling: Int, inBackoff: Boolean, failures: Int, qualityReduced: Boolean): Int {
+        if (inBackoff || failures >= 2 || stalledWindows >= 3) {
+            posterUntil = now + 10_000L
+            holdReason = when {
+                inBackoff -> "send-backoff"
+                failures >= 2 -> "encode-failed"
+                else -> "sustained-$pressure"
+            }
+        }
+        wallpaperReason = when {
+            now < posterUntil -> holdReason
+            failures > 0 || qualityReduced -> "jpeg-budget"
+            tier > 0 || stalledWindows > 0 -> pressure ?: "recovery"
+            else -> "normal"
+        }
+        return when {
+            now < posterUntil -> 0
+            stalledWindows > 0 -> minOf(ceiling, 5)
+            tier >= 2 || failures > 0 || qualityReduced -> minOf(ceiling, 8)
+            tier == 1 -> minOf(ceiling, 10)
+            else -> ceiling
+        }
+    }
+
     private var busyWindows = 0
     private var clearWindows = 0
     private var lastAcks = -1L
@@ -34,8 +68,28 @@ internal class AdaptiveRenderLoad {
 
         // At 30 fps allow some jitter around 33 ms. Give recovery more time and headroom.
         // Process CPU is expressed in units of one core. Reduce decorative polling only.
-        val busy = s.cpuPercent >= 85f || s.frameP95Ms >= 40 || s.longestWriteMs >= 50f || s.previewPeakMs >= 24 ||
-            s.gcCount >= 4 || s.retries >= 2 || s.encodeFailures > 0 || slowAck || failed
+        // Unlike a rolling ACK percentile, the latest receipt is evidence of a
+        // current stall. Ignore stale samples and rebased counters after reconnect.
+        val stalled = when {
+            failed -> "send"
+            slowAck && s.confirmation.latestMs >= 200 -> "ack"
+            s.longestWriteMs >= 120f -> "write"
+            s.frameP95Ms >= 120 -> "frame"
+            else -> null
+        }
+        stalledWindows = if (stalled == null) 0 else minOf(stalledWindows + 1, 3)
+        pressure = stalled ?: when {
+            s.encodeFailures > 0 -> "encode"
+            s.retries >= 2 -> "retry"
+            slowAck -> "ack"
+            s.longestWriteMs >= 50f -> "write"
+            s.frameP95Ms >= 40 -> "frame"
+            s.previewPeakMs >= 24 -> "preview"
+            s.gcCount >= 4 -> "gc"
+            s.cpuPercent >= 85f -> "cpu"
+            else -> null
+        }
+        val busy = pressure != null
         val clear = !busy && s.cpuPercent <= 65f && s.frameP95Ms <= 28 && s.longestWriteMs <= 30f &&
             s.previewPeakMs <= 16 && s.gcCount <= 2
 

@@ -98,7 +98,9 @@ internal class InstrumentExtras {
         if (kind.isOfficialWing) {
             val renderer = wings ?: OfficialWingComponents().also { wings = it }
             val result = renderer.draw(canvas, kind, widget, state, elapsedMs, prefs, music, dateText, icons,
-                lampsOnly = lampsOnly)
+                lampsOnly = lampsOnly,
+                decorationsOnly = kind == ClusterComponent.NAV_BACKDROP &&
+                    widget.wallpaper?.resolve(state, state.themeDark, nav.mode == NavMode.NAVIGATING) != null)
             // 仅顶栏有安全回执。其他分区重绘时保留诊断，避免同一故障逐帧重复输出。
             if (result != null && result.errorReason != lastTopBarError) {
                 lastTopBarError = result.errorReason

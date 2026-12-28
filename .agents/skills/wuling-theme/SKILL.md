@@ -1,6 +1,6 @@
 ---
 name: wuling-theme
-description: "新建、修改、检查和预览五菱 wuling_cluster 的 F510C、F510S V2 可编辑仪表主题。用于从空白画布自由搭配基础组件、仪表、车况、车模、智驾、音乐、导航、视频槽和主题分页，也用于按参考图排版、修改任意已有 V2 主题、导入车模素材、排查导入问题或生成 .wctheme.zip。无需以官方导航为基础。"
+description: "新建、修改、检查和预览五菱 wuling_cluster 的 F510C、F510S V2 可编辑仪表主题。用于从空白画布自由搭配基础组件、仪表、车况、车模、智驾、音乐、导航、静态壁纸、MP4 动态壁纸、视频槽和主题分页，也用于按参考图排版、修改任意已有 V2 主题、导入车模素材、排查导入问题或生成 .wctheme.zip。无需以官方导航为基础。"
 ---
 
 # 五菱仪表主题制作
@@ -30,8 +30,9 @@ python -B "$tool" list lamps
 - `list components` 对应 App 新建菜单的 56 项。`list basic` 看 9 个基础组件，`list instruments` 看 46 个仪表组件，`list presets` 看车速组预设。支持分类名、中文名、组件 ID、ACC 和 ADAS 等别名。
 - `add` 将组件直接加入草稿。`node` 仅打印 JSON，通常返回一个节点，`SPEED_GROUP` 返回含分组、车速数字、单位的数组。重复添加同一组件时自动生成不同 ID，显式 ID 重名会报错。
 - `edit` 修改原节点。`edit --replace` 换成任意单个基础或仪表组件并保留位置和条件。`--set` 可重复指定属性，`--parent` 指定父级，`--page` 和 `--condition` 控制显示。`skin` 可给独立车模导入整套车身与门灯素材。
+- `wallpaper` 给 `BACKGROUND` 或 `NAV_BACKDROP` 设置纯色、渐变、图片及 MP4 壁纸。支持无损裁剪、调色、遮罩、日夜和驾驶状态联动。参见 [壁纸工具](references/wallpaper.md)。本地 MP4 需要独立封面，模拟器的壁纸截图只使用封面。
 - 生成工作流程、属性、分组、素材、分页规则见 [编辑器用法](references/studio.md) 和 [数据与布局规则](references/authoring.md)。大批量生成时可深拷贝 `references/studio.json` 的 `basic`、`presets` 和 `references/catalog.json` 的 `components`。UTF-8 写回，保持 ID 唯一和正确的父子关系。
-- 需要核对版本时以目标工程的 `headunit_adapter/android` 下 `app` 的 `StudioState.kt`、`ComponentChooser.kt`、`Inspector.kt` 和 `core-theme` 的编解码、校验及绘制代码为准。字典对应 `wuling_cluster` 的 `de64ca2`，早期版本可能缺少部分组件。
+- 需要核对版本时以目标工程的 `headunit_adapter/android` 下 `app` 的 `StudioState.kt`、`ComponentChooser.kt`、`Inspector.kt` 和 `core-theme` 的编解码、校验及绘制代码为准。旧版可能缺少部分组件，壁纸参数需要支持 `minRuntime=3` 的 App。
 
 下面是一套独立仪表的完整起点。只在需要该布局时照用。车速弧表、数字与单位同心，智驾道路独立工作，无需导航组件。
 

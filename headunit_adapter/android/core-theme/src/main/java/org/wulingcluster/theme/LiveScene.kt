@@ -2,6 +2,7 @@ package org.wulingcluster.theme
 
 import java.util.BitSet
 import org.wulingcluster.sdk.ClusterNavSnapshot
+import org.wulingcluster.sdk.NavMode
 import org.wulingcluster.sdk.L31MusicRenderState
 import org.wulingcluster.sdk.L31MusicSnapshot
 import org.wulingcluster.sdk.L31VisualPrefs
@@ -82,6 +83,45 @@ class LiveScene(val theme: ThemePackage) {
     private var powerAnimated = false
     private val blinking = ArrayList<Int>()
     private val instruments = ArrayList<Int>()
+    // Only visible wallpaper nodes participate. The decoded pixels belong to the current
+    // frame, never to the baked layout or the immutable theme shared with the editor.
+    private val backgrounds = nodes.indices.filter { nodes[it].widget.wallpaper != null }
+    internal val wallpapers = LinkedHashMap<String, WallpaperStyle>()
+    internal val videoFrames = HashMap<String, WallpaperFrame>()
+    internal fun wallpaperChanged(id: String) {
+        for (i in backgrounds) if (nodes[i].widget.id == id && drawable[i]) dirty.set(i)
+    }
+
+    private class Sequence(val rule: WallpaperRule, val start: Long)
+    private val sequences = HashMap<String, Sequence>()
+    var nextWallpaperChange = Long.MAX_VALUE
+        private set
+
+    private fun updateWallpapers(s: StandardVehicleState, nav: ClusterNavSnapshot, now: Long) {
+        nextWallpaperChange = Long.MAX_VALUE
+        for (i in backgrounds) {
+            val w = nodes[i].widget
+            val rule = if (drawable[i]) w.wallpaper?.match(s, s.themeDark, nav.mode == NavMode.NAVIGATING) else null
+            val selected = if (rule == null || rule.additionalStyles.isEmpty()) {
+                sequences.remove(w.id)
+                rule?.style
+            } else {
+                // An unrelated car update must not restart the slide. Hidden pages own no timer.
+                val previous = sequences[w.id]
+                val sequence = if (previous?.rule === rule && previous.start <= now) previous
+                    else Sequence(rule, now).also { sequences[w.id] = it }
+                val elapsed = now - sequence.start
+                val duration = rule.intervalSeconds * 1000L
+                nextWallpaperChange = min(nextWallpaperChange, now + (duration - elapsed % duration))
+                rule.styles[((elapsed / duration) % rule.styles.size).toInt()]
+            }
+            if (wallpapers[w.id] === selected) continue
+            if (selected == null) wallpapers.remove(w.id) else wallpapers[w.id] = selected
+            videoFrames.remove(w.id)
+            // Include the old rectangle when a rule stops matching.
+            dirty.set(i)
+        }
+    }
     internal var navSnapshot = ClusterNavSnapshot.EMPTY
         private set
     internal var media: L31MusicRenderState? = null
@@ -115,7 +155,8 @@ class LiveScene(val theme: ThemePackage) {
         private set
     var navigationRoadVisible = false
         private set
-    val ambientVisible: Boolean get() = drawable.intersects(index.ambient)
+    private val activeAmbient = BitSet()
+    val ambientVisible: Boolean get() = !activeAmbient.isEmpty
     var navRoadVisible = false
         private set
     var navigationVisible = false
@@ -319,8 +360,16 @@ class LiveScene(val theme: ThemePackage) {
                 timedRuleActive = timedRuleCanReveal(s)
             }
         }
-        if (ambientDue && ambientVisible) dirty.or(index.ambient)
-        if (ambientVisible && (repaintAll || dirty.intersects(index.ambient))) ambientFrameTime = now
+        if (backgrounds.isNotEmpty()) updateWallpapers(s, nav, now)
+        if (!index.ambient.isEmpty) {
+            // An active wallpaper replaces the drifting album background on the same node.
+            activeAmbient.clear()
+            activeAmbient.or(index.ambient)
+            activeAmbient.and(drawable)
+            for (i in backgrounds) if (nodes[i].widget.id in wallpapers) activeAmbient.clear(i)
+            if (ambientDue) dirty.or(activeAmbient)
+            if (ambientVisible && (repaintAll || dirty.intersects(activeAmbient))) ambientFrameTime = now
+        }
         media = newMedia
         val wasVisible = wideCardVisible
         wideCardVisible = wideCard && newMedia.wideCardVisible
@@ -452,7 +501,7 @@ class LiveScene(val theme: ThemePackage) {
     private fun mediaContentChanged(w: ThemeWidget): Boolean {
         val a = previousMediaValues
         val b = mediaValues
-        if (w.dynamic == DYNAMIC_COVER || w.dynamic == DYNAMIC_COVER_AMBIENT) {
+        if (w.dynamic == DYNAMIC_COVER || (w.dynamic == DYNAMIC_COVER_AMBIENT && w.id !in wallpapers)) {
             if (a.coverBitmap !== b.coverBitmap || a.coverRevision != b.coverRevision) return true
             if (w.dynamic == DYNAMIC_COVER_AMBIENT && a.playing != b.playing && b.coverBitmap != null) return true
         }

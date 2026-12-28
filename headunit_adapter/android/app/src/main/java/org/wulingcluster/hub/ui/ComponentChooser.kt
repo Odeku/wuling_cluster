@@ -22,7 +22,7 @@ private data class ComponentChoice(
     private val aliases = when (kind) {
         ClusterComponent.ALERTS -> "故障弹窗 告警 ADAS"
         ClusterComponent.DRIVER_ASSIST -> "智驾 ADAS 车道 前车 跟车"
-        ClusterComponent.NAV_BACKDROP -> "官方导航 底图 分割线"
+        ClusterComponent.NAV_BACKDROP -> "官方导航 底图 分割线 壁纸 MP4 视频 背景"
         ClusterComponent.NAV_LEFT_WING -> "官方导航 左侧 时速 车速数字 定速 ACC 双向功率条 回收"
         ClusterComponent.NAV_RIGHT_WING -> "官方导航 右侧 油量 燃油 电量 SOC 纯电 综合续航"
         ClusterComponent.NAV_ODO -> "官方导航 ODO TRIP 里程表 小计里程"
@@ -43,7 +43,7 @@ private data class ComponentChoice(
         ClusterComponent.CRUISE -> "定速 ACC"
         ClusterComponent.INDICATOR -> "READY HV 灯光"
         ClusterComponent.POWER_RAIL -> "能量回收"
-        else -> ""
+        else -> if (type == WidgetType.BACKGROUND) "壁纸 背景 图片 视频 MP4 渐变 动态 裁剪 调色" else ""
     }
 
     fun matches(query: String) = query.isBlank() ||

@@ -173,15 +173,17 @@ fun HubRootShell() {
     val notify = rememberNotice()
     var waiting by remember { mutableStateOf(false) }
 
-    fun open(pkg: ThemePackage, copy: Boolean) {
+    var chooseLayout by remember { mutableStateOf<Pair<ThemePackage, Boolean>?>(null) }
+    fun startEditor(pkg: ThemePackage, copy: Boolean, variantId: String? = null) {
         if (waiting) return
         waiting = true
         scope.launch {
             try {
                 project =
                     withContext(Dispatchers.IO) {
-                        val source =
+                        val original =
                             if (pkg.manifest.id.isEmpty()) pkg else repo.getTheme(pkg.manifest.id)
+                        val source = if (variantId == null) original else original.studioVariant(variantId)
                         val working =
                             if (
                                 copy ||
@@ -191,6 +193,7 @@ fun HubRootShell() {
                                 repo.cloneTheme(
                                     source,
                                     if (source.manifest.id.isEmpty()) source.manifest.name
+                                    else if (variantId != null) source.manifest.name + " · $variantId 副本"
                                     else source.manifest.name + " · 副本",
                                 )
                             else source
@@ -203,6 +206,20 @@ fun HubRootShell() {
             } finally {
                 waiting = false
             }
+        }
+    }
+    fun open(pkg: ThemePackage, copy: Boolean) {
+        // Applied themes may already be resolved to a vehicle. Always offer the original layouts.
+        val original = Hub.themes.value.firstOrNull { it.manifest.id == pkg.manifest.id } ?: pkg
+        if (original.manifest.variants.isEmpty()) startEditor(original, copy)
+        else chooseLayout = original to copy
+    }
+    chooseLayout?.let { (pkg, copy) ->
+        val variants = pkg.manifest.variants.keys.toList()
+        Choices("选择编辑布局", listOf("主布局 · 保留各车型独立布局") +
+            variants.map { "$it · 复制该车型布局为独立主题" }, { chooseLayout = null }) { index ->
+            if (index == 0) startEditor(pkg, copy)
+            else startEditor(pkg, true, variants[index - 1])
         }
     }
     BackHandler(route != "home") { if (!waiting) route = "home" }
@@ -1231,6 +1248,11 @@ private fun ThemeLibrary(back: () -> Unit, open: (ThemePackage, Boolean) -> Unit
                     }
                     Action("性能检查") { inspecting = true }
                     Action("导出") { job { "已导出 · ${Hub.exportThemeToExternal(id).absolutePath}" } }
+                    if (pkg.widgets.any { it.wallpaper != null } || pkg.manifest.variants.isNotEmpty()) {
+                        Action("导出静态兼容版") {
+                            job { "已导出静态兼容版 · ${Hub.exportThemeToExternal(id, true).absolutePath}" }
+                        }
+                    }
                     Action("删除", enabled = !repo.protected(id)) { confirm = "删除" }
                 }
             }

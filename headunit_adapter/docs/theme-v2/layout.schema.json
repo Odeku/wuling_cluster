@@ -118,6 +118,84 @@
     "nodes"
   ],
   "$defs": {
+    "wallpaper": {
+      "type": "object",
+      "required": ["rules"],
+      "additionalProperties": false,
+      "properties": {
+        "decorations": { "type": "boolean", "default": true },
+        "rules": {
+          "type": "array",
+          "maxItems": 27,
+          "description": "取首个匹配项，每种条件只能出现一次，default 须位于末尾。",
+          "items": {
+            "type": "object",
+            "required": ["whenKey", "style"],
+            "properties": {
+              "whenKey": {
+                "type": "string",
+                "pattern": "^(?:default|day|night|(?:parked|driving|charging|navigation|eco|eco_plus|normal|sport)(?:[+](?:day|night))?)$"
+              },
+              "style": { "$ref": "#/$defs/wallpaperStyle", "description": "场景首项，静态导出使用此项或其视频封面。" },
+              "additionalStyles": {
+                "type": "array",
+                "maxItems": 19,
+                "items": { "$ref": "#/$defs/wallpaperStyle" },
+                "description": "首项之后的轮播内容，单个场景合计最多 20 项。"
+              },
+              "intervalSeconds": { "type": "integer", "minimum": 5, "maximum": 3600, "default": 10 }
+            }
+          }
+        }
+      }
+    },
+    "wallpaperStyle": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["image", "video", "solid", "gradient"], "default": "image"},
+        "asset": {"type": "string", "maxLength": 256},
+        "poster": {"$ref": "#/$defs/carImage"},
+        "color": {"type": "string", "pattern": "^#(?:[a-fA-F0-9]{2})?[a-fA-F0-9]{6}$"},
+        "endColor": {"type": "string", "pattern": "^#(?:[a-fA-F0-9]{2})?[a-fA-F0-9]{6}$"},
+        "overlay": {"type": "string", "pattern": "^#(?:[a-fA-F0-9]{2})?[a-fA-F0-9]{6}$"},
+        "fit": {"enum": ["crop", "fit", "stretch", "center"]},
+        "zoom": {"type": "number", "minimum": 1, "maximum": 5},
+        "offsetX": {"type": "number", "minimum": -1, "maximum": 1},
+        "offsetY": {"type": "number", "minimum": -1, "maximum": 1},
+        "rotation": {"enum": [0, 90, 180, 270]},
+        "flipX": {"type": "boolean"},
+        "flipY": {"type": "boolean"},
+        "dim": {"type": "integer", "minimum": 0, "maximum": 100},
+        "opacity": {"type": "integer", "minimum": 0, "maximum": 100},
+        "vignette": {"type": "integer", "minimum": 0, "maximum": 100},
+        "overlayOpacity": {"type": "integer", "minimum": 0, "maximum": 100},
+        "shadeAmount": {"type": "integer", "minimum": 0, "maximum": 100},
+        "brightness": {"type": "integer", "minimum": -100, "maximum": 100},
+        "contrast": {"type": "integer", "minimum": -100, "maximum": 100},
+        "saturation": {"type": "integer", "minimum": -100, "maximum": 100},
+        "temperature": {"type": "integer", "minimum": -100, "maximum": 100},
+        "hue": {"type": "integer", "minimum": 0, "maximum": 360},
+        "blur": {"type": "integer", "minimum": 0, "maximum": 30},
+        "shade": {"enum": ["none", "top", "bottom", "left", "right", "center", "edges"]},
+        "startMs": {"type": "integer", "minimum": 0},
+        "endMs": {"type": "integer", "minimum": 0},
+        "speed": {"enum": [0.5, 0.75, 1, 1.25, 1.5, 2]},
+        "fps": {"enum": [5, 10, 15, 20, 30]},
+        "loop": {"type": "boolean"}
+      },
+      "if": { "required": ["kind"], "properties": { "kind": { "const": "video" } } },
+      "then": {
+        "required": ["asset", "poster"],
+        "properties": { "asset": { "pattern": "^videos/(?:(?![.]{1,2}/)[^/]+/)*[^/]+[.][mM][pP]4$" } }
+      },
+      "else": {
+        "not": { "required": ["poster"] },
+        "if": { "properties": { "kind": { "const": "image" } } },
+        "then": { "required": ["asset"], "properties": { "asset": { "$ref": "#/$defs/carImage" } } },
+        "else": { "not": { "required": ["asset"] } }
+      }
+    },
     "carImage": {
       "type": "string",
       "maxLength": 256,
@@ -337,6 +415,7 @@
           "type": "object",
           "description": "组件参数。CAR 的 source 缺省时使用内置车模，其他组件沿用各自的视觉参数。"
         },
+        "wallpaper": { "$ref": "#/$defs/wallpaper" },
         "dynamic": {
           "type": "string",
           "maxLength": 64,
@@ -362,6 +441,14 @@
       "required": [
         "type"
       ],
+      "dependentSchemas": {
+        "wallpaper": {
+          "oneOf": [
+            { "properties": { "type": { "const": "BACKGROUND" } } },
+            { "required": ["component"], "properties": { "component": { "const": "NAV_BACKDROP" } } }
+          ]
+        }
+      },
       "if": {
         "properties": {
           "type": {

@@ -18,7 +18,7 @@ internal class BakeCache private constructor(private val file: File, private val
         )
 
     companion object {
-        private const val VERSION = 1
+        private const val VERSION = 2
         private const val MAX_BYTES = 2L * 1024 * 1024
         private const val MAX_FILES = 64
 

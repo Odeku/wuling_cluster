@@ -19,7 +19,7 @@ internal class BakedNode(
     val inputs = rules.fold(0) { mask, rule -> mask or rule.inputs }
     val dynamic =
         widget.component != null || widget.modeTint || widget.lampKey.isNotBlank() ||
-            widget.dynamic.isNotBlank() ||
+            widget.dynamic.isNotBlank() || widget.wallpaper != null ||
             rules.any { it.op.isNotEmpty() && it.op != "day" && it.op != "night" }
     val still =
         !dynamic &&
@@ -167,7 +167,7 @@ internal object ThemeCompiler {
     private fun covers(w: ThemeWidget, dark: Boolean, images: Map<String, ImageInfo>): Boolean {
         if (w.opacity != 100) return false
         // 实时派生内容的透明度/色彩随封面变化，不能当作静态不透明遮挡层裁剪下方节点。
-        if (w.dynamic.isNotBlank()) return false
+        if (w.dynamic.isNotBlank() || w.wallpaper != null) return false
         val path = w.asset(dark)
         if (w.type == WidgetType.BACKGROUND && path.isBlank()) return true
         return (w.type == WidgetType.IMAGE || w.type == WidgetType.BACKGROUND) &&

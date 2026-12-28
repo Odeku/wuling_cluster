@@ -72,6 +72,8 @@ internal class StudioState(initial: ThemePackage) {
     var lampsOnly by mutableStateOf(false)
     var locateLamp by mutableStateOf<String?>(null)
     var popup by mutableStateOf("")
+    // A new backdrop stays local until Done. Cancelling must not create or unlock a node.
+    var wallpaperTarget by mutableStateOf<ThemeWidget?>(null)
     var message by mutableStateOf("")
     var candidates by mutableStateOf(emptyList<String>())
     var snap by mutableStateOf(true)
@@ -149,6 +151,20 @@ internal class StudioState(initial: ThemePackage) {
 
     fun edit(id: String = current?.id ?: "", block: (ThemeWidget) -> ThemeWidget) {
         change(doc.copy(widgets = doc.widgets.map { if (it.id == id) block(it) else it }))
+    }
+
+    fun applyWallpaper(node: ThemeWidget, wallpaper: Wallpaper?): Boolean {
+        if (saving || !node.supportsWallpaper) return false
+        val existing = scene.nodes[node.id]
+        if (existing != null && scene.ancestors(node.id).any { it.locked }) return false
+        val updated = node.copy(wallpaper = wallpaper, locked = existing == null)
+        val nodes = if (existing == null) doc.widgets + updated
+            else doc.widgets.map { if (it.id == node.id) updated else it }
+        change(doc.copy(widgets = nodes), setOf(node.id))
+        if (scene.nodes[node.id] != updated) return false
+        multiple = false
+        select(node.id)
+        return true
     }
 
     fun setCarSkin(id: String, skin: CarSkin) {

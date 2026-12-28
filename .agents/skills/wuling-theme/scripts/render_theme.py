@@ -96,6 +96,35 @@ def work_root(out, custom):
     return folder
 
 
+def preview_copy(archive, stage):
+    """Android media codecs are not present in Robolectric. Use a separate poster-only ZIP."""
+    with zipfile.ZipFile(archive) as z:
+        if not any(p.startswith("videos/") for p in z.namelist()):
+            return archive
+    sys.dont_write_bytecode = True
+    import wctheme
+    files = wctheme.read_zip(archive)
+    dest = stage / "poster-source"
+    for name, raw in files.items():
+        if name.startswith("videos/") or name == "resources.json":
+            continue
+        if name == "layout.json" or name.startswith("variants/"):
+            layout = wctheme.parse(raw)
+            for n in layout["nodes"]:
+                for rule in wctheme.studio.drawing(n).get("wallpaper", {}).get("rules", []):
+                    for style in [rule["style"], *rule.get("additionalStyles", [])]:
+                        if style.get("kind") == "video":
+                            style.update(kind="image", asset=style.pop("poster"))
+            raw = wctheme.encode(layout)
+        path = dest / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+    result = stage / "poster-only.wctheme.zip"
+    wctheme.pack(argparse.Namespace(directory=dest, output=result, preview=None))
+    print("原始 ZIP 已通过静态检查。下方模拟导入和截图使用视频封面副本，不能证明原包能播放。", flush=True)
+    return result
+
+
 def render(args):
     archive = need_file(location(args.archive, "ZIP"))
     out = args.output.expanduser().absolute()
@@ -130,6 +159,8 @@ def render(args):
             res, compiled, shots = stage / "res", stage / "classes", stage / "shots"
             compiled.mkdir()
             shots.mkdir()
+            preview_archive = preview_copy(archive, stage)
+            posters = preview_archive != archive
             extract_pngs(apk, res)
             runtime_cp = classpath(compiled, deps / "lib/*", res, stdlib, *classes, android_jar)
             jvm = [java, f"-Djava.io.tmpdir={stage}", "-Dfile.encoding=UTF-8"]
@@ -140,11 +171,13 @@ def render(args):
             subprocess.run([javac, f"-J-Djava.io.tmpdir={stage}", "-proc:none", "-encoding", "UTF-8",
                             "-d", compiled, "-cp", runtime_cp, HERE / "render/ImportSmoke.java"],
                            cwd=stage, check=True)
-            subprocess.run([*jvm, f"-DthemeZip={archive}", f"-Dshots={shots}", f"-Dapk={apk}",
+            subprocess.run([*jvm, f"-DthemeZip={preview_archive}", f"-Dshots={shots}", f"-Dapk={apk}",
                             f"-Dicons={res / 'assets/f510s_icons'}", "-Drobolectric.offline=true",
                             f"-Drobolectric.dependency.dir={deps}", "-Xmx1536m", "-cp", runtime_cp,
                             "org.junit.runner.JUnitCore", "local.ImportSmoke"], cwd=stage, check=True)
-            need_file(shots / "roundtrip.wctheme.zip")
+            roundtrip = need_file(shots / "roundtrip.wctheme.zip")
+            if posters:
+                roundtrip.rename(shots / "poster-only-roundtrip.wctheme.zip")
             frames = list(shots.glob("*.png"))
             require(len(frames) >= 16, "测试未生成完整的双车型截图")
             for item in shots.iterdir():
@@ -153,7 +186,8 @@ def render(args):
         if out.is_dir() and not any(out.iterdir()):
             out.rmdir()
         raise
-    print(f"渲染通过 · {len(frames)} 张截图及重新导出的主题包 · {out}")
+    summary = "封面副本，未测试视频解码" if posters else "重新导出的主题包"
+    print(f"渲染通过 · {len(frames)} 张截图及{summary} · {out}")
 
 
 def main():

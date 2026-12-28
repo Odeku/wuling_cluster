@@ -103,7 +103,7 @@ def verify_scene(layout, w, h, title, asset, notes, draft=False):
         key = n["id"]
         require(len(lineage) < 32, f"{key} 层级超过 32 或存在循环")
         misplaced = set(n) & {"x", "y", "width", "height", "anchor", "binding", "page", "pageFilter", "condition", "opacity",
-                              "format", "component", "lampKey", "source", "fontSize", "colorDark", "colorLight"}
+                              "format", "component", "lampKey", "source", "fontSize", "colorDark", "colorLight", "wallpaper"}
         require(not misplaced, f"{key} 节点根部有无效字段 {sorted(misplaced)}，请检查 transform 与 components")
         t = n["transform"]
         x, y = [bounded(t[k], -16384, 16384, key + "." + k) for k in ("x", "y")]
@@ -224,6 +224,14 @@ def verify_scene(layout, w, h, title, asset, notes, draft=False):
         for field in ("assetDark", "assetLight", "fontPath"):
             if d.get(field):
                 asset(d[field], "fonts" if field == "fontPath" else "assets")
+        if "wallpaper" in d:
+            import wallpaper
+            require(kind == "BACKGROUND" or inst == "NAV_BACKDROP", f"{key} 壁纸只能添加到背景或官方导航背景")
+            require(width*height <= 2_097_152, f"{key} 壁纸区域超过 2097152 像素")
+            if w != 1280 and not draft:
+                projected = [max(1, int(f32(v*f32(1280/w)))) for v in (width, height)]
+                require(projected[0]*projected[1] <= 2_097_152, f"{key} 投影后壁纸面积超限")
+            wallpaper.check(d["wallpaper"], key, asset, draft)
         if inst == "CAR":
             params = d.get("params")
             if isinstance(params, dict) and not params.get("source") and set(params) & {"body","doors","lights","combinations"}:

@@ -9,12 +9,17 @@
 3. 参考环境为 JDK 21、Android SDK platform 34、Gradle 8.11.1 和 Gradle 缓存中的 Kotlin 标准库 1.9.24。脚本读取 `JAVA_HOME`、`ANDROID_HOME` 或 `ANDROID_SDK_ROOT`、`GRADLE_USER_HOME`、`GRADLE_HOME`。也可传 `--jdk`、`--sdk`、`--gradle-user-home`、`--gradle-home`。Windows 的原生绘图库需要短且只含 ASCII 的临时路径，必要时传 `--temp-root` 指向这样的已有目录。
 4. `--deps` 指向已有的 Robolectric 缓存目录。根部要有 `android-all-instrumented-14-robolectric-10818077-i6.jar`。其 `lib/` 下需有 Robolectric 4.12.2、JUnit 4.13.2 及传递依赖、原生绘图库，并包含从 AndroidX 的 monitor 1.6.1 和 espresso-idling-resource 3.5.1 两个 AAR 取出的 `classes.jar`，分别命名为 `monitor-1.6.1.jar` 和 `espresso-idling-resource-3.5.1.jar`。技能包不附带这些二进制文件。
 
+## 视频封面预览
+
+Robolectric 没有车机的硬件解码器。含 MP4 的 ZIP 先按原始清单、素材与视频头校验。脚本再单独生成临时封面副本，保留同样的裁剪和调色规则，用它进行模拟导入、导出和截图。回读文件名为 `poster-only-roundtrip.wctheme.zip`，不可用它替换原始动态主题。此项不验证 App 的 MP4 导入、循环、掉帧、回退和真实硬件解码。
+
 ## 运行并检查
 
 将 `$scripts` 指向技能的 `scripts` 目录，`$android` 与 `$deps` 对应前述路径。输出目录必须尚不存在。
 
 ```powershell
 python -B "$scripts/render_theme.py" work/preview.wctheme.zip work/shots --android-root "$android" --deps "$deps"
+# 原始包含 MP4 时请使用 work/shots/poster-only-roundtrip.wctheme.zip
 python -B "$scripts/wctheme.py" check work/shots/roundtrip.wctheme.zip
 ```
 

@@ -57,15 +57,35 @@ fun newThemeId() = "custom_" + UUID.randomUUID().toString()
 internal val themeImageExtensions = setOf("png", "webp", "jpg", "jpeg")
 
 internal fun ThemeWidget.imagePaths() =
-    listOf(assetDark, assetLight).filter { it.isNotBlank() } + carSkin?.paths.orEmpty()
+    listOf(assetDark, assetLight).filter { it.isNotBlank() } + carSkin?.paths.orEmpty() +
+        wallpaper?.styles.orEmpty().mapNotNull {
+            when (it.kind) {
+                "image" -> it.asset
+                "video" -> it.poster
+                else -> null
+            }?.takeIf(String::isNotBlank)
+        }
 
-fun ThemePackage.assets() = widgets.flatMap { it.imagePaths() + it.fontPath }.filter { it.isNotBlank() }.distinct()
+fun ThemePackage.assets() = widgets.flatMap { w ->
+    w.imagePaths() + w.fontPath + w.wallpaper?.styles.orEmpty()
+        .filter { it.kind == "video" }.map { it.asset }
+}.filter { it.isNotBlank() }.distinct()
+
+/** The layout codec stays V2. Mark new effects so older readers cannot silently skip them. */
+private fun ThemePackage.portableManifest(): ThemeManifest {
+    require(manifest.minRuntime in 1..3) { "不支持主题运行时 ${manifest.minRuntime}" }
+    val needsWallpaper = widgets.any { it.wallpaper != null } || manifest.variants.keys.any { id ->
+        variant(id).widgets.any { it.wallpaper != null }
+    }
+    return manifest.copy(schemaVersion = 2, minRuntime = if (needsWallpaper) 3 else 2)
+}
 
 /** Same archive codec for the Android repository and host-side compatibility tests. */
 class ThemeArchive(
     private val root: File,
     private val inspect: (File) -> Unit = {},
     private val carImageSize: ((File) -> Pair<Int, Int>)? = null,
+    private val videoDuration: ((File) -> Long)? = null,
 ) {
     constructor(root: File, inspect: (File) -> Unit) : this(root, inspect, null)
 
@@ -93,7 +113,8 @@ class ThemeArchive(
         return pkg
     }
 
-    fun save(pkg: ThemePackage): ThemePackage {
+    fun save(document: ThemePackage): ThemePackage {
+        val pkg = document.copy(manifest = document.portableManifest())
         val dir = root.child(pkg.manifest.id)
         require(!pkg.manifest.builtIn && dir.canonicalPath == File(pkg.rootDirPath).canonicalPath)
         pkg.scene
@@ -117,16 +138,26 @@ class ThemeArchive(
 
     fun checkResources(pkg: ThemePackage, verify: (File) -> Unit = inspect) {
         val base = File(pkg.rootDirPath)
+        val durations = mutableMapOf<String, Long>()
         pkg.widgets.forEach { w ->
+            for (s in w.wallpaper?.styles.orEmpty()) {
+                if (s.kind == "image") require(s.asset.isNotBlank()) { "${w.label} 请选择壁纸图片" }
+                if (s.kind != "video") continue
+                require(s.asset.isNotBlank() && s.poster.isNotBlank()) { "${w.label} 请选择视频和封面" }
+                videoDuration?.let { duration ->
+                    val ms = durations.getOrPut(s.asset) { duration(base.child(s.asset)) }
+                    require(s.startMs < ms && s.endMs <= ms) { "${w.label} 壁纸裁剪范围超出视频时长" }
+                }
+            }
             require(w.fontPath.isEmpty() || w.fontPath.startsWith("fonts/")) { "字体引用无效" }
-            require(w.imagePaths().all { it.startsWith("assets/") }) { "图片引用无效" }
+            require(w.imagePaths().all(::isThemeImage)) { "图片引用无效" }
             require(w.carSkin?.needsBody != true) { "${w.label} 请选择自定义车身底图" }
         }
         pkg.assets().forEach { path ->
             require(isAsset(path)) { "不支持的素材路径 $path" }
             val file = base.child(path)
             require(file.isFile) { "缺少资源 $path" }
-            verify(file)
+            if (videoDuration == null || !isWallpaperVideo(path)) verify(file)
         }
         carImageSize?.let { measure ->
             val sizes = mutableMapOf<String, Pair<Int, Int>>()
@@ -139,8 +170,7 @@ class ThemeArchive(
     private fun isAsset(path: String) =
         (path.startsWith("fonts/") &&
             path.substringAfterLast('.').lowercase() in listOf("ttf", "otf")) ||
-            (path.startsWith("assets/") &&
-                path.substringAfterLast('.').lowercase() in themeImageExtensions)
+            isThemeImage(path) || isWallpaperVideo(path)
 
     fun importZip(src: InputStream): ThemePackage {
         val dir = Files.createTempDirectory(root.toPath(), ".import-").toFile()
@@ -195,7 +225,7 @@ class ThemeArchive(
                 } ?: newThemeId()
             val dest = root.child(id)
             val prepared =
-                pkg.copy(manifest = pkg.manifest.copy(id = id, schemaVersion = 2, minRuntime = 2))
+                pkg.copy(manifest = pkg.portableManifest().copy(id = id))
             val doc =
                 JSONObject()
                     .put("manifest", prepared.manifest.toJson())
@@ -226,14 +256,26 @@ class ThemeArchive(
 
     fun exportZip(pkg: ThemePackage, output: OutputStream, preview: ByteArray? = null) {
         val files = resources(pkg)
-        require(files.size <= 1020 && files.values.sumOf { it.length() } < 88L * 1024 * 1024)
+        val resourceBytes = files.values.sumOf { it.length() }
+        require(files.size <= 1020 && resourceBytes < 88L * 1024 * 1024) { "主题资源过多或总量达到 88 MiB" }
+        // Mirror import limits. Long lists of wallpaper conditions can exceed the layout
+        // limit even when the referenced assets are shared by every node.
+        fun checkSize(path: String, size: Long) {
+            val limit = if (path.endsWith(".json")) 4 else 16
+            require(size <= limit.toLong() * 1024 * 1024) { "$path 超过 $limit MiB" }
+        }
+        for ((path, file) in files) checkSize(path, file.length())
+        var remaining = 96L * 1024 * 1024 - resourceBytes
         ZipOutputStream(output.buffered()).use { zip ->
             fun write(name: String, bytes: ByteArray) {
+                checkSize(name, bytes.size.toLong())
+                remaining -= bytes.size
+                require(remaining >= 0) { "主题解压总量超过 96 MiB" }
                 zip.putNextEntry(ZipEntry(name))
                 zip.write(bytes)
                 zip.closeEntry()
             }
-            write("manifest.json", pkg.manifest.toJson().toString(2).toByteArray())
+            write("manifest.json", pkg.portableManifest().toJson().toString(2).toByteArray())
             write("layout.json", pkg.toLayoutJson().toString().toByteArray())
             val entries = JSONArray()
             files.forEach { (path, file) ->

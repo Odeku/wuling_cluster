@@ -247,7 +247,7 @@ class Scene(val theme: ThemePackage) {
 
     init {
         val m = theme.manifest
-        require(m.width in 32..4096 && m.height in 32..2160 && m.minRuntime <= 2)
+        require(m.width in 32..4096 && m.height in 32..2160 && m.minRuntime <= 3)
         require(nodes.size == theme.widgets.size && "" !in nodes && nodes.size <= 1000) {
             "节点标识重复或数量超限"
         }
@@ -255,6 +255,8 @@ class Scene(val theme: ThemePackage) {
             for (n in children[parent?.id.orEmpty()].orEmpty()) {
                 require(
                     (n.type == WidgetType.INSTRUMENT) == (n.component != null) &&
+                        (n.wallpaper == null || n.type == WidgetType.BACKGROUND ||
+                            n.component == ClusterComponent.NAV_BACKDROP) &&
                         path.size < 32 &&
                         n.width in 1..8192 &&
                         n.height in 1..8192 &&
@@ -276,6 +278,9 @@ class Scene(val theme: ThemePackage) {
                         n.borderWidth in 0f..64f
                 ) {
                     "节点属性无效：${n.label}"
+                }
+                require(n.wallpaper == null || n.width.toLong() * n.height <= 2_097_152) {
+                    "${n.label} 壁纸区域不能超过 2097152 像素"
                 }
                 val w =
                     n.copy(

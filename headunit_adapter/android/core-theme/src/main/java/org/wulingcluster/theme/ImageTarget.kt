@@ -32,8 +32,15 @@ internal class ImageTarget {
 }
 
 internal fun ThemeWidget.indexImageTargets(targets: MutableMap<String, ImageTarget>) {
-    for (path in imagePaths()) {
-        targets.getOrPut(path) { ImageTarget() }
-            .include(width, height, carLayer = path != assetLight && path != assetDark)
+    val styles = wallpaper?.styles.orEmpty()
+    for (path in imagePaths().distinct()) {
+        val target = targets.getOrPut(path) { ImageTarget() }
+        target.include(width, height, carLayer = carSkin != null && path != assetLight && path != assetDark)
+        // Original-size centering must use the same pixels as the editor, even in a small panel.
+        for (s in styles) {
+            if (s.asset != path && s.poster != path) continue
+            if (s.fit == "center") target.include(4096, 4096)
+            else target.include((width * s.zoom).toInt(), (height * s.zoom).toInt())
+        }
     }
 }

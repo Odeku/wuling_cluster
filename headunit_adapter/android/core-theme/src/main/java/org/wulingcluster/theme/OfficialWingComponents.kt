@@ -23,6 +23,7 @@ internal class OfficialWingComponents {
         dateText: String,
         icons: ClusterIconProvider?,
         lampsOnly: Boolean = false,
+        decorationsOnly: Boolean = false,
     ): SafetyRenderResult? {
         val area = when (kind) {
             ClusterComponent.NAV_LEFT_WING -> L31Regions.leftWing
@@ -44,7 +45,7 @@ internal class OfficialWingComponents {
             canvas.translate(-area.left.toFloat(), -area.top.toFloat())
             if (!canvas.clipRect(area.left, area.top, area.right, area.bottom)) return null
             when (kind) {
-                ClusterComponent.NAV_BACKDROP -> wing.drawComponentBackdrop(canvas, state, prefs, elapsedMs)
+                ClusterComponent.NAV_BACKDROP -> wing.drawComponentBackdrop(canvas, state, prefs, elapsedMs, decorationsOnly)
                 ClusterComponent.NAV_TOP_BAR -> return wing.drawTopBar(
                     canvas, state, prefs, icons, elapsedMs,
                     drawOpaqueBackground = false, fixedDateText = dateText.takeIf { it.isNotBlank() },

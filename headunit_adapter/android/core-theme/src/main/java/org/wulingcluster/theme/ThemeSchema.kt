@@ -81,6 +81,8 @@ data class ThemeWidget(
     val borderColorLight: String = "#000000",
     val borderOpacity: Int = 20,
     val borderWidth: Float = 0f,
+    /** 本地壁纸样式。缺省时完整保留旧版背景和图片适配行为。 */
+    val wallpaper: Wallpaper? = null,
 ) {
     /** 解析一次复用：热路径不重复解析 JSON。 */
     val paramsValue: ThemeVisualParams by lazy(LazyThreadSafetyMode.NONE) { ThemeVisualParams(params) }
@@ -137,6 +139,7 @@ data class ThemeWidget(
                 put("params", parsed ?: params)
             }
             if (dynamic.isNotBlank()) put("dynamic", dynamic)
+            wallpaper?.let { put("wallpaper", it.toJson()) }
             if (borderWidth > 0f) {
                 put("borderColorDark", borderColorDark)
                 put("borderColorLight", borderColorLight)
@@ -203,6 +206,7 @@ data class ThemeWidget(
                 visual = o.optString("visual", ""),
                 params = rawParams(o.opt("params")),
                 dynamic = o.optString("dynamic", ""),
+                wallpaper = if (o.has("wallpaper")) Wallpaper.fromJson(o.getJSONObject("wallpaper")) else null,
                 borderColorDark = o.optString("borderColorDark", "#FFFFFF"),
                 borderColorLight = o.optString("borderColorLight", "#000000"),
                 borderOpacity = o.optInt("borderOpacity", 20),
@@ -280,7 +284,10 @@ data class ThemePackage(
 ) {
     val scene by lazy { Scene(this) }
     val components by lazy { widgets.mapNotNull { it.component }.toSet() }
-    val usesNavigationWidgets by lazy { components.any { it.group == ComponentGroup.NAV } }
+    val usesNavigationWidgets by lazy {
+        components.any { it.group == ComponentGroup.NAV } ||
+            widgets.any { w -> w.wallpaper?.rules?.any { it.whenKey.substringBefore('+') == "navigation" } == true }
+    }
     val usesNavBay by lazy { ClusterComponent.NAV_BAY in components }
     val usesOfficialWidgets by lazy { components.any { it.isOfficialWing || it.isOfficialRoad } }
     val usesRoadWidgets by lazy { components.any { it.usesRoad } }

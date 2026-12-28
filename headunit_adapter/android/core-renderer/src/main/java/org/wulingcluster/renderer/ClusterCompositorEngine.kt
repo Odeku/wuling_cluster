@@ -44,6 +44,7 @@ import org.wulingcluster.theme.SafetyRenderResult
 import org.wulingcluster.theme.ThemeCanvasRenderer
 import org.wulingcluster.theme.ThemeMediaState
 import org.wulingcluster.theme.ThemePackage
+import org.wulingcluster.theme.WallpaperPlayback
 import org.wulingcluster.theme.ThemePages
 
 /** One worker owns both live and full-frame rendering. Session policy lives in the vehicle adapter. */
@@ -590,6 +591,7 @@ class ClusterCompositorEngine(
         }
 
         private fun releaseIdle() {
+            wallpaper.close()
             invalidateOutput()
             writer?.close()
             writer = null
@@ -631,6 +633,11 @@ class ClusterCompositorEngine(
         private var submitted: FrameTicket? = null
         @Volatile private var outputEpoch = 0L
         private val load = AdaptiveRenderLoad()
+        private val wallpaper = WallpaperPlayback()
+        private var wallpaperWindow = RenderStats()
+        private var nextWallpaperLog = 0L
+        private var loggedWallpaperLimit = -1
+        private var loggedWallpaperTier = -1
         private val pacing = ReceiverPacing()
         private var lastEvaluated: VehicleSample? = null
         private var earliestFrame = 0L
@@ -746,6 +753,7 @@ class ClusterCompositorEngine(
                             confirmedHz = confirmed * 1000f / measured.windowMs.coerceAtLeast(1),
                         )
                         stats.loadTier = load.observe(window)
+                        wallpaperWindow = window
                         onStats(window.copy(loadTier = stats.loadTier))
                     }
                     val expiry = videoManager.expireStalledLayers(now)
@@ -806,6 +814,7 @@ class ClusterCompositorEngine(
                 nextPreview = 0L
             }
             if (!sending && !previewWanted) {
+                wallpaper.close()
                 // Keep buffers across a short reconnect, never indefinitely in an idle service.
                 if (
                     idleAt == Long.MAX_VALUE &&
@@ -885,6 +894,7 @@ class ClusterCompositorEngine(
                 return next
             }
 
+            val criticalEdge = sample?.criticalKey != lastEvaluated?.criticalKey
             lastEvaluated = sample
             if (full != null && !procedural) {
                 if (live?.theme !== full) {
@@ -892,6 +902,7 @@ class ClusterCompositorEngine(
                     live = LiveScene(full)
                 }
             } else if (live != null) {
+                wallpaper.close()
                 renderer.clearCache()
                 live = null
             }
@@ -1165,6 +1176,28 @@ class ClusterCompositorEngine(
                     allowSimSpeed = allowSimSpeed, allowOfflineFallback = allowOfflineFallback,
                     advanceMotion = now >= nextMotion,
                 ) == true
+                val wallpaperLimit = if (trim) 0 else load.wallpaperFps(
+                    now, if (sending) pacing.fps(targetFps) else 10,
+                    inBackoff, jpegBudgetController.currentConsecutiveFailures(),
+                    jpegBudgetController.currentEffectiveQuality() < jpegBudgetController.currentBaseQuality(),
+                )
+                val wallpaperChanged = wallpaper.update(
+                    scene, now, wallpaperLimit, tier = load.tier,
+                    defer = criticalEdge || blinkDue,
+                )
+                if (!wallpaper.hasVideo) loggedWallpaperLimit = -1
+                else if (now >= nextWallpaperLog &&
+                    (loggedWallpaperLimit != wallpaperLimit || loggedWallpaperTier != load.tier)) {
+                    val window = wallpaperWindow
+                    val reason = if (trim) "memory-trim" else load.wallpaperReason
+                    android.util.Log.i("Wallpaper", "tier=${load.tier} limit=$wallpaperLimit " +
+                        "reason=$reason cpu=${window.cpuPercent.toInt()}% p95=${window.frameP95Ms}ms " +
+                        "write=${window.longestWriteMs.toInt()}ms ack=${window.delivery.ackP95Ms}ms " +
+                        "retry=${window.retries} gc=${window.gcCount}")
+                    loggedWallpaperLimit = wallpaperLimit
+                    loggedWallpaperTier = load.tier
+                    nextWallpaperLog = now + 1_000L
+                }
                 val safetyEnabled = scene != null && barEnabled && !scene.officialTopVisible
                 val safetyTopBarKey =
                     if (safetyEnabled) {
@@ -1181,7 +1214,7 @@ class ClusterCompositorEngine(
                 val barBlinkDue = lastBlinkDeadlineMs?.let { now >= it } == true
                 val safetyTopBarDirty = safetyEnabled && (safetyTopBarChanged || barBlinkDue)
                 val needDraw =
-                    changed ||
+                    wallpaperChanged || changed ||
                         reset ||
                         restorePreview ||
                         lastSafety != safety ||
@@ -1323,7 +1356,8 @@ class ClusterCompositorEngine(
             if ((procedural && stats.rendered) || (scene?.needsMotionFrames == true && now >= nextMotion)) {
                 nextMotion = now + motionInterval
             }
-            var next = scene?.nextBlink ?: Long.MAX_VALUE
+            var next = minOf(scene?.nextBlink ?: Long.MAX_VALUE, wallpaper.next,
+                scene?.nextWallpaperChange ?: Long.MAX_VALUE)
             if (scene?.needsMotionFrames == true) next = minOf(next, maxOf(now + 1L, nextMotion))
             // Bridge versions may change without a vehicle packet. Polling metadata never forces a paint.
             if (musicBound && lastBoundMusicSource != null) next = minOf(next, now + load.musicMs)

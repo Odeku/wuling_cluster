@@ -51,6 +51,7 @@ def safe(name, directory=False):
     ext = Path(name).suffix.lower()
     require(name in ROOTS or (name.startswith("variants/") and name.endswith(".json")) or
             (name.startswith("assets/") and ext in (".png", ".jpg", ".jpeg", ".webp")) or
+            (name.startswith("videos/") and ext == ".mp4") or
             (name.startswith("fonts/") and ext in (".ttf", ".otf")), f"包中无法使用 {name}")
     return (4 if name.endswith(".json") else 16) * M
 
@@ -76,6 +77,9 @@ def read_zip(path):
 
 
 def inspect_asset(name, raw):
+    if name.startswith("videos/"):
+        from wallpaper import inspect_video
+        return inspect_video(name, raw)
     if name.startswith("fonts/"):
         require(len(raw) > 12 and raw[:4] in (b"\x00\x01\x00\x00",b"OTTO",b"true"), f"字体格式错误 {name}")
         count = int.from_bytes(raw[4:6],"big")
@@ -131,7 +135,7 @@ def validate(path, preview=None, *, draft=False, overlay=None):
     manifest = parse(read("manifest.json"))
     ident = manifest["id"]
     require(re.fullmatch(r"[A-Za-z0-9_-]{1,128}",ident) and manifest["name"].strip(), "主题 ID 或名称错误")
-    require(manifest["schemaVersion"] == 2 and manifest.get("minRuntime",1) in (1,2), "仅支持 V2，minRuntime 最高 2")
+    require(manifest["schemaVersion"] == 2 and manifest.get("minRuntime",1) in (1,2,3), "仅支持 V2，minRuntime 最高 3")
     if ident.startswith("preset_") or ident in RESERVED:
         notes.append("内置 ID 会被应用重命名。新主题建议换用独立 ID")
     needs = manifest.get("requiredSignals",[])
@@ -139,14 +143,25 @@ def validate(path, preview=None, *, draft=False, overlay=None):
             "requiredSignals 包含未知信号，查 list signals")
     main = parse(read("layout.json"))
     scene = verify_scene(main, manifest["width"], manifest["height"], "主布局", asset, notes, draft)
+    def has_wallpaper(doc):
+        return any("wallpaper" in c for n in doc["nodes"] for c in n["components"])
+    needs_wallpaper = has_wallpaper(main)
     variants = manifest.get("variants",{})
     for target, key in variants.items():
         require(key.startswith("variants/") and key.endswith(".json"), f"变体路径错误 {key}")
         if target not in {"MULTI_XG10","F510C","F510S","ICV224_XG10"}:
             notes.append(f"当前车型档案可能无法匹配 {target}")
         variant = parse(read(key))
+        needs_wallpaper |= has_wallpaper(variant)
         verify_scene(variant,variant["width"],variant["height"],target,asset,notes,draft)
 
+    if needs_wallpaper and manifest.get("minRuntime", 1) < 3:
+        require(data is None, "壁纸主题的 minRuntime 须为 3")
+        manifest["minRuntime"] = 3
+        files["manifest.json"] = encode(manifest)
+        notes.append("打包时将壁纸主题 minRuntime 提升为 3，布局保持 V2")
+    if any(key.startswith("videos/") for key in sizes):
+        notes.append("仅校验 MP4 结构、尺寸与时长，解码及播放需使用新版 App 确认")
     for key in sorted(set(sizes) | set(variants.values())):
         raw = files[key]
         resources.append(dict(id=key,path=key,type=key.split("/")[0],size=len(raw),sha256=hashlib.sha256(raw).hexdigest()))
@@ -167,7 +182,7 @@ def validate(path, preview=None, *, draft=False, overlay=None):
         if extras:
             notes.append(f"{len(extras)} 个文件未被引用，解包保留，重新打包将略过")
             for key in extras:
-                if key.startswith(("assets/","fonts/")):
+                if key.startswith(("assets/","fonts/","videos/")):
                     inspect_asset(key,data[key])
     else:
         files["resources.json"]=encode({"resources":resources})
@@ -294,7 +309,13 @@ def update(args):
     original = dest.read_bytes()
     doc = parse(original)
     assets = {}
-    if args.command == "skin":
+    if args.command == "wallpaper":
+        import wallpaper
+        n = next((n for n in doc["nodes"] if n["id"] == args.id), None)
+        require(n, f"找不到节点 {args.id}")
+        assets = wallpaper.update(studio.drawing(n), args)
+        ids = [n["id"]]
+    elif args.command == "skin":
         from skin_import import read_skin
         n = next((n for n in doc["nodes"] if n["id"] == args.id), None)
         require(n and studio.drawing(n).get("component")=="CAR", "请指定独立 CAR 节点的 ID")
@@ -317,7 +338,7 @@ def update(args):
     try:
         for name, data in assets.items():
             target = root/name
-            require(root in target.resolve().parents, "车模路径越界")
+            require(root in target.resolve().parents, "素材路径越界")
             target.parent.mkdir(parents=True, exist_ok=True)
             with target.open("xb") as f:
                 created.append(target)
@@ -349,13 +370,18 @@ def main():
     p.add_argument("kind",choices=("components","basic","instruments","presets","signals","numeric","conditions","lamps"))
     p.add_argument("query",nargs="?",default="")
     for name, help_text in (("node","打印单节点，车速组打印三个节点的数组"),("add","在工作目录添加节点"),
-                            ("edit","编辑或替换现有节点"),("skin","给独立 CAR 节点导入整套车模 ZIP")):
+                            ("edit","编辑或替换现有节点"),("skin","给独立 CAR 节点导入整套车模 ZIP"),
+                            ("wallpaper","设置背景图片、视频、压暗与联动条件")):
         p=cmds.add_parser(name,help=help_text)
         if name!="node":
             p.add_argument("directory", type=Path)
             p.add_argument("--variant", help="目标变体 ID，默认只改主布局")
-        if name in ("edit","skin"):
+        if name in ("edit","skin","wallpaper"):
             p.add_argument("id")
+            if name=="wallpaper":
+                import wallpaper
+                wallpaper.options(p)
+                continue
             if name=="skin":
                 p.add_argument("zip",type=Path)
                 continue
@@ -382,7 +408,7 @@ def main():
     elif args.command=="node":
         nodes=studio.create(args)
         print(encode(nodes[0] if len(nodes)==1 else nodes).decode("utf-8"),end="")
-    elif args.command in ("add","edit","skin"):
+    elif args.command in ("add","edit","skin","wallpaper"):
         update(args)
     elif args.command=="check":
         _,rows=validate(args.path,draft=args.draft)
