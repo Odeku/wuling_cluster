@@ -534,6 +534,8 @@ class ClusterStateMachine:
         if "lamps" in data and isinstance(data["lamps"], dict):
             for k, val in data["lamps"].items():
                 v.lamps[k] = bool(val)
+        if "car_body" in data:
+            v.update_body(data["car_body"])
         if "boot_anim_sec" in data:
             self.boot_anim_sec = max(0.0, min(15.0, float(data["boot_anim_sec"])))
         if "splash_sec" in data:

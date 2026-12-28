@@ -79,6 +79,7 @@
         if (msg.type === "init") {
           state.lamps = msg.lamps || [];
           renderLampCatalog();
+          renderBodyCatalog(msg.body_parts || []);
           const box = document.getElementById("log-box");
           box.innerHTML = "";
           (msg.logs || []).forEach(appendLog);
@@ -119,6 +120,24 @@
   }
 
   // ==================== UI 绑定与状态同步 ====================
+
+  function renderBodyCatalog(parts) {
+    const root = document.getElementById("body-parts");
+    document.getElementById("body-card").hidden = !parts.length;
+    root.replaceChildren();
+    const update = car_body => postAction({ action: "update_vehicle", fields: { car_body } });
+    for (const { key, label, bit } of parts) {
+      const button = document.createElement("button");
+      button.className = "lamp-chip info";
+      button.dataset.body = key;
+      button.title = `pkt10[+0x10] bit ${bit}`;
+      button.textContent = label;
+      button.onclick = () => update({ [key]: !state.sim.vehicle.car_body[key] });
+      root.appendChild(button);
+    }
+    document.getElementById("body-clear").onclick = () => update(Object.fromEntries(parts.map(p => [p.key, false])));
+    document.getElementById("body-follow").onclick = () => update(null);
+  }
 
   function renderLampCatalog() {
     const root = document.getElementById("lamp-groups");
@@ -216,10 +235,20 @@
 
     // Lamp chips & words
     document.getElementById("lbl-lamp-words").textContent = `W1=${v.lamp_word1} W2=${v.lamp_word2}`;
-    document.querySelectorAll(".lamp-chip").forEach((chip) => {
+    document.querySelectorAll("[data-lamp-key]").forEach((chip) => {
       const on = Boolean(v.lamps && v.lamps[chip.dataset.lampKey]);
       chip.classList.toggle("on", on);
     });
+
+    if (v.car_body) {
+      document.getElementById("body-word").textContent =
+        `${v.car_body_manual ? "独立控制" : "跟随指示灯"} · ${v.car_body_word}`;
+      document.querySelectorAll("#body-parts button").forEach(button => {
+        const on = Boolean(v.car_body[button.dataset.body]);
+        button.classList.toggle("on", on);
+        button.setAttribute("aria-pressed", String(on));
+      });
+    }
 
     // Bottom stats
     document.getElementById("lbl-frames").textContent = `解码帧: ${sim.decoded_frames} · 错误帧: ${sim.err_frames}`;

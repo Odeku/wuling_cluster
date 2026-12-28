@@ -23,6 +23,7 @@ F510S_LAMPS: List[LampDef] = [
     # 灯光
     LampDef("side_marker", "示廓灯", 1, 1, "灯光", "green", "示廓"),
     LampDef("low_beam", "近光灯", 1, 2, "灯光", "green", "近光"),
+    LampDef("high_beam", "远光灯", 1, 3, "灯光", "info", "远光"),
     LampDef("rear_fog", "后雾灯", 1, 4, "灯光", "warn", "后雾"),
     LampDef("front_fog", "前雾灯", 1, 5, "灯光", "green", "前雾"),
     LampDef("turn_left", "左转向灯", 1, 6, "灯光", "green", "◀"),
@@ -70,6 +71,24 @@ F510S_LAMPS: List[LampDef] = [
 ]
 
 LAMP_BY_KEY: Dict[str, LampDef] = {lamp.key: lamp for lamp in F510S_LAMPS}
+
+# pkt10[0x10..0x11] 与 Android NavCarSignals 一致。最后一列仅用于模拟联动。
+# 单独控制车模时不改变仪表告警位，也不由挡位或制动故障推算车灯。
+BODY_PARTS = {
+    "front_left": ("左前门", 0, "door_open"),
+    "front_right": ("右前门", 1, None),
+    "rear_left": ("左后门", 2, None),
+    "rear_right": ("右后门", 3, None),
+    "tail": ("尾门", 5, "trunk_open"),
+    "low_beam": ("近光灯", 6, "low_beam"),
+    "high_beam": ("远光灯", 7, "high_beam"),
+    "turn_left": ("左转向", 8, "turn_left"),
+    "turn_right": ("右转向", 9, "turn_right"),
+    "position": ("示宽灯", 10, "side_marker"),
+    "rear_fog": ("后雾灯", 12, "rear_fog"),
+    "brake": ("刹车灯", 13, None),
+    "reverse": ("倒车灯", 15, None),
+}
 
 F510S_PAGE_CYCLE = [0, 1, 2, 4, 5]
 F510S_PAGE_TITLES = {
@@ -125,6 +144,30 @@ class F510SVehicleModel:
         }
     )
 
+    car_body: Dict[str, bool] | None = None
+
+    @staticmethod
+    def body_catalog() -> List[dict]:
+        return [{"key": key, "label": title, "bit": bit} for key, (title, bit, _) in BODY_PARTS.items()]
+
+    def body_states(self) -> Dict[str, bool]:
+        if self.car_body is not None:
+            return self.car_body.copy()
+        return {key: bool(lamp and self.lamps.get(lamp)) for key, (_, _, lamp) in BODY_PARTS.items()}
+
+    def update_body(self, values: dict | None) -> None:
+        if values is None:
+            self.car_body = None
+            return
+        if not isinstance(values, dict) or any(
+            key not in BODY_PARTS or not isinstance(on, bool) for key, on in values.items()
+        ):
+            raise ValueError("car_body 需要有效的车模部件名和布尔开关")
+        self.car_body = {**self.body_states(), **values}
+
+    def body_word(self) -> int:
+        return sum(1 << BODY_PARTS[key][1] for key, on in self.body_states().items() if on)
+
     def get_lamp_words(self) -> tuple[int, int]:
         w1 = 0
         w2 = 0
@@ -148,19 +191,7 @@ class F510SVehicleModel:
         struct.pack_into("<I", buf, 0x08, w1)
         struct.pack_into("<I", buf, 0x0C, w2)
 
-        # +0x10 四车门/外部灯光汇总位（同步常用位）
-        ext = 0
-        if self.lamps.get("door_open"):
-            ext |= 0x01
-        if self.lamps.get("trunk_open"):
-            ext |= 0x10
-        if self.lamps.get("low_beam"):
-            ext |= 0x100
-        if self.lamps.get("turn_left"):
-            ext |= 0x400
-        if self.lamps.get("turn_right"):
-            ext |= 0x800
-        struct.pack_into("<I", buf, 0x10, ext)
+        struct.pack_into("<H", buf, 0x10, self.body_word())
 
         struct.pack_into("<I", buf, 0x14, max(0, int(self.odo_km)) & 0xFFFFFFFF)
         struct.pack_into("<I", buf, 0x18, max(0, int(round(self.trip_km * 10))) & 0xFFFFFFFF)
@@ -257,6 +288,9 @@ class F510SVehicleModel:
             "lamps": {lamp.key: bool(self.lamps.get(lamp.key, False)) for lamp in F510S_LAMPS},
             "lamp_word1": f"0x{w1:08X}",
             "lamp_word2": f"0x{w2:08X}",
+            "car_body": self.body_states(),
+            "car_body_word": f"0x{self.body_word():04X}",
+            "car_body_manual": self.car_body is not None,
         }
 
     @staticmethod

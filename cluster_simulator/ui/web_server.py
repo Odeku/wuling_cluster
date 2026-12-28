@@ -191,7 +191,10 @@ class SimulatorWebServer:
         elif action == "gesture_burst":
             asyncio.create_task(self.sm.trigger_gesture_burst())
         elif action == "update_vehicle":
-            self.sm.update_vehicle_fields(body.get("fields", body))
+            try:
+                self.sm.update_vehicle_fields(body.get("fields", body))
+            except (TypeError, ValueError) as exc:
+                return {"ok": False, "error": str(exc)}
         elif action == "preset":
             self.sm.apply_preset(str(body.get("preset", "")))
         else:
@@ -248,6 +251,7 @@ class SimulatorWebServer:
                 data = {
                     "state": self.sm.snapshot_dict(),
                     "lamps": self.sm.vehicle.lamp_catalog(),
+                    "body_parts": self.sm.vehicle.body_catalog(),
                     "logs": self.sm.recent_logs(),
                     "local_skins": _available_local_skins(),
                 }
@@ -336,6 +340,7 @@ class SimulatorWebServer:
                 "type": "init",
                 "state": self.sm.snapshot_dict(),
                 "lamps": self.sm.vehicle.lamp_catalog(),
+                "body_parts": self.sm.vehicle.body_catalog(),
                 "logs": self.sm.recent_logs(),
                 "local_skins": _available_local_skins(),
             },
