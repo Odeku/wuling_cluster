@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""可选的离线 Android 渲染测试。仅使用受信任的已编译工程和本地依赖。"""
+import argparse
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+HERE = Path(__file__).resolve().parent
+MODULES = ("core-theme", "cluster-sdk", "core-protocol", "theme-visual-nav-fullbleed")
+RESOURCES = ("org/wulingcluster/theme/", "assets/f510s_icons/")
+ANDROID_ALL = "android-all-instrumented-14-robolectric-10818077-i6.jar"
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def location(value, option):
+    require(value, f"请指定 {option}")
+    return Path(value).expanduser().resolve()
+
+
+def need_file(path):
+    require(path.is_file(), f"找不到文件 {path}")
+    return path
+
+
+def classpath(*parts):
+    require(all(os.pathsep not in str(p) for p in parts),
+            f"Java 类路径中的目录名不能包含 {os.pathsep!r}")
+    return os.pathsep.join(map(str, parts))
+
+
+def kotlin(args):
+    cache = location(args.gradle_user_home, "--gradle-user-home")
+    if args.gradle_home:
+        lib = location(args.gradle_home, "--gradle-home") / "lib"
+    else:
+        roots = cache / "wrapper/dists"
+        lib = next((f.parent for f in sorted(roots.glob(
+            "gradle-8.11.1-*/*/gradle-8.11.1/lib/kotlin-compiler-embeddable-*.jar"))), None)
+    require(lib and any(lib.glob("kotlin-compiler-embeddable-*.jar")),
+            "找不到 Kotlin 编译器，请用 --gradle-home 指向已解压的 Gradle 8.11.1")
+    root = cache / "caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-stdlib/1.9.24"
+    stdlib = next(root.glob("*/kotlin-stdlib-1.9.24.jar"), None)
+    require(stdlib, f"需要 Gradle 缓存中的 Kotlin 标准库 1.9.24，请检查 --gradle-user-home 或 {root}")
+    return lib, stdlib
+
+
+def extract_pngs(apk, root):
+    """只取资源图片。禁止往类路径解出代码、链接及任意其他条目。"""
+    seen, total = set(), 0
+    with zipfile.ZipFile(apk) as z:
+        for entry in z.infolist():
+            name = entry.orig_filename
+            if entry.is_dir() or not name.startswith(RESOURCES) or not name.endswith(".png"):
+                continue
+            require(re.fullmatch(r"(?:[\w-]+/)+[\w-]+\.png", name)
+                    and not re.search(r"(?i)/(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:/|\.)", name)
+                    and not stat.S_ISLNK(entry.external_attr >> 16)
+                    and name.casefold() not in seen, f"APK 中的资源路径异常或重复 {name!r}")
+            seen.add(name.casefold())
+            total += entry.file_size
+            require(entry.file_size <= 16 * 1024**2 and total <= 96 * 1024**2
+                    and len(seen) <= 4096, "APK 主题图片超出限制")
+            dest = root / name
+            require(root in dest.resolve().parents, f"资源路径越界 {name!r}")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with z.open(entry) as src, dest.open("xb") as dst:
+                header = src.read(8)
+                require(header == b"\x89PNG\r\n\x1a\n", f"APK 图片无效 {name!r}")
+                dst.write(header)
+                shutil.copyfileobj(src, dst)
+    for prefix in RESOURCES:
+        require(any(n.startswith(prefix) for n in seen), f"APK 缺少资源 {prefix}*.png")
+
+
+def work_root(out, custom):
+    # Windows 上 Robolectric 原生 ICU 库打开含非 ASCII 字符的临时路径时会失败。
+    if custom:
+        folder = location(custom, "--temp-root")
+        require(folder.is_dir(), f"临时目录不存在 {folder}")
+    elif os.name == "nt" and (not str(out).isascii() or len(str(out)) > 125):
+        folder = Path(tempfile.gettempdir()).resolve()
+    else:
+        folder = out
+    if os.name == "nt":
+        require(str(folder).isascii(), "请用 --temp-root 指定仅含 ASCII 字符的临时目录")
+    return folder
+
+
+def render(args):
+    archive = need_file(location(args.archive, "ZIP"))
+    out = args.output.expanduser().absolute()
+    require(not out.exists() and not out.is_symlink(), f"请使用尚不存在的目录 {out}")
+    out = out.resolve()
+    subprocess.run([sys.executable, "-B", "-X", "utf8", str(HERE / "wctheme.py"), "check", str(archive)], check=True)
+    android = location(args.android_root, "--android-root")
+    apk = need_file(android / "app/build/outputs/apk/debug/app-debug.apk")
+    classes = [android / mod / "build/tmp/kotlin-classes/debug" for mod in MODULES]
+    for folder in classes:
+        require(folder.is_dir() and any(folder.rglob("*.class")), f"缺少 debug 编译结果 {folder}")
+    sdk = location(args.sdk, "--sdk")
+    android_jar = need_file(sdk / "platforms/android-34/android.jar")
+    jdk = args.jdk
+    if not jdk and shutil.which("javac"):
+        jdk = Path(shutil.which("javac")).resolve().parents[1]
+    binary = location(jdk, "--jdk") / "bin"
+    java, javac = [need_file(binary / (name + (".exe" if os.name == "nt" else "")))
+                   for name in ("java", "javac")]
+    lib, stdlib = kotlin(args)
+    deps = location(args.deps, "--deps")
+    need_file(deps / ANDROID_ALL)
+    for jar in ("robolectric-4.12.2", "junit-4.13.2", "monitor-1.6.1", "espresso-idling-resource-3.5.1"):
+        need_file(deps / "lib" / (jar + ".jar"))
+
+    kotlin_cp = classpath(stdlib, *classes, android_jar)
+    tmp_root = work_root(out, args.temp_root)
+    out.mkdir(parents=True)
+    try:
+        with tempfile.TemporaryDirectory(prefix=".render-", dir=tmp_root) as tmp:
+            stage = Path(tmp).resolve()
+            res, compiled, shots = stage / "res", stage / "classes", stage / "shots"
+            compiled.mkdir()
+            shots.mkdir()
+            extract_pngs(apk, res)
+            runtime_cp = classpath(compiled, deps / "lib/*", res, stdlib, *classes, android_jar)
+            jvm = [java, f"-Djava.io.tmpdir={stage}", "-Dfile.encoding=UTF-8"]
+            subprocess.run([*jvm, "-cp", classpath(lib / "*"), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
+                            "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-language-version", "1.9",
+                            f"-Xfriend-paths={classes[0]}", "-cp", kotlin_cp, "-d", compiled,
+                            HERE / "render/Verify.kt"], cwd=stage, check=True)
+            subprocess.run([javac, f"-J-Djava.io.tmpdir={stage}", "-proc:none", "-encoding", "UTF-8",
+                            "-d", compiled, "-cp", runtime_cp, HERE / "render/ImportSmoke.java"],
+                           cwd=stage, check=True)
+            subprocess.run([*jvm, f"-DthemeZip={archive}", f"-Dshots={shots}", f"-Dapk={apk}",
+                            f"-Dicons={res / 'assets/f510s_icons'}", "-Drobolectric.offline=true",
+                            f"-Drobolectric.dependency.dir={deps}", "-Xmx1536m", "-cp", runtime_cp,
+                            "org.junit.runner.JUnitCore", "local.ImportSmoke"], cwd=stage, check=True)
+            need_file(shots / "roundtrip.wctheme.zip")
+            frames = list(shots.glob("*.png"))
+            require(len(frames) >= 16, "测试未生成完整的双车型截图")
+            for item in shots.iterdir():
+                shutil.move(str(item), str(out / item.name))
+    except BaseException:
+        if out.is_dir() and not any(out.iterdir()):
+            out.rmdir()
+        raise
+    print(f"渲染通过 · {len(frames)} 张截图及重新导出的主题包 · {out}")
+
+
+def main():
+    env = os.environ
+    parser = argparse.ArgumentParser(description="使用本地 Android debug 工程和 Robolectric 离线导入、导出并渲染 V2 主题")
+    parser.add_argument("archive", type=Path, help="*.wctheme.zip")
+    parser.add_argument("output", type=Path, help="全新的截图输出目录")
+    parser.add_argument("--android-root", default=env.get("WULING_ANDROID_ROOT"),
+                        help="含 app、core-theme 等模块的目录，默认 WULING_ANDROID_ROOT")
+    parser.add_argument("--deps", default=env.get("WULING_RENDER_DEPS"),
+                        help="含 lib/ 和 Android 14 instrumented JAR 的目录，默认 WULING_RENDER_DEPS")
+    parser.add_argument("--jdk", default=env.get("JAVA_HOME"), help="JDK 目录，默认 JAVA_HOME 或 PATH 中的 javac")
+    parser.add_argument("--sdk", default=env.get("ANDROID_HOME") or env.get("ANDROID_SDK_ROOT"),
+                        help="Android SDK 目录，默认 ANDROID_HOME 或 ANDROID_SDK_ROOT")
+    parser.add_argument("--gradle-user-home", default=env.get("GRADLE_USER_HOME") or Path.home() / ".gradle",
+                        help="Gradle 缓存根目录，默认 GRADLE_USER_HOME 或 ~/.gradle")
+    parser.add_argument("--gradle-home", default=env.get("GRADLE_HOME"),
+                        help="Gradle 8.11.1 安装目录，默认 GRADLE_HOME 或 wrapper 缓存")
+    parser.add_argument("--temp-root", type=Path, help="已有的临时目录，Windows 上请使用简短的 ASCII 路径")
+    render(parser.parse_args())
+
+
+if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if not stream.isatty():
+            stream.reconfigure(encoding="utf-8")
+    try:
+        main()
+    except subprocess.CalledProcessError as exc:
+        sys.exit(f"验证失败 · {Path(exc.cmd[0]).name} 退出码 {exc.returncode}，详见上方输出")
+    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
+        sys.exit(f"验证失败 · {exc}")

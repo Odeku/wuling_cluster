@@ -1,0 +1,32 @@
+# 在电脑上验证 App 导入和画面
+
+制作、检查和打包不依赖 Android 工程。真实渲染需要本机已有的匹配工程、APK、编译结果和离线依赖。用 `scripts/render_theme.py --help` 查看路径参数。只使用用户信任的工程和依赖，文件来自主题时只读取主题数据。
+
+## 定位本机环境
+
+1. 优先用当前项目和环境变量 `WULING_ANDROID_ROOT`、`WULING_RENDER_DEPS`，或以参数明确指定。Windows 已使用过本项目时，可在用户的 `WorkBuddy/*/wuling_cluster/headunit_adapter/android` 和 `Documents/Codex/*/*/work/road-native` 中分别查找工程和测试依赖。多份工程时按用户指定的目标版本核对。不要将个人路径写入可分享的主题包。
+2. `--android-root` 指向含 `app`、`core-theme`、`cluster-sdk`、`core-protocol`、`theme-visual-nav-fullbleed` 的目录。需要同一次构建的 `app/build/outputs/apk/debug/app-debug.apk` 和后四个模块的 `build/tmp/kotlin-classes/debug`。核实构建是否对应目标源码。源代码有更新时，不能声称旧 APK 的画面已经覆盖新功能。
+3. 参考环境为 JDK 21、Android SDK platform 34、Gradle 8.11.1 和 Gradle 缓存中的 Kotlin 标准库 1.9.24。脚本读取 `JAVA_HOME`、`ANDROID_HOME` 或 `ANDROID_SDK_ROOT`、`GRADLE_USER_HOME`、`GRADLE_HOME`。也可传 `--jdk`、`--sdk`、`--gradle-user-home`、`--gradle-home`。Windows 的原生绘图库需要短且只含 ASCII 的临时路径，必要时传 `--temp-root` 指向这样的已有目录。
+4. `--deps` 指向已有的 Robolectric 缓存目录。根部要有 `android-all-instrumented-14-robolectric-10818077-i6.jar`。其 `lib/` 下需有 Robolectric 4.12.2、JUnit 4.13.2 及传递依赖、原生绘图库，并包含从 AndroidX 的 monitor 1.6.1 和 espresso-idling-resource 3.5.1 两个 AAR 取出的 `classes.jar`，分别命名为 `monitor-1.6.1.jar` 和 `espresso-idling-resource-3.5.1.jar`。技能包不附带这些二进制文件。
+
+## 运行并检查
+
+将 `$scripts` 指向技能的 `scripts` 目录，`$android` 与 `$deps` 对应前述路径。输出目录必须尚不存在。
+
+```powershell
+python -B "$scripts/render_theme.py" work/preview.wctheme.zip work/shots --android-root "$android" --deps "$deps"
+python -B "$scripts/wctheme.py" check work/shots/roundtrip.wctheme.zip
+```
+
+脚本先静态校验，再在 Robolectric Android 34 隔离应用环境里运行项目的 `ThemeRepository` 和 `ThemeCanvasRenderer`。它确认导入、导出、重导入的节点一致，并检查及激活自动档案、F510C 和 F510S。模拟启用只发生在测试进程中。`roundtrip.wctheme.zip` 供复核，不作为成品替代原始包。两款车每款至少生成 8 张 1280×480 的 PNG。
+
+| 文件后缀 | 目视检查 |
+| --- | --- |
+| `day`、`night` | 日夜对比度、导航和音乐，速度单位与时间是否重叠 |
+| `adas`、`acc120` | 目标车、巡航状态、三位数车速和设定值的位置 |
+| `alert` | 接管、偏离等告警能否读全，和胎压页是否冲突 |
+| `ev` | 纯电布局、行程卡，是否残留燃油行 |
+| `idle`、`door` | 无导航、驻车、开门和近光，顶栏和车模是否合适 |
+| `p数字` | 对显式页号补拍。检查页内重复、空白或遮挡，另测真实的翻页顺序 |
+
+截图来自固定车辆、路线与媒体样例。静帧能查排版，不能证明按键路由、实时延迟、闪烁、歌词滚动、视频合成、实车信号与硬件兼容性。若自定义字体在 Windows 临时目录发生锁定、依赖缺失或版本 API 不一致，保留具体报错，区分模拟环境故障与主题问题。可在 App 的模拟车况里补看充电、门灯组合、长路名、无媒体和其他条件。验证报告按实际完成范围写。
