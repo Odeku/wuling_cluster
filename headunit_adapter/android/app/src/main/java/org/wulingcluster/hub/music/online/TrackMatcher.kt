@@ -32,7 +32,7 @@ data class TrackCandidate(
  */
 object TrackMatcher {
     fun normalize(value: String): String {
-        val folded = Normalizer.normalize(value, Normalizer.Form.NFKC)
+        val folded = Normalizer.normalize(ChineseScript.toSimplified(value), Normalizer.Form.NFKC)
             .lowercase(Locale.ROOT)
         val out = StringBuilder(folded.length)
         var i = 0
@@ -53,6 +53,8 @@ object TrackMatcher {
             (candidate.id.isNotEmpty() && observed == candidate.id.lowercase(Locale.ROOT))
     }
 
+    private val AUDIO_EXTENSION = Regex("\\.(mp3|flac|m4a|aac|ogg|wav|ape|wma|opus|mp4)$", RegexOption.IGNORE_CASE)
+    private val TRACK_PREFIX = Regex("^\\s*\\d{1,3}\\s*[\\.、\\-_\\)]\\s*")
     private val BRACKETS = Regex("[\\(（\\[【].*?[\\)）\\]】]")
     private val WHITESPACE = Regex("\\s+")
     private val VARIANT_MARKERS = listOf(
@@ -61,7 +63,12 @@ object TrackMatcher {
         "串烧", "混音", "舞曲", "电音", "改编", "女声版", "男声版", "钢琴版", "吉他版", "架子鼓",
     )
 
-    fun baseTitle(value: String): String = BRACKETS.replace(value, " ").let { WHITESPACE.replace(it, " ").trim() }
+    /** Local files often carry a track number prefix or a file extension in the title tag. */
+    fun cleanTitle(value: String): String =
+        AUDIO_EXTENSION.replace(TRACK_PREFIX.replace(value.trim(), ""), "").trim()
+
+    fun baseTitle(value: String): String =
+        BRACKETS.replace(cleanTitle(value), " ").let { WHITESPACE.replace(it, " ").trim() }
 
     private fun hasVariantMarker(value: String): Boolean {
         val lower = value.lowercase(Locale.ROOT)
@@ -88,20 +95,30 @@ object TrackMatcher {
         candidates: List<TrackCandidate>,
         toleranceMs: Long = DEFAULT_TOLERANCE_MS,
         allowBaseTitle: Boolean = false,
-    ): TrackCandidate? {
-        val wantedTitle = normalize(track.title)
-        if (wantedTitle.isEmpty()) return null
+    ): TrackCandidate? = rank(track, candidates, toleranceMs, allowBaseTitle).firstOrNull()
+
+    /** All acceptable recordings ordered best-first (duplicate provider entries may differ in lyrics). */
+    fun rank(
+        track: ObservedTrack,
+        candidates: List<TrackCandidate>,
+        toleranceMs: Long = DEFAULT_TOLERANCE_MS,
+        allowBaseTitle: Boolean = false,
+    ): List<TrackCandidate> {
+        val observedTitle = cleanTitle(track.title)
+        val wantedTitle = normalize(observedTitle)
+        if (wantedTitle.isEmpty()) return emptyList()
         val wantedArtist = normalize(track.artist)
-        val relaxedAllowed = allowBaseTitle && !hasVariantMarker(track.title)
-        val wantedBase = if (relaxedAllowed) normalize(baseTitle(track.title)) else ""
+        val relaxedAllowed = allowBaseTitle && !hasVariantMarker(observedTitle)
+        val wantedBase = if (relaxedAllowed) normalize(baseTitle(observedTitle)) else ""
         val observedDuration = track.durationMs.coerceAtLeast(0L)
         val scored = ArrayList<Pair<TrackCandidate, Long>>()
         for (candidate in candidates) {
-            val candidateTitle = normalize(candidate.title)
+            val candidateClean = cleanTitle(candidate.title)
+            val candidateTitle = normalize(candidateClean)
             val candidateArtist = normalize(candidate.artist)
             val titleOk = titleMatches(wantedTitle, candidateTitle, candidateArtist) ||
-                (wantedBase.isNotEmpty() && candidateTitle != wantedTitle && !hasVariantMarker(candidate.title) &&
-                    normalize(baseTitle(candidate.title)) == wantedBase)
+                (wantedBase.isNotEmpty() && candidateTitle != wantedTitle && !hasVariantMarker(candidateClean) &&
+                    normalize(baseTitle(candidateClean)) == wantedBase)
             if (!titleOk) continue
             val candidateDuration = candidate.durationMs.coerceAtLeast(0L)
             val durationKnown = observedDuration > 0L && candidateDuration > 0L
@@ -129,8 +146,14 @@ object TrackMatcher {
             }
             scored += candidate to score
         }
-        return scored.maxWithOrNull(compareBy<Pair<TrackCandidate, Long>> { it.second }.thenBy { it.first.id })?.first
+        if (scored.isEmpty()) return emptyList()
+        return scored
+            .sortedWith(compareByDescending<Pair<TrackCandidate, Long>> { it.second }.thenByDescending { it.first.id })
+            .map { it.first }
     }
 
     const val DEFAULT_TOLERANCE_MS = 5_000L
+
+    /** Last-resort tolerance for same-title same-artist recordings with different edits (live, cut). */
+    const val LOOSE_TOLERANCE_MS = 120_000L
 }

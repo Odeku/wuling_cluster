@@ -178,22 +178,40 @@ abstract class KeywordLyricsProvider(protected val transport: HttpTransport) : L
     protected abstract fun fetchLyrics(track: ObservedTrack, candidate: TrackCandidate): OnlineLyricsResult?
 
     override fun resolve(track: ObservedTrack): OnlineLyricsResult? {
-        val title = track.title.trim()
+        // Local file tags may carry track-number prefixes, extensions or Traditional characters.
+        val title = ChineseScript.toSimplified(TrackMatcher.cleanTitle(track.title))
         if (title.isEmpty()) return null
-        val artist = track.artist.trim()
+        val artist = ChineseScript.toSimplified(track.artist.trim())
         val keywords = LinkedHashSet<String>()
         if (artist.isNotEmpty()) keywords += "$title $artist"
         keywords += title
         for (keyword in keywords) {
             val candidates = search(keyword)
             if (candidates.isEmpty()) continue
-            val strict = TrackMatcher.choose(track, candidates)
-            if (strict != null) {
-                fetchLyrics(track, strict)?.let { return it }
+            val tried = HashSet<TrackCandidate>()
+            fun attempt(ranked: List<TrackCandidate>, limit: Int): OnlineLyricsResult? {
+                for (candidate in ranked) {
+                    if (tried.size >= limit) break
+                    if (!tried.add(candidate)) continue
+                    fetchLyrics(track, candidate)?.let { return it }
+                }
+                return null
+            }
+            val strict = TrackMatcher.rank(track, candidates)
+            if (strict.isNotEmpty()) {
+                attempt(strict, 3)?.let { return it }
                 continue
             }
-            val relaxed = TrackMatcher.choose(track, candidates, allowBaseTitle = true) ?: continue
-            fetchLyrics(track, relaxed)?.let { return it }
+            val relaxed = TrackMatcher.rank(track, candidates, allowBaseTitle = true)
+            attempt(relaxed, 2)?.let { return it }
+            // A local recording may be a different edit (live/concert/cut) of the same song.
+            if (artist.isNotEmpty()) {
+                val loose = TrackMatcher.rank(
+                    track, candidates,
+                    toleranceMs = TrackMatcher.LOOSE_TOLERANCE_MS, allowBaseTitle = true,
+                )
+                attempt(loose, 4)?.let { return it }
+            }
         }
         return null
     }

@@ -142,6 +142,42 @@ class OnlineLyricsTest {
     }
 
     @Test
+    fun matcherFoldsTraditionalTagsAndLocalFileJunk() {
+        assertEquals("余震", TrackMatcher.normalize("餘震"))
+        assertEquals("余震", TrackMatcher.normalize(TrackMatcher.cleanTitle("01. 餘震.mp3")))
+        assertEquals("张敬轩", TrackMatcher.normalize("張敬軒"))
+        val observed = ObservedTrack("01. 餘震.mp3", "張敬軒", durationMs = 225_000)
+        val studio = TrackCandidate("余震", "张敬轩", "笑忘书", 225_512, "studio")
+        assertEquals(studio, TrackMatcher.choose(observed, listOf(studio)))
+        assertEquals("餘震", TrackMatcher.cleanTitle("01. 餘震.mp3"))
+        assertEquals("余震", TrackMatcher.baseTitle("余震 (Live)"))
+        assertEquals("余震", TrackMatcher.cleanTitle("余震.mp3"))
+    }
+
+    @Test
+    fun providerLooseFallbackFindsSameSongWithDifferentEditLength() {
+        val seen = ArrayList<String>()
+        val provider = object : KeywordLyricsProvider(FakeTransport { _, _ -> HttpReply(200, ByteArray(0)) }) {
+            override val id = "test"
+            override val displayName = "测试"
+            override fun search(keyword: String): List<TrackCandidate> {
+                seen += keyword
+                return listOf(TrackCandidate("余震", "张敬轩", "笑忘书", 225_000, "studio"))
+            }
+            override fun fetchLyrics(track: ObservedTrack, candidate: TrackCandidate): OnlineLyricsResult? =
+                OnlineLyricsResult(listOf(TimedLyricLine(1000, "余震歌词")), displayName, candidate.title, candidate.artist)
+        }
+        // Concert edit lasting 300s, tagged with Traditional characters and a track prefix.
+        val result = provider.resolve(ObservedTrack("03. 餘震", "張敬軒", durationMs = 300_000))
+        assertNotNull(result)
+        assertEquals("余震歌词", result!!.lines.single().text)
+        assertEquals("余震 张敬轩", seen.first())
+        // Short clip far from any official recording must still stay unmatched.
+        val clip = provider.resolve(ObservedTrack("余震", "张敬轩", durationMs = 40_000))
+        assertNull(clip)
+    }
+
+    @Test
     fun matcherRelaxedAllowsAlternativeTitleButRejectsVariants() {
         val observed = ObservedTrack("若月亮没来", "王宇宙Leto", durationMs = 213_000)
         val alt = TrackCandidate("若月亮没来 (若是月亮还没来)", "王宇宙Leto", "", 213_000, "alt")
