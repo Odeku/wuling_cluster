@@ -125,7 +125,7 @@ class ClusterHubService : Service() {
         val notif = builder
             .setContentTitle("五菱仪表基座运行中")
             .setContentText("监听 10010/10011 · 开放视频合成(10020/AIDL)与数据总线(10021/AIDL)")
-            .setSmallIcon(android.R.drawable.ic_menu_compass)
+            .setSmallIcon(R.drawable.ic_stat_cluster)
             .setOngoing(true)
             .build()
         startForeground(1001, notif)

@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cluster gauge mark: coral-to-amber speed dial arc, inner track + ticks, white needle and hub.
+  Kept inside the 66dp adaptive safe zone (art radius ~27 around 54,54 of 108).
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- inner dim track -->
+    <path
+        android:pathData="M41.01,61.5 A15,15 0 1 1 66.99,61.5"
+        android:strokeColor="#24FFFFFF"
+        android:strokeWidth="1.2"
+        android:strokeLineCap="round" />
+
+    <!-- tick marks -->
+    <path
+        android:pathData="M35.5,54L33,54 M37.98,44.75L35.81,43.5 M44.75,37.98L43.5,35.81 M54,35.5L54,33 M63.25,37.98L64.5,35.81 M70.02,44.75L72.19,43.5 M72.5,54L75,54"
+        android:strokeColor="#A6EBF1FA"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round" />
+
+    <!-- main dial arc: coral orange to amber gold -->
+    <path
+        android:pathData="M32.78,66.25 A24.5,24.5 0 1 1 75.22,66.25"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="30"
+                android:startY="70"
+                android:endX="78"
+                android:endY="38">
+                <item android:offset="0.0" android:color="#FFFF6B3D" />
+                <item android:offset="0.5" android:color="#FFFF9A3D" />
+                <item android:offset="1.0" android:color="#FFFFC83D" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- needle pointing upper-right -->
+    <path
+        android:fillColor="#FFF6F9FD"
+        android:pathData="M52.16,58.52 L65.66,43.04 L64.96,42.34 L49.48,55.84 Z" />
+    <path
+        android:fillColor="#FFF6F9FD"
+        android:pathData="M65.31,41.09 A1.6,1.6 0 1 1 65.31,44.29 A1.6,1.6 0 1 1 65.31,41.09 Z" />
+
+    <!-- hub -->
+    <path
+        android:fillColor="#FFF6F9FD"
+        android:pathData="M54,49.4 a4.6,4.6 0 1 0 0,9.2 a4.6,4.6 0 1 0 0,-9.2 Z" />
+    <path
+        android:fillColor="#FF0D1423"
+        android:pathData="M54,51.9 a2.1,2.1 0 1 0 0,4.2 a2.1,2.1 0 1 0 0,-4.2 Z" />
+    <path
+        android:fillColor="#FFFF9646"
+        android:pathData="M54,52.85 a1.15,1.15 0 1 0 0,2.3 a1.15,1.15 0 1 0 0,-2.3 Z" />
+</vector>
