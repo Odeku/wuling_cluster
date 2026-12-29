@@ -84,7 +84,9 @@ internal class StudioState(initial: ThemePackage) {
     var drawer by mutableStateOf("")
     var demoGear by mutableStateOf("D")
     var electric by mutableStateOf(false)
-    var vehicleModel by mutableStateOf(if (initial.manifest.modelId == "F510C") "F510C" else "F510S")
+    var vehicleModel by mutableStateOf(initial.manifest.modelId.takeIf { it in ComponentSamples.models } ?: "F510S")
+    var navPreview by mutableStateOf(NavigationPreview.NAVIGATION)
+    var previewMusic by mutableStateOf(true)
     var driving by mutableStateOf("N")
     var scenario by mutableIntStateOf(0)
     var assistPreview by mutableStateOf(AssistPreview())
@@ -107,6 +109,10 @@ internal class StudioState(initial: ThemePackage) {
                 powerPct = if (sample == 2) -32 else 24,
                 powerKw = if (sample == 2) -15 else 18,
                 soc = if (sample == 3) 9 else 73,
+                fuelBars = if (electric) 0 else 43,
+                fuelRangeKm = if (electric) 0 else 315,
+                evRangeKm = if (electric) 318 else 86,
+                hevOdoKm = if (electric) 0L else 12_600L,
                 tripKm = 38.6,
                 odoKm = 38276,
                 clockText = "09:21",

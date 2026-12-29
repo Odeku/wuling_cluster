@@ -2,14 +2,14 @@
 
 ## 选择组件
 
-`catalog.json` 来自 wuling_cluster 的 `de64ca2`。`components` 含 46 个仪表组件及其可用初始节点，`signals` 含 94 个 V2 数据源，`numeric` 列出其中的 28 个数值源。`lamps` 的 45 个灯位独立于普通数据源。`conditions`、`conditionLabels` 和 `conditionPatterns` 供查条件，`official` 是官方导航的七个组件。名称和条件区分大小写。使用 `list` 搜中文，无结果再查完整列表。新建使用 V2 ID，`legacyToWire` 只供查旧名。
+[信号与联动](signals.md) 说明了如何定位字段和配置图片。以匹配版本的 `catalog.json` 为准。`components` 包含仪表初始节点，`signals` 是可绑定源，`numeric` 是数值子集。`lamps` 提供灯位键，`lamp.*` 另提供可读数值。`conditions`、`conditionLabels` 和 `conditionPatterns` 供查条件，`official` 是官方导航七件套。字段与条件区分大小写。新建用 V2 ID，`legacyToWire` 供查旧名。
 
 | 用户目标 | 选用方式 |
 | --- | --- |
 | 沿用官方导航 | `nav` 已含 `NAV_BACKDROP`、`NAV_LEFT_WING`、`NAVIGATION`、`NAV_RIGHT_WING`、`NAV_BAY`、`NAV_ODO`、`NAV_TOP_BAR`。左翼自带车速、功率和巡航，全景自带道路、车模、提示和目标，避免叠放同一信息。 |
 | 从空白加车模 | 用 `CAR` 自动匹配车身和门灯。需要智驾道路和跟车距离用 `ASSIST_ROAD`，需要导航全景用 `NAVIGATION`。仅要前车用 `FRONT_TARGET`。 |
 | 分拆导航 | `NAV_TURN`、`NAV_LANES`、`NAV_LIMIT`、`NAV_LIGHT`、`NAV_EVENTS`、`NAV_TRIP`、`NAV_TRAFFIC`、`NAV_SERVICE`、`NAV_ROAD` 按需放置。全幅地图 `MAP_FULLBLEED` 依赖 App 注册对应绘制模块，须留意与置顶信息的关系。 |
-| 智驾与安全 | 按需要安排 `CRUISE`、`ALERTS`、`ROAD_MESSAGES`、`TAKEOVER`、`REAR_WARNING`、`LANE_DEPARTURE`、`LANE_CHANGE`、`DRIVER_ASSIST`、`TIRE_STATUS`。用 `NAV_TOP_BAR` 或 `SAFETY_BAR` 留出固定安全区。单灯用 `INDICATOR` 指定 `lampKey`，READY 用 `hv_ready`，高压指示用特殊键 `hv`。 |
+| 智驾与安全 | 按需要安排 `CRUISE`、`ALERTS`、`ROAD_MESSAGES`、`TAKEOVER`、`REAR_WARNING`、`LANE_DEPARTURE`、`LANE_CHANGE`、`DRIVER_ASSIST`、`TIRE_STATUS`。用 `NAV_TOP_BAR` 或 `SAFETY_BAR` 留出固定安全区。选用基础灯带时，给 `LAMP` 指定 `--set lampKey=ALL_STRIP --box 0 0 1280 104 --set topSafety=true`，自身及父级保持常显。单灯用 `INDICATOR` 指定 `lampKey`，READY 用 `hv_ready`，高压指示用特殊键 `hv`。 |
 | 动力与能源 | `POWER_STATE`、`ENERGY`、`RANGE`、`CHARGING`、`NAV_RIGHT_WING`。油量原始值 `fuel.bars` 有效范围 0–100，油表指示采用分段映射，不能直接当升数。燃油行可用 `powertrain:PHEV` 条件，功率与功率百分比分别用 `vehicle.power`、`vehicle.power_pct`。 |
 | 音乐、行程和翻页 | 智能副舱 `NAV_BAY` 复用音乐、行程和胎压。独立卡片有 `MUSIC`、`TRIP`，也可用 `COVER`、`TRACK`、`LYRICS`、`MUSIC_PROGRESS`。歌词行数和滚动取决于媒体桥提供的歌词和时间。 |
 | 自制仪表 | `NEEDLE`、`TRAIL`、`SEGMENTS` 和基础弧表、进度条都要数值源和合理量程。`POWER_RAIL` 仅使用功率百分比。`modeTint` 用于支持模式配色的组件。 |
@@ -65,7 +65,7 @@ p.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf8")
 
 - `Visibility.condition` 为空表示不按状态筛选。可用 `night`、`day`、`gear:D`、`drive:E`（经济）、`drive:e`（经济+）、`state:charging`、`on:turn_left`、`body:front_left` 等。数值阈值写成 `lt:battery.soc:20` 或 `gt:vehicle.speed:80`，只支持数值源。多个条件通过嵌套父组求交集。车身数据无效时开关两种条件都可能不成立。
 - `Visibility.page` 缺省或 -1 表示不按页筛选。支持 0、1、2、4、5，跳过 3。选择主题分页时让不同页的卡片复用同一区域，安全信息始终在页外。有效单页条件也可能占用翻页键。使用智能副舱独立翻页时检查所有生效的父组和 `PAGE_CARD`。副舱实际顺序、隐藏项、媒体可用性和告警会影响显示。
-- 自动识别档案 `MULTI_XG10` 共用主布局。若要随实际车型区分局部显示，优先用 `model:F510C` 和 `model:F510S` 条件，或让内置车模匹配。`manifest.variants` 按显示档案 ID 选择完整的 `variants/*.json`，每份含 `width`、`height` 和 `nodes`。不要依赖车型数据实时切换整个变体。
+- 自动识别档案 `MULTI_XG10` 共用主布局。若要随实际车型区分局部显示，优先用 `model:F510C`、`model:F510S` 和 `model:F410S` 条件，或让内置车模匹配。`manifest.variants` 按显示档案 ID 选择完整的 `variants/*.json`，每份含 `width`、`height` 和 `nodes`。不要依赖车型数据实时切换整个变体。
 - 车门有 `front_left`、`front_right`、`rear_left`、`rear_right`、`tail`，分别支持 `open` 和 `close`。灯光有 `low_beam`、`high_beam`、`turn_left`、`turn_right`、`position`、`rear_fog`、`brake`、`reverse`。车模示宽灯键 `position` 与灯带键 `side_marker` 不同。
 - 自定义 `CAR` 用 `params` 对象，例 `{"source":"custom","body":"assets/car.png","doors":{"front_left":{"open":"assets/fl.png"}},"lights":{"brake":"assets/stop.png"}}`。选配 `combinations` 的键如 `brake+tail`。同一车模全部位图要共用画布尺寸及基准点，透明区域留空。使用内置车模时可省略 `params`。
 

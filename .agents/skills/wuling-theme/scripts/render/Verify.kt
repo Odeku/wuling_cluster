@@ -14,7 +14,7 @@ import java.io.File
 object Verify {
     private const val WIDTH = 1280
     private const val HEIGHT = 480
-    private val models = listOf("MULTI_XG10", "F510C", "F510S")
+    private val models = listOf("MULTI_XG10", "F510C", "F510S", "F410S")
     private fun profile(model: String) = TargetProfile(
         model, WIDTH, HEIGHT, TargetRegistry.pages(TargetRegistry.byId(model)), TargetRegistry.lampLabels()
     )
@@ -29,34 +29,77 @@ object Verify {
         }
     }
 
-    private val playback = L31MusicRenderState(
+    private val cover by lazy {
+        Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(0xff144264.toInt())
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            paint.color = 0xff7eeec7.toInt()
+            Canvas(this).drawCircle(48f, 48f, 25f, paint)
+        }
+    }
+    private val playback by lazy { L31MusicRenderState(
         snapshot = L31MusicSnapshot(
-            title = "沿江的风", artist = "本地演示", playbackState = L31MusicSnapshot.PLAYBACK_PLAYING,
+            title = "沿江的风", artist = "本地演示", sourcePkg = "local.preview", playbackState = L31MusicSnapshot.PLAYBACK_PLAYING,
             hasTrack = true, bridgeAvailable = true, durationMs = 189000, positionMs = 56000,
-            positionCapturedElapsedMs = 1000, lyricsRevision = 1
+            positionCapturedElapsedMs = 1000, lyricsRevision = 1, coverRevision = 1
         ),
         lyrics = listOf(
             L31LyricLine(48000, "橙色的天桥在身后"),
             L31LyricLine(55000, "风把云吹向了远方"),
             L31LyricLine(65000, "落日倒映在江面上")
         ),
-        stateVersion = 1
-    )
+        coverBitmap = cover, coverRevision = 1, stateVersion = 1
+    ) }
     private val source = object : L31MusicDataSource {
         override fun snapshotMusic() = playback
         override fun musicStateVersion() = 1L
     }
     private val guide = NavGuideData(
         curRoadName = "云杉路", nextRoadName = "银杏大道", turnIcon = 2, segRemainDis = 320,
-        limitedSpeed = 80, routeRemainDis = 7300, routeRemainTime = 780, etaText = "16:56"
+        limitedSpeed = 80, routeRemainDis = 7300, routeRemainTime = 780, etaText = "16:56",
+        updatedAtElapsedMs = 1000L, expiresAtElapsedMs = 60000L, source = NavChannelSource.DEMO
     )
     private val route = ClusterNavSnapshot(mode = NavMode.NAVIGATING, guide = guide)
+    private val lights = NavTrafficLightData(
+        dir = 2, status = 2, greenLastSec = 20, anchorElapsedMs = 1000L,
+        expiresAtElapsedMs = 60000L, source = NavChannelSource.DEMO,
+        items = listOf(
+            NavTrafficLightItem(dir = 1, status = 1, redCountDownSec = 28),
+            NavTrafficLightItem(dir = 2, status = 2, greenLastSec = 20),
+            NavTrafficLightItem(dir = 3, status = 3),
+            NavTrafficLightItem(dir = 4, status = 1, redCountDownSec = 122, waitRound = 2)
+        )
+    )
+    private val cruiseRoad = ClusterNavSnapshot(
+        mode = NavMode.CRUISE, trafficLight = lights,
+        guide = NavGuideData(curRoadName = "沿江南路", limitedSpeed = 60, updatedAtElapsedMs = 1000L,
+            expiresAtElapsedMs = 60000L, source = NavChannelSource.DEMO)
+    )
+    private val camera = NavCameraAlertData(
+        active = true, cameraType = 3, cameraName = "人行道拍照", breakRuleSubTypes = listOf(15),
+        distanceMeters = 160, updatedAtElapsedMs = 1000L, expiresAtElapsedMs = 60000L,
+        source = NavChannelSource.DEMO
+    )
+    private val busyRoute = route.copy(
+        guide = guide.copy(nextRoadName = "新区科技创新产业园南环快速路辅路", sapaName = "东湖服务区",
+            sapaType = 1, sapaDist = 1500, routeRemainTrafficLightNum = 7, endPoiName = "北站"),
+        trafficLight = lights,
+        lanes = NavLaneData(enabled = true, items = listOf(
+            NavLaneItem(1, 1, true), NavLaneItem(2, 0), NavLaneItem(3, 2)
+        ), updatedAtElapsedMs = 1000L, expiresAtElapsedMs = 60000L, source = NavChannelSource.DEMO),
+        tmc = NavTmcData(enabled = true, totalDistance = 10000, remainDistance = 7300,
+            finishDistance = 2700, items = listOf(NavTmcItem(1, 6000, 0.6f), NavTmcItem(3, 4000, 0.4f)),
+            updatedAtElapsedMs = 1000L, expiresAtElapsedMs = 60000L, source = NavChannelSource.DEMO)
+    )
     private val normal = StandardVehicleState(
         gear = "D", gearValid = true, speedKmh = 67, clockText = "16:43",
         powerKw = 12, powerPct = 18, soc = 74, powertrain = "PHEV", powertrainCode = 1,
         fuelBars = 43, fuelRangeKm = 315, evRangeKm = 86, odoKm = 23456, tripKm = 66.7, driveMode = "E",
         tireKpa = intArrayOf(235, 240, 238, 239), tireTempC = intArrayOf(29, 29, 28, 28),
-        activeLamps = listOf("hv_ready"), lampWord1 = 1L
+        activeLamps = listOf("hv_ready"), lampWord1 = 1L, vehicleFresh = true, allowDisp = true,
+        animDone = true, dispMode = 2, instrumentMonth = 12, instrumentDay = 28, instrumentSecond = 4,
+        frameSequence = 1200, frameFlags = 0, powerRaw = 1140, avgFuelRaw = 52, avgElectricRaw = 143,
+        pageStatusWord = 0L, soundWord = 0L, soundWordHigh = 0L, mcuVersionMajor = 1, mcuVersionMinor = 2
     )
 
     // See DriverAssistState for ACC, set speed, time gap, working indicator and lane display bits.
@@ -68,11 +111,24 @@ object Verify {
     private val warning = DriverAssistState(assist.word60 or (2L shl 22) or 8L, assist.word64 or (1L shl 28))
 
     private fun draw(pkg: ThemePackage, model: String) {
-        val base = normal.copy(modelId = model, themeDark = true)
+        val base = normal.copy(modelId = model, themeDark = true, swVersion = "DEMO-" + model)
         fun shot(
             name: String, state: StandardVehicleState, nav: ClusterNavSnapshot = route,
-            mode: L31SubPanelMode = L31SubPanelMode.MUSIC
+            mode: L31SubPanelMode = L31SubPanelMode.MUSIC, music: Boolean = true
         ) {
+            val previous = ThemeRuntimeSource.provider
+            val fresh = state.vehicleFresh != false
+            ThemeRuntimeSource.provider = {
+                mapOf(
+                    "app.version" to "DEMO", "app.device.modelId" to model, "app.device.swVersion" to state.swVersion,
+                    "app.device.displayName" to TargetRegistry.byId(model)?.displayName,
+                    "app.device.screenWidth" to WIDTH, "app.device.screenHeight" to HEIGHT,
+                    "app.sessionReady" to fresh, "app.vehicleFresh" to fresh, "app.port10010Connected" to fresh,
+                    "app.port10011Connected" to fresh, "app.allowDisp" to state.allowDisp, "app.animDone" to state.animDone,
+                    "app.dispMode" to state.dispMode, "app.cpuPercent" to 17.5f, "app.sentQuality" to 90,
+                    "app.drawFps" to 20f, "app.themeName" to pkg.manifest.name, "app.themeId" to pkg.manifest.id
+                )
+            }
             val renderer = ThemeCanvasRenderer()
             val bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
             try {
@@ -80,7 +136,7 @@ object Verify {
                 renderer.setL31VisualPrefs(L31VisualPrefs(
                     colorTone = L31ColorTone.BLUE, followVehicleDayNight = true, subPanelMode = mode
                 ))
-                renderer.setL31MusicDataSource(source)
+                renderer.setL31MusicDataSource(if (music) source else null)
                 renderer.syncMusicSignals(3000L)
                 renderer.preview(
                     Canvas(bitmap), pkg, state, elapsedMs = 3000L, navSnapshot = nav,
@@ -93,6 +149,7 @@ object Verify {
                     check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
                 }
             } finally {
+                ThemeRuntimeSource.provider = previous
                 renderer.clearCache()
                 bitmap.recycle()
             }
@@ -106,17 +163,46 @@ object Verify {
         shot("acc120", base.copy(speedKmh = 120, driverAssist = acc), route.copy(guide = guide.copy(limitedSpeed = 120)))
         shot("alert", base.copy(adasPopupId = 5, driverAssist = warning), mode = L31SubPanelMode.TPMS)
         shot("ev", base.copy(
-            themeDark = false, powertrain = "EV", powertrainCode = 0, fuelBars = 0, fuelRangeKm = 0, evRangeKm = 318
+            themeDark = false, powertrain = "EV", powertrainCode = 0, avgFuelRaw = null, fuelBars = 0, fuelRangeKm = 0, evRangeKm = 318
         ), mode = L31SubPanelMode.TRIP)
-        val parked = base.copy(gear = "P", speedKmh = 0, powerKw = 0, powerPct = 0)
+        val parked = base.copy(gear = "P", speedKmh = 0, powerKw = 0, powerRaw = 1020, powerPct = 0)
         shot("idle", parked, ClusterNavSnapshot.EMPTY, L31SubPanelMode.TPMS)
         shot("door", parked.copy(
             carBodyWord = NavCarSignals.LEFT_FRONT or NavCarSignals.LOW_BEAM,
             lampWord1 = (1L shl 2) or (1L shl 8) or (1L shl 20),
             activeLamps = listOf("low_beam", "door_open", "epb_work")
         ), ClusterNavSnapshot.EMPTY, L31SubPanelMode.TPMS)
-        pkg.widgets.map { it.pageFilter }.filter { it >= 0 }.distinct().forEach { page ->
-            shot("p$page", base.copy(curPage = page))
+        shot("reverse", parked.copy(gear = "R",
+            carBodyWord = NavCarSignals.REVERSE or NavCarSignals.BRAKE or NavCarSignals.TURN_LEFT,
+            lampWord1 = 1L or (1L shl 6), activeLamps = listOf("hv_ready", "turn_left")
+        ), ClusterNavSnapshot.EMPTY)
+        shot("charging", parked.copy(
+            driverAssist = DriverAssistState(0L, 0L, chargingPage = 3),
+            lampWord1 = (1L shl 11) or (1L shl 12), activeLamps = listOf("charging_line", "charging_status")
+        ), ClusterNavSnapshot.EMPTY, music = false)
+        shot("tires", base.copy(tireKpa = intArrayOf(178, 239, 310, 0),
+            tireAlert = intArrayOf(1, 0, 2, 0)), mode = L31SubPanelMode.TPMS)
+        // Include unassisted SR targets. Receiving a target does not imply that ACC is active.
+        for (target in NavFrontTarget.entries) {
+            val raw = (target.code.toLong() shl 16) or (1L shl 20)
+            shot("target-" + target.code, base.copy(driverAssist = DriverAssistState(0L, raw)))
+        }
+        shot("navigation", base.copy(driveMode = "S"), busyRoute)
+        shot("cruise", base.copy(driveMode = "N"), cruiseRoad)
+        shot("cruise-day", base.copy(themeDark = false, driveMode = "e"), cruiseRoad)
+        shot("camera", base, route.copy(camera = camera))
+        shot("violation", base, cruiseRoad.copy(camera = camera.copy(cameraName = "", breakRuleSubTypes = listOf(17))))
+        shot("interval", base, route.copy(camera = camera.copy(cameraName = "", breakRuleSubTypes = emptyList(),
+            cameraType = 8, intervalDistance = 2000, averageSpeed = 68, limitSpeed = 80)))
+        shot("expired", base, cruiseRoad.copy(
+            trafficLight = lights.copy(expiresAtElapsedMs = 3000L),
+            camera = camera.copy(expiresAtElapsedMs = 3000L)))
+        shot("no-media", base, music = false)
+        shot("invalid", StandardVehicleState(modelId = model, vehicleFresh = false, gear = "?", gearValid = false,
+            powertrain = "", soc = -1, fuelBars = -1, evRangeKm = 0, fuelRangeKm = 0, clockText = "",
+            tireKpa = IntArray(4), tireTempC = IntArray(4)), ClusterNavSnapshot.EMPTY, music = false)
+        profile(model).pages.forEach { page ->
+            shot("p$page", base.copy(curPage = page, pageStatusWord = page.toLong() shl 1))
         }
     }
 
@@ -153,6 +239,6 @@ object Verify {
             println("DISPLAY+CHECK+ACTIVATE OK: $model ${pkg.widgets.size} nodes")
             if (model != models.first()) draw(live, model)
         }
-        println("RENDER COMPLETE F510C,F510S 1280x480")
+        println("RENDER COMPLETE F510C,F510S,F410S 1280x480")
     }
 }

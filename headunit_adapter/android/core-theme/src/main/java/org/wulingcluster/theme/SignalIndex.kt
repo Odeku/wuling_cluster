@@ -24,6 +24,7 @@ internal enum class Input {
     TIRES,
     LAMPS,
     CARD,
+    RAW_FRAME,
     EXTRA;
 
     val bit = 1 shl ordinal
@@ -72,11 +73,13 @@ internal enum class Input {
                 "gear",
                 "gear_strip" -> GEAR.bit
                 "powertrain_mode",
-                "drive_mode" -> MODE.bit
+                "drive_mode" -> MODE.bit or CARD.bit
                 "lamp_primary" -> LAMPS.bit or MODE.bit
-                "fault_codes", "fault_active" -> LAMPS.bit
+                "fault_codes", "fault_active" -> LAMPS.bit or CARD.bit or EXTRA.bit
+                "uptime_ms", "frame_sequence", "frame_flags", "power_raw" -> RAW_FRAME.bit
                 "clock" -> CLOCK.bit
                 else -> when {
+                    key.startsWith("lamp.") -> LAMPS.bit
                     key in InstrumentSignals.names -> instrumentFields
                     key.startsWith("tire_") -> TIRES.bit
                     else -> 0
@@ -84,7 +87,10 @@ internal enum class Input {
             }
 
         fun changes(a: StandardVehicleState, b: StandardVehicleState): Int {
+            if (a.vehicleFresh != b.vehicleFresh) return (1 shl entries.size) - 1
             var bits = 0
+            if (a.uptimeMs != b.uptimeMs || a.frameSequence != b.frameSequence ||
+                a.frameFlags != b.frameFlags || a.powerRaw != b.powerRaw) bits = bits or RAW_FRAME.bit
             if (a.speedKmh != b.speedKmh) bits = bits or SPEED.bit
             if (a.powerPct != b.powerPct) bits = bits or POWER.bit
             if (a.powerKw != b.powerKw) bits = bits or KW.bit
@@ -94,7 +100,7 @@ internal enum class Input {
             if (a.odoKm != b.odoKm) bits = bits or ODO.bit
             if (a.tripKm != b.tripKm) bits = bits or TRIP.bit
             if (a.driveMode != b.driveMode || a.powertrain != b.powertrain) bits = bits or MODE.bit
-            if (a.gear != b.gear) bits = bits or GEAR.bit
+            if (a.gear != b.gear || a.gearValid != b.gearValid) bits = bits or GEAR.bit
             if (a.clockText != b.clockText) bits = bits or CLOCK.bit
             if (
                 !a.tireKpa.contentEquals(b.tireKpa) ||
@@ -123,14 +129,19 @@ internal enum class Input {
 internal val String.isTimedMediaSignal: Boolean
     get() = when (this) {
         "media_progress", "media_position_ms", "media_position_text", "media_remaining_text",
-        "media_lyric_prev", "media_lyric_current", "media_lyric_next" -> true
+        "media_lyric_prev", "media_lyric_current", "media_lyric_next", "media.lyric_index",
+        "media.lyric_start_ms", "media.lyric_end_ms", "media.lyric_progress", "media.remaining_ms" -> true
         else -> false
     }
 
 internal class VisibilityRule(private val w: ThemeWidget) {
     val op = w.condition.substringBefore(':')
     val arg = w.condition.substringAfter(':')
-    val key = if (op == "lt" || op == "gt") Signals.legacy(arg.substringBefore(':')) else ""
+    val key = when (op) {
+        in Signals.comparisons, in Signals.presence -> Signals.legacy(arg.substringBefore(':'))
+        "nav", "media", "app" -> w.condition
+        else -> ""
+    }
     val page = w.pageFilter
     val threshold = if (key.isNotEmpty()) arg.substringAfter(':').toFloatOrNull() else null
     val inputs =
@@ -144,21 +155,30 @@ internal class VisibilityRule(private val w: ThemeWidget) {
 
     fun matches(s: StandardVehicleState): Boolean {
         if (!w.visible || w.pageFilter >= 0 && w.pageFilter != s.curPage) return false
+        if (s.vehicleFresh == false && (op == "on" || op == "off" || op == "gear" || op == "powertrain")) return false
         return when (op) {
             "" -> true
             "on" -> s.hasLamp(arg)
             "off" -> !s.hasLamp(arg)
-            "gear" -> s.gear == arg
+            "gear" -> s.gearValid && s.gear == arg
             "powertrain" -> s.powertrain == arg
             "day" -> !s.themeDark
             "night" -> s.themeDark
-            "lt",
-            "gt" -> {
-                val value =
-                    if (key.startsWith("media_")) ThemeMediaState.number(key) ?: return false
-                    else Signals.number(key, s) ?: return false
-                val limit = threshold ?: return false
-                if (op == "lt") value < limit else value > limit
+            "has" -> Signals.present(key, s)
+            "missing" -> !Signals.present(key, s)
+            "nav", "media", "app" -> BindingFrame.current.matches(w.condition)
+            in Signals.comparisons -> {
+                val value = Signals.number(key, s)?.takeIf { it.isFinite() } ?: return false
+                val limit = threshold?.takeIf { it.isFinite() } ?: return false
+                if (key.startsWith("media_") && !Signals.present(key, s)) return false
+                when (op) {
+                    "lt" -> value < limit
+                    "le" -> value <= limit
+                    "gt" -> value > limit
+                    "ge" -> value >= limit
+                    "eq" -> value == limit
+                    else -> value != limit
+                }
             }
             else -> InstrumentSignals.matches(w.condition, s)
         }
@@ -174,6 +194,9 @@ internal class SignalIndex(nodes: List<BakedNode>) {
     // Include inherited conditions even for hidden children. A bridge event can reveal them.
     val media = BitSet()
     val timedMediaRules = BitSet()
+    val navigation = BitSet()
+    val runtime = BitSet()
+    val extraMedia = BitSet()
     val ambient = BitSet()
     val covers = BitSet()
 
@@ -183,7 +206,10 @@ internal class SignalIndex(nodes: List<BakedNode>) {
             all.set(i)
             if (w.dynamic == DYNAMIC_COVER_AMBIENT) ambient.set(i)
             if (w.dynamic == DYNAMIC_COVER || ambient[i]) covers.set(i)
-            if (w.binding.startsWith("media_") || covers[i] || node.rules.any { it.key.startsWith("media_") })
+            if (w.binding.isNavBinding || node.rules.any { it.key.isNavBinding }) navigation.set(i)
+            if (w.binding.isRuntimeBinding || node.rules.any { it.key.isRuntimeBinding }) runtime.set(i)
+            if (w.binding.isExtraMedia || node.rules.any { it.key.isExtraMedia }) extraMedia.set(i)
+            if (w.binding.isMediaBinding || covers[i] || node.rules.any { it.key.isMediaBinding })
                 media.set(i)
             if (node.rules.any { it.key.isTimedMediaSignal }) timedMediaRules.set(i)
             var bits = node.inputs

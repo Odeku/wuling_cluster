@@ -22,7 +22,7 @@ object RuntimeSignals {
             "high_beam", "front_fog", "rear_fog", "low_beam", "side_marker",
             "epb_work", "lam_off", "avh_work",
             "charging_status", "power_recycle", "hv_ready",
-        )
+        ).let { it + (org.wulingcluster.sdk.ClusterLampLabels.names.keys - it.toSet()) }
 
     fun lampLabel(key: String): String =
         when (key) {
@@ -71,32 +71,38 @@ object RuntimeSignals {
             "gpf_warn" -> "GPF"
             "engine_fault" -> "发故"
             "eng_oil_prs" -> "机油"
-            else -> key.take(4).uppercase(Locale.ROOT)
+            else -> org.wulingcluster.sdk.ClusterLampLabels.names[key] ?: key.take(4).uppercase(Locale.ROOT)
         }
 
     /** 当前只输出一个灯名；无灯返回空串（主题端不占位）。 */
     fun primaryLamp(s: StandardVehicleState): String =
         LAMP_PRIORITY.firstOrNull { s.hasLamp(it) }?.let(::lampLabel) ?: ""
 
-    /**
-     * XG10 0x3B 为单字节 ASCII：N→标准、E→经济、S→运动。
-     * 经济+ 的原始字符待实车抓包确认，这里先兼容常见的 EP / E+ / ECO+ / ECON+ 写法。
-     */
-    fun driveModeText(raw: String): String =
-        when (raw.trim().uppercase(Locale.ROOT)) {
-            "E" -> "经济"
-            "S" -> "运动"
-            "EP", "E+", "ECO+", "ECON+" -> "经济+"
-            else -> "标准"
-        }
+    /** 原厂大小写是两种驾驶模式。旧主题的多字符别名也保留。 */
+    fun driveModeText(raw: String, modelId: String? = null): String {
+        val mode = raw.trim()
+        if (mode.uppercase(Locale.ROOT) in listOf("EP", "E+", "ECO+", "ECON+")) return "经济+"
+        val resolved = DriveModeDisplay.resolve(mode, modelId)
+        return if (modelId == null && mode != "P" && resolved == DriveModeDisplay.UNKNOWN)
+            DriveModeDisplay.STANDARD.label else resolved.label
+    }
 
-    /** `vehicle.fault_codes`：故障位图 W1/W2 原始十六进制（与车辆信息页一致，无 DTC 解码）。 */
-    fun faultCodes(s: StandardVehicleState): String =
-        "W1=0x${java.lang.Long.toHexString(s.lampWord1).uppercase(Locale.ROOT)} W2=0x${java.lang.Long.toHexString(s.lampWord2).uppercase(Locale.ROOT)}"
+    // XG10 pkt10 灯字。仅已识别的故障告警，不把 READY、转向、开门、安全带等状态计作故障。
+    // W1: 12V、制动红/黄、EPB/AVH 故障、限功、绝缘、EVP、EPS、胎压、ABS。
+    private const val FAULT_W1 = 0xFFAE_4000L
+    // W2: 热失控、电机过热、整车、气囊、发动机、机油、水温、颗粒捕捉器、变速器。
+    private const val FAULT_W2 = 0x0001_F00FL
 
-    /** `vehicle.fault_active`：故障位图任一位置位为 1，供 `lt/gt` 条件切换高亮样式。 */
+    private fun words(w1: Long, w2: Long): String =
+        "W1=0x${w1.toString(16).uppercase(Locale.ROOT)} W2=0x${w2.toString(16).uppercase(Locale.ROOT)}"
+
+    fun lampWords(s: StandardVehicleState): String = words(s.lampWord1, s.lampWord2)
+
+    /** 故障灯位图，保留原始位号，不代表诊断故障码（DTC）。 */
+    fun faultCodes(s: StandardVehicleState): String = words(s.lampWord1 and FAULT_W1, s.lampWord2 and FAULT_W2)
+
     fun faultActive(s: StandardVehicleState): Float =
-        if (s.lampWord1 != 0L || s.lampWord2 != 0L) 1f else 0f
+        if ((s.lampWord1 and FAULT_W1) != 0L || (s.lampWord2 and FAULT_W2) != 0L) 1f else 0f
 }
 
 /** One immutable signal projection. Retain the old numeric values for incremental gauge damage. */

@@ -19,6 +19,7 @@ from theme_check import CAT, KNOWN, require, verify_scene
 
 M = 1024 * 1024
 RESERVED = {"nav_fullbleed_hud", "music_fullscreen_stage", "apple_triple_cluster"}
+TARGETS = ("MULTI_XG10", "F510C", "F510S", "F410S", "ICV224_XG10")
 ROOTS = {"manifest.json", "layout.json", "resources.json", "preview.png"}
 
 
@@ -149,7 +150,7 @@ def validate(path, preview=None, *, draft=False, overlay=None):
     variants = manifest.get("variants",{})
     for target, key in variants.items():
         require(key.startswith("variants/") and key.endswith(".json"), f"变体路径错误 {key}")
-        if target not in {"MULTI_XG10","F510C","F510S","ICV224_XG10"}:
+        if target not in TARGETS:
             notes.append(f"当前车型档案可能无法匹配 {target}")
         variant = parse(read(key))
         needs_wallpaper |= has_wallpaper(variant)
@@ -292,6 +293,26 @@ def unpack(args):
     print(f"已解包 {len(items)} 项。修改前请检查源包，打包时按引用重建资源索引。")
 
 
+def create_variant(args):
+    """Clone the editable main layout and include its dimensions in the new variant."""
+    root = args.directory.resolve()
+    require(root.is_dir() and not (root/"project.json").exists(), "请指定新建或解包的工作目录")
+    manifest = root/"manifest.json"
+    require(not manifest.is_symlink(), "清单不能是符号链接")
+    data, _ = validate(root, draft=True)
+    original = data["manifest.json"]
+    doc = parse(original)
+    variants = doc.setdefault("variants", {})
+    key = f"variants/{args.target}.json"
+    require(args.target not in variants and key.casefold() not in {v.casefold() for v in variants.values()},
+            f"此变体或路径已存在 {args.target}")
+    layout = parse(data["layout.json"])
+    layout.update(width=doc["width"], height=doc["height"])
+    variants[args.target] = key
+    replace_files(root, manifest, original, encode(doc), {key: encode(layout)})
+    print(f"已从主布局创建 {key}，后续编辑指定 --variant {args.target}")
+
+
 def update(args):
     """Validate a candidate layout before replacing the draft. Never edit a ZIP or an internal App project."""
     root = args.directory.resolve()
@@ -330,9 +351,14 @@ def update(args):
         ids = [n["id"]]
     else:
         ids = studio.change(doc, args)
-    candidate = encode(doc)
+    replace_files(root, dest, original, encode(doc), assets)
+    print(f"已更新 {key} · {', '.join(ids)}")
+
+
+def replace_files(root, dest, original, candidate, assets):
+    key = dest.relative_to(root).as_posix()
     validate(root, draft=True, overlay={key:candidate, **assets})
-    require(dest.read_bytes() == original, "布局已被其他程序修改，请重新加载")
+    require(dest.read_bytes() == original, "文件已被其他程序修改，请重新加载")
     staged = dest.with_name("." + uuid.uuid4().hex + ".tmp")
     created = []
     try:
@@ -351,7 +377,6 @@ def update(args):
         for f in reversed(created):
             f.unlink(missing_ok=True)
         raise
-    print(f"已更新 {key} · {', '.join(ids)}")
 
 
 def main():
@@ -366,9 +391,13 @@ def main():
     p.add_argument("--model",default="MULTI_XG10")
     p.add_argument("--author",default="user")
     p.add_argument("--id")
+    p=cmds.add_parser("variant",help="从主布局复制一份独立车型变体")
+    p.add_argument("directory",type=Path)
+    p.add_argument("target",choices=TARGETS)
     p=cmds.add_parser("list",help="查组件、条件和信号，支持中文与编辑器别名")
-    p.add_argument("kind",choices=("components","basic","instruments","presets","signals","numeric","conditions","lamps"))
+    p.add_argument("kind",choices=("components","basic","instruments","presets","categories","signals","numeric","conditions","lamps"))
     p.add_argument("query",nargs="?",default="")
+    p.add_argument("--category",choices=studio.CATEGORIES,help="按前缀筛选 signals 或 numeric，查 list categories")
     for name, help_text in (("node","打印单节点，车速组打印三个节点的数组"),("add","在工作目录添加节点"),
                             ("edit","编辑或替换现有节点"),("skin","给独立 CAR 节点导入整套车模 ZIP"),
                             ("wallpaper","设置背景图片、视频、压暗与联动条件")):
@@ -403,7 +432,7 @@ def main():
     p.add_argument("directory",type=Path)
     args=cli.parse_args()
     if args.command=="list":
-        for line in studio.list_items(args.kind,args.query.strip().casefold()):
+        for line in studio.list_items(args.kind,args.query.strip().casefold(),args.category):
             print(line)
     elif args.command=="node":
         nodes=studio.create(args)
@@ -417,7 +446,7 @@ def main():
                 print(f"{key}  {typ}  ({x},{y}) {w}×{h}  visible={visible} top={top} page={page} {cond}")
         print("草稿结构检查通过，交付前仍需严格检查" if args.draft else "静态检查通过")
     else:
-        {"new":new,"pack":pack,"unpack":unpack}[args.command](args)
+        {"new":new,"variant":create_variant,"pack":pack,"unpack":unpack}[args.command](args)
 
 
 if __name__=="__main__":

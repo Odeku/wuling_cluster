@@ -5,7 +5,7 @@ import uuid
 
 from theme_check import bounded, require
 
-STATES = ("parked", "driving", "charging", "navigation", "eco", "eco_plus", "normal", "sport")
+STATES = ("parked", "driving", "charging", "navigation", "cruise", "eco", "eco_plus", "normal", "sport")
 KEYS = ("default", "day", "night") + tuple(k + suffix for suffix in ("", "+day", "+night") for k in STATES)
 TEXT = {"kind", "fit", "color", "endColor", "overlay", "shade", "asset", "poster"}
 BOOL = {"flipX", "flipY", "loop"}

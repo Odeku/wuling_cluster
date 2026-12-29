@@ -18,7 +18,23 @@ OPTIONS = {"align": ("left","center","right"), "overflow": ("fit","clip","legacy
            "imageFit": ("fit","crop","stretch")}
 
 
-def list_items(kind, query):
+CATEGORIES = sorted({source.split(".", 1)[0] for source in CAT["signals"]})
+CATEGORY_LABELS = {"vehicle": "车辆与仪表", "battery": "电池", "fuel": "燃油", "media": "音乐与歌词",
+                   "nav": "导航与巡航", "system": "系统", "app": "应用", "lamp": "指示灯"}
+PATTERNS = {"has": "有值", "missing": "无值", "lt": "数值小于", "le": "数值小于等于",
+            "gt": "数值大于", "ge": "数值大于等于", "eq": "数值等于", "ne": "数值不等于"}
+
+
+def list_items(kind, query, category=None):
+    require(not category or kind in ("signals", "numeric"), "只有 signals、numeric 支持 --category")
+    if kind == "categories":
+        for key in CATEGORIES:
+            count = sum(k.startswith(key + ".") for k in CAT["signals"])
+            numbers = sum(k.startswith(key + ".") for k in CAT["numeric"])
+            line = f"{key}  {CATEGORY_LABELS.get(key, key)}  {count} 项，其中 {numbers} 项数值"
+            if query in line.casefold():
+                yield line
+        return
     menus = {"components": PALETTE, "basic": STUDIO["basic"], "instruments": CAT["components"],
              "presets": STUDIO["presets"]}
     if kind in menus:
@@ -31,14 +47,19 @@ def list_items(kind, query):
         return
     if kind == "conditions":
         items = [(k or "always", CAT["conditionLabels"].get(k,"") or "始终显示") for k in CAT["conditions"]]
-        items += list(zip(CAT["conditionPatterns"], ("数值低于阈值", "数值高于阈值")))
+        items += [(k, PATTERNS.get(k.partition(":")[0], "")) for k in CAT["conditionPatterns"]]
     elif kind == "numeric":
         items = [(k,CAT["signals"][k]) for k in CAT["numeric"]]
     elif kind == "lamps":
-        items = list(CAT["lamps"].items()) + [("hv","HV 高压上电，仅 INDICATOR"), ("ALL_STRIP","整条灯带，用于 LAMP")]
+        items = list(CAT["lamps"].items())
+        if "hv" not in CAT["lamps"]:
+            items.append(("hv", "HV 高压上电，单灯显示用 INDICATOR"))
+        items.append(("ALL_STRIP", "整条灯带，用于 LAMP"))
     else:
         items = CAT[kind].items()
     for k, text in items:
+        if category and not k.startswith(category + "."):
+            continue
         line = f"{k}  {text}"
         if query in line.casefold():
             yield line
@@ -113,8 +134,8 @@ def configure(n, args):
                 n["topSafety"] = True
             if source != sub(n,"Binding").get("source"):
                 d["format"] = "文字" if source == "-" else "%s"
-                if source == "vehicle.fault_active":
-                    d["precision"] = 0
+                if source not in CAT["numeric"]:
+                    d.pop("precision", None)
         elif kind == "POWER_RAIL":
             require(source == "vehicle.power_pct", "POWER_RAIL 绑定 vehicle.power_pct")
         else:

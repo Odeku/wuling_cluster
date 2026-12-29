@@ -41,7 +41,10 @@ import org.wulingcluster.protocol.TargetRegistry
 import org.wulingcluster.protocol.Xg10Protocol
 import org.wulingcluster.renderer.ClusterCompositorEngine
 import org.wulingcluster.renderer.JpegBudgetController
+import org.wulingcluster.sdk.StandardVehicleState
 import org.wulingcluster.sdk.VideoChannel
+import org.wulingcluster.theme.InstrumentSignals
+import org.wulingcluster.theme.RuntimeSignals
 
 @Composable
 fun VideoLayersScreen() {
@@ -137,11 +140,12 @@ fun DataBusScreen() {
             .padding(22.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        SignalBrowser()
         DriverAssistPanel(vehicle, link)
         BizCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("${Xg10Protocol.F510S_LAMP_TABLE.size} 项指示灯与异常告警实时映射", color = BizColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Text("${Xg10Protocol.F510S_LAMP_TABLE.size + 1} 项指示灯与异常告警实时映射", color = BizColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     Text(
                         if (!fresh) "等待车况" else "W1=0x${vehicle.lampWord1.toString(16).uppercase()}  W2=0x${vehicle.lampWord2.toString(16).uppercase()}",
                         color = BizColors.TextSecondary,
@@ -150,7 +154,7 @@ fun DataBusScreen() {
                     )
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Xg10Protocol.F510S_LAMP_TABLE.forEach { lamp ->
+                    (Xg10Protocol.F510S_LAMP_TABLE + Xg10Protocol.HV_LAMP).forEach { lamp ->
                         val on = fresh && vehicle.hasLamp(lamp.key)
                         IndicatorPill(lamp.label, if (on) lampTint(lamp.key, vehicle) else null)
                     }
@@ -164,12 +168,16 @@ fun DataBusScreen() {
                     Text("实时车况", color = BizColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     KeyVal("车速 / 挡位 / 模式", "${vehicle.speedKmh} km/h · ${vehicle.gear} · ${vehicle.driveModeReading()}")
                     KeyVal("实时功率 / SOC", "${vehicle.powerKw} kW (${vehicle.powerPct}%) · ${vehicle.soc}%")
-                    KeyVal("纯电 / 燃油续航", "${vehicle.evRangeKm} km / ${vehicle.fuelRangeKm} km")
+                    KeyVal("纯电 / 燃油续航", "${vehicle.evRangeKm} km / " + if (vehicle.powertrain == "PHEV") "${vehicle.fuelRangeKm} km" else "—")
+                    if (vehicle.powertrain == "PHEV") KeyVal("燃油量原值", vehicle.fuelBars.toString())
                     KeyVal("ODO / Trip / HEV", "${vehicle.odoKm} / ${"%.1f".format(vehicle.tripKm)} / ${vehicle.hevOdoKm} km")
                     KeyVal("四轮胎压 (kPa)", vehicle.tireKpa.joinToString(" / "))
                     KeyVal("四轮轮询胎温 (°C)", vehicle.tireTempC.joinToString(" / "))
+                    KeyVal("四轮告警码（左前 / 右前 / 左后 / 右后）", vehicle.tireAlert.joinToString(" / "))
                 }
             }
+            // 诊断字按仪表秒采样，避免帧号、功率原值让整组十六进制文本每帧格式化。
+            InstrumentDiagnostics(remember(vehicle.modelId, vehicle.swVersion, vehicle.uptimeMs / 1000L) { vehicle })
         }
 
         BizCard(modifier = Modifier.fillMaxWidth()) {
@@ -183,6 +191,30 @@ fun DataBusScreen() {
                     subscribers.forEach { BizPill(it, fg = BizColors.Ok, bg = BizColors.OkSoft, border = BizColors.Ok) }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun InstrumentDiagnostics(sample: StandardVehicleState) {
+    fun signal(key: String) = InstrumentSignals.text(key, sample) ?: "—"
+    BizCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("仪表原始数据", color = BizColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text("每秒采样一次。平均能耗的单位待确认，声音请求不代表实际发声。", color = BizColors.TextSecondary, fontSize = 12.sp)
+            KeyVal("车型 / 分辨率", "${sample.modelId} · ${sample.screenWidth} × ${sample.screenHeight}")
+            KeyVal("软件 / MCU 版本", "${signal("sw_version")} / ${signal("mcu_version")}")
+            KeyVal("仪表月日 / 时分秒", "${signal("instrument_date")} / ${signal("instrument_clock")}")
+            KeyVal("运行毫秒 / 变化计数 / 帧标志", "${sample.uptimeMs} / ${signal("frame_sequence")} / ${signal("frame_flags")}")
+            KeyVal("平均油耗 / 平均电耗 / 功率原值", "${signal("avg_fuel_raw")} / ${signal("avg_electric_raw")} / ${signal("power_raw")}")
+            KeyVal("投屏许可 / 显示模式码 / 动画完成", "${signal("allow_disp")} / ${sample.dispMode} / ${signal("anim_done")}")
+            KeyVal("当前页 / 翻页字页号 / 翻页提示位", "${sample.curPage} / ${signal("page_status_number")} / ${signal("rolling_switch")}")
+            KeyVal("翻页状态字 / 车模门灯字", "${signal("page_status_word")} / 0x${sample.carBodyWord.toString(16).uppercase().padStart(4, '0')}")
+            KeyVal("声音请求低字 / 高字", "${signal("sound_word")} / ${signal("sound_word_high")}")
+            KeyVal("驾驶辅助 0x60 / 0x64", "${signal("adas_word_60")} / ${signal("adas_word_64")}")
+            KeyVal("前方目标类型 / 颜色码", "${signal("target_type")} / ${signal("target_color")}")
+            KeyVal("车辆 / 驾驶辅助提示编号", "${sample.faultPopupId} / ${sample.adasPopupId}")
+            KeyVal("故障告警灯位图（非 DTC）", RuntimeSignals.faultCodes(sample))
         }
     }
 }

@@ -13,6 +13,7 @@ python -B "$tool" wallpaper work/draft wall --when day --kind gradient --set col
 python -B "$tool" wallpaper work/draft wall --when parked+night --source work/loop.mp4 --poster work/poster.jpg --set fps=10 --set dim=40
 python -B "$tool" wallpaper work/draft wall --when parked+night --set startMs=500 --set endMs=3500 --set speed=1.25
 python -B "$tool" wallpaper work/draft wall --when navigation --kind solid --set color=#172334
+python -B "$tool" wallpaper work/draft wall --when cruise+night --kind solid --set color=#102637
 python -B "$tool" check work/draft --draft
 ```
 
@@ -26,7 +27,7 @@ python -B "$tool" check work/draft --draft
 
 - `wallpaper` 放在绘制组件中。其 `decorations` 为布尔值，`rules` 是有序数组，元素为 `{"whenKey":"day","style":{"kind":"solid","color":"#D8E8EF"}}`。取首个匹配项，不能重复条件。未匹配时沿用旧背景。
 - 每条规则的 `style` 保留首项，`additionalStyles` 数组按顺序放后续各项，`intervalSeconds` 与 `style` 同级。每项都可独立裁剪、调色和设置播放参数。静态兼容导出和不支持轮播的旧版壁纸读取器取首项，静态视频画面使用其封面。
-- 共用的 `default` 始终放在末尾。可单独设 `night`、`day`，也可设 `parked`、`charging`、`driving`、`navigation`、`eco`、`eco_plus`、`normal`、`sport`，后八项支持 `+day` 或 `+night` 后缀。充电和驻车同时匹配时，将更具体的充电规则排在前面。
+- 共用的 `default` 始终放在末尾。可单独设 `night`、`day`，也可设 `parked`、`charging`、`driving`、`navigation`、`cruise`、`eco`、`eco_plus`、`normal`、`sport`，后九项支持 `+day` 或 `+night` 后缀，合计 30 个唯一条件。`navigation` 表示路线导航，`cruise` 表示高德道路巡航，车辆定速巡航或 ACC 不触发它。旧版 App 可能无法导入含巡航规则的主题。充电和驻车同时匹配时，将更具体的充电规则排在前面。
 - `style.kind` 支持 `solid`、`gradient`、`image`、`video`。图像的 `asset` 与 MP4 的 `poster` 位于 `assets/`。MP4 的 `asset` 在 `videos/`，单文件不超过 16 MiB，长边不超过 1920，短边不超过 1088。建议 1280×480 H.264，播放时忽略音轨。壁纸节点区域最多 2,097,152 像素。
 - `pack` 遇到壁纸时将包内 `minRuntime` 提升为 3，布局保持 V2。需要旧版支持时，在新版 App 使用静态兼容导出。它会保留日夜画面，舍去动态视频和车辆状态切换。模拟脚本生成的封面副本仍需运行时 3。
 

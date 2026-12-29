@@ -1,5 +1,6 @@
 """Static checks for editable Wuling Cluster theme V2 scenes."""
 import json
+import operator
 import re
 import struct
 from pathlib import Path
@@ -58,11 +59,17 @@ def skin_paths(raw, key, draft=False):
     return paths
 
 
+NUMERIC_TESTS = {"lt": operator.lt, "le": operator.le, "gt": operator.gt,
+                 "ge": operator.ge, "eq": operator.eq, "ne": operator.ne}
+
+
 def condition_ok(condition):
     if condition in CAT["conditions"]:
         return True
     fields = condition.split(":")
-    if len(fields) == 3 and fields[0] in ("lt", "gt") and fields[1] in CAT["numeric"]:
+    if len(fields) == 2 and fields[0] in ("has", "missing"):
+        return fields[1] in CAT["signals"]
+    if len(fields) == 3 and fields[0] in NUMERIC_TESTS and fields[1] in CAT["numeric"]:
         return bool(re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?", fields[2])
                     and abs(float(fields[2])) <= 3.4028234e38)
     return False
@@ -73,14 +80,26 @@ def exclusive(a,b):
         return True
     op, _, x = a.partition(":")
     other, _, y = b.partition(":")
-    if op == other and op in ("powertrain","gear"):
+    if op == other and op in ("powertrain","gear","model","drive"):
         return x != y
-    if {op,other} == {"on","off"}:
+    if {op,other} in ({"on","off"}, {"body","body_off"}, {"has","missing"}):
         return x == y
-    if {op,other} == {"lt","gt"}:
-        upper, lower = (x,y) if op=="lt" else (y,x)
-        return (upper.split(":")[0] == lower.split(":")[0] and
-                f32(float(upper.split(":")[1])) <= f32(float(lower.split(":")[1])))
+    sx, _, px = x.partition(":")
+    sy, _, py = y.partition(":")
+    if sx != sy:
+        return False
+    if (op == "missing" and other in NUMERIC_TESTS) or (other == "missing" and op in NUMERIC_TESTS):
+        return True
+    if op in NUMERIC_TESTS and other in NUMERIC_TESTS:
+        a, b = f32(float(px)), f32(float(py))
+        if op == "eq":
+            return not NUMERIC_TESTS[other](a, b)
+        if other == "eq":
+            return not NUMERIC_TESTS[op](b, a)
+        if op in ("lt", "le"):
+            op, other, a, b = other, op, b, a
+        if op in ("gt", "ge") and other in ("lt", "le"):
+            return a > b or (a == b and (op == "gt" or other == "lt"))
     return False
 
 
@@ -97,6 +116,7 @@ def verify_scene(layout, w, h, title, asset, notes, draft=False):
         by_id[key] = n
     speed, bay, pages, lamps = False, False, False, False
     speed_boxes, foreground = {}, {}
+    strip_issues = []
 
     def visit(n, parent, lineage, inherited_page=-1, active=True, rules=()):
         nonlocal speed, bay, pages, lamps
@@ -133,10 +153,6 @@ def verify_scene(layout, w, h, title, asset, notes, draft=False):
                 (kind != "INSTRUMENT" and "component" not in d), f"{key} 无效仪表组件 {inst}")
         source = kinds["Binding"]["source"] if "Binding" in kinds else ""
         require("Binding" not in kinds or not visible or source in KNOWN, f"{key} 无效绑定 {source}，请查 list signals")
-        if visible and source.startswith("lamp."):
-            notes.append(f"{key} 灯位绑定不提供普通文本，优先用 lampKey 或 on: 条件")
-        if visible and source == "vehicle.fault_active" and kind == "TEXT" and d.get("precision",-1) < 0:
-            notes.append(f"{key} 原始灯字非零包括 READY，显示 0/1 时请设 precision=0")
         vis = kinds.get("Visibility", {})
         require("Binding" not in kinds or set(kinds["Binding"]) == {"type","source"},
                 f"{key} Binding 只支持 type 和 source")
@@ -145,7 +161,9 @@ def verify_scene(layout, w, h, title, asset, notes, draft=False):
         require(type(page) is int and (not visible or page in [-1] + CAT["pages"]), f"{key} 页号 {page} 不可用")
         require(isinstance(cond, str) and (not visible or condition_ok(cond)), f"{key} 无效显示条件 {cond!r}")
         if visible and cond:
-            active = active and not any(exclusive(cond, other) for other in rules)
+            if active and any(exclusive(cond, other) for other in rules):
+                active = False
+                notes.append(f"{key} 与上级显示条件冲突，此节点不会出现")
             rules += (cond,)
         active = active and (inherited_page < 0 or page < 0 or inherited_page == page)
         effective_page = inherited_page if page < 0 else page
@@ -186,7 +204,20 @@ def verify_scene(layout, w, h, title, asset, notes, draft=False):
                              (None,"","turn_left","turn_right","ALL_STRIP") and "off:"+d["lampKey"] in rules))
             pages |= drawable and (effective_page >= 0 or kind == "PAGE_CARD")
             bay |= inst == "NAV_BAY"
-            lamps |= inst in ("SAFETY_BAR", "NAV_TOP_BAR") or d.get("lampKey") == "ALL_STRIP"
+            is_strip = inst in ("SAFETY_BAR", "NAV_TOP_BAR") or (kind == "LAMP" and d.get("lampKey") == "ALL_STRIP")
+            if is_strip:
+                issues = []
+                if not unconditional:
+                    issues.append("存在显示条件或分页限制")
+                if not top:
+                    issues.append("未置顶")
+                # Advisory only. Scale the minimum with the design canvas.
+                if width * 2 < w or height * 10 < h:
+                    issues.append("尺寸偏小")
+                if issues:
+                    strip_issues.append(f"{key}（{'、'.join(issues)}）")
+                else:
+                    lamps = True
             readable = not any(re.fullmatch(r"#00[0-9a-fA-F]{6}", d.get(c, ""))
                                for c in ("colorDark", "colorLight"))
             if d.get("modeTint") and re.fullmatch(r"#00[0-9a-fA-F]{6}", d.get("accentColor","")):
@@ -259,5 +290,8 @@ def verify_scene(layout, w, h, title, asset, notes, draft=False):
     if bay and pages:
         notes.append(f"{title} 主题页可能优先消耗翻页键。若需副舱独立翻页，请去掉有效页号和 PAGE_CARD")
     if not lamps:
-        notes.append(f"{title} 未检测到整条安全灯带，核对告警显示和车速遮挡")
+        if strip_issues:
+            notes.append(f"{title} 未检测到完整的常显置顶安全灯带，检查 {'、'.join(strip_issues[:4])}")
+        else:
+            notes.append(f"{title} 未检测到整条安全灯带，核对告警显示和车速遮挡")
     return rows

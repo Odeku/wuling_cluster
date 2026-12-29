@@ -77,57 +77,60 @@ object Xg10Protocol {
 
     data class LampBit(val key: String, val label: String, val word: Int, val bit: Int, val critical: Boolean)
 
+    private fun indicator(key: String, word: Int, bit: Int, critical: Boolean) =
+        LampBit(key, org.wulingcluster.sdk.ClusterLampLabels.names.getValue(key), word, bit, critical)
+
     // 两款车共用一个显示位置，ICON_HV 与 ICON_READY 却是两路独立信号。
-    val HV_LAMP = LampBit("hv", "HV 高压指示", 2, 11, false)
+    val HV_LAMP = indicator("hv", 2, 11, false)
     val F510S_LAMP_TABLE: List<LampBit> = listOf(
-        LampBit("hv_ready", "READY 就绪", 1, 0, false),
+        indicator("hv_ready", 1, 0, false),
         // Word 1: pkt10[+0x08]
-        LampBit("side_marker", "示廓灯", 1, 1, false),
-        LampBit("low_beam", "近光灯", 1, 2, false),
-        LampBit("high_beam", "远光灯", 1, 3, false),
-        LampBit("rear_fog", "后雾灯", 1, 4, false),
-        LampBit("front_fog", "前雾灯", 1, 5, false),
-        LampBit("turn_left", "左转向灯", 1, 6, false),
-        LampBit("turn_right", "右转向灯", 1, 7, false),
-        LampBit("door_open", "车门未关", 1, 8, true),
-        LampBit("hood_open", "前机盖未关", 1, 9, true),
-        LampBit("trunk_open", "尾门未关", 1, 10, true),
-        LampBit("charging_line", "充电枪已连", 1, 11, false),
-        LampBit("charging_status", "充电中", 1, 12, false),
-        LampBit("soc_low", "低电量告警", 1, 13, false),
-        LampBit("batt_12v_fault", "12V蓄电池故障", 1, 14, true),
-        LampBit("batt_heat", "电池加热", 1, 15, false),
-        LampBit("power_recycle", "能量回收", 1, 16, false),
-        LampBit("epb_work", "电子手刹驻车", 1, 20, false),
-        LampBit("epb_fault", "电子手刹故障", 1, 21, true),
-        LampBit("avh_work", "自动驻车工作", 1, 22, false),
-        LampBit("avh_fault", "自动驻车故障", 1, 23, true),
-        LampBit("power_limit", "动力功率受限", 1, 24, true),
-        LampBit("insulated_fault", "整车绝缘故障", 1, 25, true),
-        LampBit("evp_fault", "电子真空泵故障", 1, 26, true),
-        LampBit("eps_fault", "转向助力故障", 1, 27, true),
-        LampBit("tire_pressure", "胎压异常总灯", 1, 28, true),
-        LampBit("abs_fault", "ABS故障", 1, 29, true),
-        LampBit("brake_system", "制动系统故障", 1, 30, true),
+        indicator("side_marker", 1, 1, false),
+        indicator("low_beam", 1, 2, false),
+        indicator("high_beam", 1, 3, false),
+        indicator("rear_fog", 1, 4, false),
+        indicator("front_fog", 1, 5, false),
+        indicator("turn_left", 1, 6, false),
+        indicator("turn_right", 1, 7, false),
+        indicator("door_open", 1, 8, true),
+        indicator("hood_open", 1, 9, true),
+        indicator("trunk_open", 1, 10, true),
+        indicator("charging_line", 1, 11, false),
+        indicator("charging_status", 1, 12, false),
+        indicator("soc_low", 1, 13, false),
+        indicator("batt_12v_fault", 1, 14, true),
+        indicator("batt_heat", 1, 15, false),
+        indicator("power_recycle", 1, 16, false),
+        indicator("epb_work", 1, 20, false),
+        indicator("epb_fault", 1, 21, true),
+        indicator("avh_work", 1, 22, false),
+        indicator("avh_fault", 1, 23, true),
+        indicator("power_limit", 1, 24, true),
+        indicator("insulated_fault", 1, 25, true),
+        indicator("evp_fault", 1, 26, true),
+        indicator("eps_fault", 1, 27, true),
+        indicator("tire_pressure", 1, 28, true),
+        indicator("abs_fault", 1, 29, true),
+        indicator("brake_system", 1, 30, true),
         // Word 2: pkt10[+0x0C]
-        LampBit("thermal_runaway", "电池热失控", 2, 0, true),
-        LampBit("motor_overheat", "电机过热", 2, 1, true),
-        LampBit("vehicle_fault", "整车系统故障", 2, 2, true),
-        LampBit("airbag", "安全气囊故障", 2, 3, true),
-        LampBit("seat_belt", "主驾安全带", 2, 4, true),
-        LampBit("seat_belt2", "副驾安全带", 2, 5, true),
-        LampBit("antitheft", "防盗认证", 2, 6, false),
-        LampBit("lam_off", "车道辅助关闭", 2, 8, false),
-        LampBit("esc_work", "ESC介入", 2, 9, false),
-        LampBit("esc_off", "ESC关闭", 2, 10, false),
-        LampBit("engine_fault", "发动机故障", 2, 12, true),
-        LampBit("eng_oil_prs", "机油压力异常", 2, 13, true),
-        LampBit("water_overheat", "冷却液过热", 2, 14, true),
-        LampBit("gpf_warn", "颗粒捕捉器", 2, 15, false),
-        LampBit("trans_mlf", "变速器故障", 2, 16, true),
-        LampBit("hdc", "陡坡缓降", 2, 22, false), // 实际按 hdcState in 1..3 判亮
+        indicator("thermal_runaway", 2, 0, true),
+        indicator("motor_overheat", 2, 1, true),
+        indicator("vehicle_fault", 2, 2, true),
+        indicator("airbag", 2, 3, true),
+        indicator("seat_belt", 2, 4, true),
+        indicator("seat_belt2", 2, 5, true),
+        indicator("antitheft", 2, 6, false),
+        indicator("lam_off", 2, 8, false),
+        indicator("esc_work", 2, 9, false),
+        indicator("esc_off", 2, 10, false),
+        indicator("engine_fault", 2, 12, true),
+        indicator("eng_oil_prs", 2, 13, true),
+        indicator("water_overheat", 2, 14, true),
+        indicator("gpf_warn", 2, 15, false),
+        indicator("trans_mlf", 2, 16, true),
+        indicator("hdc", 2, 22, false), // 实际按 hdcState in 1..3 判亮
         // 多态扩展灯（pkt10[+0x60] low 3 bits）
-        LampBit("adas_collision", "前碰撞预警", 0, 0, true), // 实际按 adasCollisionState in 1..6 判亮
+        indicator("adas_collision", 0, 0, true), // 实际按 adasCollisionState in 1..6 判亮
     )
 
     fun packFrame(msgType: Int, seq: Int, payload: ByteArray = ByteArray(0), flags: Int = 0): ByteArray {

@@ -872,11 +872,14 @@ class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
 
     private var carArtwork: CarArtwork? = null
     private var carWord = 0
+    private var useGenericCar = false
 
     /** 待机、巡航、导航共用同一帧的车型和门灯状态。 */
     fun prepareEgoCar(state: StandardVehicleState?) {
         val model = state?.modelId
         carWord = NavCarSignals.visibleWord(model, state?.carBodyWord ?: 0)
+        // F410S 暂无随项目分发的原厂车模。使用通用矢量示意，避免回退到静态 F510S。
+        useGenericCar = model == "F410S"
         carArtwork = when (model) {
             "F510C" -> f510cArtwork
             "F510S" -> f510sArtwork
@@ -945,7 +948,7 @@ class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
         try {
             canvas.translate(cx, groundY)
             groundShadow(canvas, width, height)
-            val artwork = carArtwork ?: staticArtwork
+            val artwork = if (useGenericCar) null else carArtwork ?: staticArtwork
             if (artwork != null) {
                 // 资源不完整时只画原 App 静态车模，不能沿用上一车型的开门状态。
                 val word = if (carArtwork == null) 0 else carWord
@@ -965,10 +968,11 @@ class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
                 return
             }
 
-            // 仅矢量兜底需要按配色准备车身材质。
+            // 通用矢量与缺图兜底共用车身材质。仅 F410S 叠加实时信号。
             prepareCar()
             canvas.scale(width / 96f, height / 96f)
             canvas.translate(-48f, -96f)
+            if (useGenericCar) drawGenericDoorsAndBeams(canvas, groundY, height)
 
             canvas.drawPath(tires, ink(rubber))
             canvas.drawLine(8f, 85f, 9f, 93f, pen(p.carWheelEdge, 1.5f))
@@ -1000,9 +1004,111 @@ class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
             rect.set(37f, 71f, 59f, 79f)
             canvas.drawRoundRect(rect, 2f, 2f, ink(alpha(rubber, 0.66f)))
             canvas.drawLine(40f, 77f, 56f, 77f, pen(alpha(bright, 0.40f), 1.6f))
+            if (useGenericCar) drawGenericTailAndLights(canvas)
         } finally {
             canvas.restoreToCount(saved)
         }
+    }
+
+    /** F410S 通用矢量示意，非原厂图层。按 96×96 车身坐标绘制，门灯只取当帧有效位。 */
+    private class GenericParts {
+        val door = Path().apply {
+            moveTo(17f, 0f)
+            lineTo(-2f, 4f)
+            lineTo(-19f, 17f)
+            lineTo(-18f, 35f)
+            lineTo(12f, 27f)
+            close()
+        }
+        val window = Path().apply {
+            moveTo(12f, 5f)
+            lineTo(-1f, 8f)
+            lineTo(-14f, 18f)
+            lineTo(8f, 14f)
+            close()
+        }
+        val beam = Path().apply {
+            moveTo(20f, 5f)
+            lineTo(-8f, -96f)
+            lineTo(43f, -96f)
+            lineTo(34f, 5f)
+            close()
+        }
+        val beamPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(0f, 5f, 0f, -96f, 0xC8D9F5FF.toInt(), 0x10C7EDFF, Shader.TileMode.CLAMP)
+        }
+    }
+
+    private val genericParts by lazy { GenericParts() }
+
+    private fun drawGenericDoorsAndBeams(canvas: Canvas, groundY: Float, height: Float) = with(NavCarSignals) {
+        if (carWord and (LOW_BEAM or HIGH_BEAM or LEFT_FRONT or RIGHT_FRONT or LEFT_REAR or RIGHT_REAR) == 0) return@with
+        val parts = genericParts
+        val unit = height / 96f
+        val beamLimit = NavCarPose.beamScale(groundY, height, unit, 96) / unit
+        for (side in 0..1) {
+            val saved = canvas.save()
+            try {
+                if (side == 1) canvas.scale(-1f, 1f, 48f, 0f)
+                // 分开绘制近光和远光，双灯开启时两道光束都保留。
+                if (beamLimit > 0f && carWord and HIGH_BEAM != 0) {
+                    val save = canvas.save()
+                    canvas.scale(.76f, beamLimit, 27f, 0f)
+                    canvas.drawPath(parts.beam, parts.beamPaint)
+                    canvas.restoreToCount(save)
+                }
+                if (beamLimit > 0f && carWord and LOW_BEAM != 0) {
+                    val save = canvas.save()
+                    canvas.scale(1f, min(.46f, beamLimit))
+                    canvas.drawPath(parts.beam, parts.beamPaint)
+                    canvas.restoreToCount(save)
+                }
+                for (row in 0..1) {
+                    val mask = (if (row == 0) LEFT_FRONT else LEFT_REAR) shl side
+                    if (carWord and mask == 0) continue
+                    val save = canvas.save()
+                    canvas.translate(if (row == 0) 2f else -3f, if (row == 0) 14f else 39f)
+                    canvas.drawPath(parts.door, ink(style.p.carMid))
+                    canvas.drawPath(parts.door, pen(bright, 2f))
+                    canvas.drawPath(parts.window, ink(rubber))
+                    canvas.drawLine(-16f, 32f, -15f, 24f, pen(0xFFFF972E.toInt(), 3f))
+                    canvas.restoreToCount(save)
+                }
+            } finally {
+                canvas.restoreToCount(saved)
+            }
+        }
+    }
+
+    private fun drawGenericTailAndLights(canvas: Canvas) = with(NavCarSignals) {
+        val open = carWord and TAIL != 0
+        if (open) {
+            // 上翻尾门下露出深色行李舱，保留两侧灯位。
+            canvas.drawRoundRect(19f, 30f, 77f, 71f, 6f, 6f, ink(rubber))
+            canvas.drawRoundRect(17f, 7f, 79f, 33f, 5f, 5f, ink(style.p.carMid))
+            canvas.drawRoundRect(17f, 7f, 79f, 33f, 5f, 5f, pen(bright, 2.5f))
+            canvas.drawRoundRect(22f, 11f, 74f, 25f, 4f, 4f, glassPaint)
+            canvas.drawLine(24f, 67f, 72f, 67f, pen(edge, 2f))
+        }
+        if (carWord and POSITION != 0) {
+            val y = if (open) 30f else 60f
+            canvas.drawLine(19f, y, 77f, y, pen(0xFFFF3648.toInt(), 3f))
+        }
+        if (carWord and BRAKE != 0) {
+            val brake = pen(0xFFFF2739.toInt(), 5f)
+            canvas.drawLine(7f, 56f, 17f, 60f, brake)
+            canvas.drawLine(89f, 56f, 79f, 60f, brake)
+            if (!open) canvas.drawLine(36f, 23f, 60f, 23f, brake)
+        }
+        val amber = pen(0xFFFFB325.toInt(), 5f)
+        if (carWord and TURN_LEFT != 0) canvas.drawLine(7f, 49f, 16f, 52f, amber)
+        if (carWord and TURN_RIGHT != 0) canvas.drawLine(89f, 49f, 80f, 52f, amber)
+        if (carWord and REVERSE != 0) {
+            val white = pen(0xFFFFFFFF.toInt(), 4f)
+            canvas.drawLine(19f, 76f, 28f, 76f, white)
+            canvas.drawLine(68f, 76f, 77f, 76f, white)
+        }
+        if (carWord and REAR_FOG != 0) canvas.drawLine(39f, 86f, 57f, 86f, pen(0xFFFF1C2A.toInt(), 4f))
     }
 
     // 微标保留大负形，细节不依赖底板的具体颜色。

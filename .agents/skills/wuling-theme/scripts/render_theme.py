@@ -11,6 +11,7 @@ import sys
 import tempfile
 import zipfile
 
+sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 MODULES = ("core-theme", "cluster-sdk", "core-protocol", "theme-visual-nav-fullbleed")
 RESOURCES = ("org/wulingcluster/theme/", "assets/f510s_icons/")
@@ -101,7 +102,6 @@ def preview_copy(archive, stage):
     with zipfile.ZipFile(archive) as z:
         if not any(p.startswith("videos/") for p in z.namelist()):
             return archive
-    sys.dont_write_bytecode = True
     import wctheme
     files = wctheme.read_zip(archive)
     dest = stage / "poster-source"
@@ -179,7 +179,14 @@ def render(args):
             if posters:
                 roundtrip.rename(shots / "poster-only-roundtrip.wctheme.zip")
             frames = list(shots.glob("*.png"))
-            require(len(frames) >= 16, "测试未生成完整的双车型截图")
+            scenes = ("day night adas acc120 alert ev idle door reverse charging tires navigation cruise "
+                      "cruise-day camera violation interval expired no-media invalid").split()
+            scenes.extend(f"target-{n}" for n in range(1, 8))
+            import theme_check
+            scenes.extend(f"p{n}" for n in theme_check.CAT["pages"])
+            missing = [f"{model}-{scene}.png" for model in ("F510C", "F510S", "F410S") for scene in scenes
+                       if not (shots / f"{model}-{scene}.png").is_file()]
+            require(not missing, f"三车型截图缺失 {missing}")
             for item in shots.iterdir():
                 shutil.move(str(item), str(out / item.name))
     except BaseException:

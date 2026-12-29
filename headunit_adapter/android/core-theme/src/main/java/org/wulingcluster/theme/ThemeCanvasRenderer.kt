@@ -84,8 +84,6 @@ class ThemeCanvasRenderer {
     private val l31Renderer = L31AuroraWingRenderer()
     @Volatile private var l31VisualPrefs: L31VisualPrefs = L31VisualPrefs()
     @Volatile private var l31MusicDataSource: L31MusicDataSource? = null
-    private var legacySignalTheme: ThemePackage? = null
-    private var legacyUsesSignals = false
     @Volatile private var lastRenderKind: ActiveRenderKind = ActiveRenderKind.LEGACY
     @Volatile private var lastNavVectorMode: Boolean = false
     @Volatile private var lastSafetyState: StandardVehicleState? = null
@@ -327,7 +325,6 @@ class ThemeCanvasRenderer {
     fun clearCache() {
         legacyFrameMs = Long.MIN_VALUE
         legacyNeedsMotion = false
-        legacySignalTheme = null
         trimMemory()
         bakedOnce.clear()
         darkMode = null
@@ -355,6 +352,7 @@ class ThemeCanvasRenderer {
 
     /** Called only by the compositor. A published theme is immutable until replaced. */
     fun prepareLive(frame: LiveScene, state: StandardVehicleState, damage: DirtyRects, forceFull: Boolean) {
+        frame.activateBindings()
         switchRenderKindIfNeeded(ActiveRenderKind.LEGACY, nextNavVector = false)
         lastSafetyState = null
         lastSafetyElapsedMs = Long.MIN_VALUE
@@ -415,8 +413,12 @@ class ThemeCanvasRenderer {
                 val before = when (w.binding) {
                     "speed_kmh" -> frame.previousSpeed
                     "power_pct" -> frame.previousPower
-                    else -> if (w.binding.startsWith("media_")) frame.previousMediaValues.number(w.binding)
-                        else Signals.number(w.binding, previous)
+                    else -> when {
+                        w.binding.startsWith("media_") -> frame.previousMediaValues.number(w.binding)
+                        w.binding.isRuntimeBinding || w.binding.isExtraMedia || w.binding.isNavBinding ->
+                            frame.previousBindings.number(w.binding)
+                        else -> Signals.number(w.binding, previous)
+                    }
                 }
                 damage.gauge(w, before, numeric(w, state))
             } else {
@@ -611,6 +613,7 @@ class ThemeCanvasRenderer {
         safety: Boolean,
         lampOnlySafety: Boolean = false,
     ) {
+        frame.activateBindings()
         if (!safety) drawBase(canvas, frame, state)
         val widgets =
             if (safety) {
@@ -734,16 +737,9 @@ class ThemeCanvasRenderer {
             return
         }
 
-        if (!safetyPassOnly) {
-            if (legacySignalTheme !== theme) {
-                legacySignalTheme = theme
-                legacyUsesSignals = theme.widgets.any {
-                    it.binding.startsWith("media_") || it.dynamic == DYNAMIC_COVER || it.dynamic == DYNAMIC_COVER_AMBIENT ||
-                        (it.condition.isNotEmpty() && VisibilityRule(it).key.startsWith("media_"))
-                }
-            }
-            if (legacyUsesSignals) syncMusicSignals(if (nowElapsedMs > 0L) nowElapsedMs else elapsedMs)
-        }
+        BindingFrame.preview(theme, navSnapshot, if (nowElapsedMs > 0L) nowElapsedMs else elapsedMs,
+            if (theme.usesMusicWidgets || theme.usesMediaAmbient || theme.usesMediaCover)
+                l31MusicDataSource?.snapshotMusic() else null)
         // Advance once per frame. Safety overlays reuse the same gauge positions.
         if (!safetyPassOnly || frozen || legacyFrameMs == Long.MIN_VALUE) {
             val factor = if (frozen || legacyFrameMs == Long.MIN_VALUE) 1f
@@ -754,6 +750,7 @@ class ThemeCanvasRenderer {
             legacyNeedsMotion = false
         }
         wallpapers.navigating = navSnapshot?.mode == NavMode.NAVIGATING
+        wallpapers.cruising = navSnapshot?.mode == NavMode.CRUISE
         components.preview(elapsedMs, navSnapshot, l31MusicDataSource, fixedDateText)
         val scene = theme.scene
         for (w in scene.ordered) {
@@ -793,6 +790,8 @@ class ThemeCanvasRenderer {
         wallpapers.navigating = navSnapshot?.mode == NavMode.NAVIGATING
         components.preview(elapsedMs, navSnapshot, l31MusicDataSource, null)
         val theme = editor.scene.theme
+        wallpapers.cruising = navSnapshot?.mode == NavMode.CRUISE
+        BindingFrame.preview(theme, navSnapshot, elapsedMs, l31MusicDataSource?.snapshotMusic())
         smoothSpeed = editor.state.speedKmh.toFloat()
         smoothPower = editor.state.powerPct.toFloat()
         for (pass in 0..1) {
@@ -850,7 +849,7 @@ class ThemeCanvasRenderer {
 
         val asset = w.asset(dark)
         if (w.wallpaper != null) {
-            val style = if (live == null) w.wallpaper.resolve(state, dark, wallpapers.navigating)
+            val style = if (live == null) w.wallpaper.resolve(state, dark, wallpapers.navigating, wallpapers.cruising)
                 else live?.wallpapers?.get(w.id)
             if (style != null) {
                 wallpapers.draw(canvas, theme, w, style, live) { loadThemeBitmap(theme, it) }
@@ -1780,6 +1779,7 @@ class ThemeCanvasRenderer {
 }
 
 internal fun resolveBindingText(w: ThemeWidget, st: StandardVehicleState): String {
+    if (Signals.unavailable(w.binding, st) && w.binding.isNotEmpty()) return "—"
     val raw: Any = when (w.binding) {
         "" -> return w.format
         "speed_kmh" -> st.speedKmh
@@ -1793,7 +1793,7 @@ internal fun resolveBindingText(w: ThemeWidget, st: StandardVehicleState): Strin
         "ev_range" -> st.evRangeKm
         "fuel_bars" -> Signals.number(w.binding, st)?.toInt() ?: "--"
         "fuel_range" -> if (st.powertrain == "PHEV") st.fuelRangeKm else "--"
-        "gear" -> st.gear
+        "gear" -> if (st.gearValid) st.gear else "—"
         "gear_strip" -> st.gear
         "clock" -> st.clockText
         "odo_km" -> st.odoKm
@@ -1806,22 +1806,20 @@ internal fun resolveBindingText(w: ThemeWidget, st: StandardVehicleState): Strin
             return "${st.powertrain}  ·  $dm"
         }
         "page_label" -> return "PAGE ${st.curPage} · ${pageTitle(st.curPage)}"
-        "drive_mode" -> RuntimeSignals.driveModeText(st.driveMode)
+        "drive_mode" -> RuntimeSignals.driveModeText(st.driveMode, st.modelId)
         "lamp_primary" -> RuntimeSignals.primaryLamp(st)
+        "fault_active" -> RuntimeSignals.faultActive(st).toInt()
         "fault_codes" -> RuntimeSignals.faultCodes(st)
         "media_title", "media_artist", "media_state", "media_playing", "media_has_track",
         "media_position_ms", "media_duration_ms", "media_progress", "media_position_text",
         "media_remaining_text", "media_duration_text", "media_lyric_prev",
         "media_lyric_current", "media_lyric_next" -> ThemeMediaState.text(w.binding) ?: ""
-        "tire_kpa_0" -> st.tireKpa[0]
-        "tire_kpa_1" -> st.tireKpa[1]
-        "tire_kpa_2" -> st.tireKpa[2]
-        "tire_kpa_3" -> st.tireKpa[3]
-        "tire_temp_0" -> st.tireTempC[0]
-        "tire_temp_1" -> st.tireTempC[1]
-        "tire_temp_2" -> st.tireTempC[2]
-        "tire_temp_3" -> st.tireTempC[3]
-        else -> InstrumentSignals.text(w.binding, st) ?: ""
+        else -> when {
+            w.binding.startsWith("lamp.") || w.binding.startsWith("tire_kpa_") || w.binding.startsWith("tire_temp_") ->
+                Signals.number(w.binding, st)?.toInt() ?: "—"
+            '.' in w.binding -> BindingFrame.current.text(w.binding) ?: "—"
+            else -> InstrumentSignals.text(w.binding, st) ?: ""
+        }
     }
     val value = if (w.precision < 0) raw.toString() else Signals.number(w.binding, st)?.let {
         String.format(java.util.Locale.ROOT, "%.${w.precision}f", it)

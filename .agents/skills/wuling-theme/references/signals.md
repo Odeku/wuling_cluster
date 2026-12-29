@@ -1,0 +1,61 @@
+# 信号与素材联动
+
+`$tool` 指向技能的 `scripts/wctheme.py`。先用 `list categories` 看版本内的全部类别，再筛选具体字段。源码和 App 版本不匹配时，优先核对目标版本的信号表。旧 App 可能拒绝导入含新增字段、条件或壁纸的主题。
+
+```powershell
+python -B "$tool" list categories
+python -B "$tool" list signals --category vehicle
+python -B "$tool" list numeric 胎压
+python -B "$tool" list signals 电子眼 --category nav
+python -B "$tool" list conditions 巡航
+python -B "$tool" list lamps
+```
+
+| 前缀 | 可用信息和边界 |
+| --- | --- |
+| `vehicle` | 车速、挡位、车辆日期和状态、里程、能耗、门灯、轮胎、智驾、告警及可用的原始字段。未知单位、原始码和声音请求只作诊断。车身门灯位与顶栏灯位可能不同步。 |
+| `battery`、`fuel` | 电量、燃油和续航。`fuel.bars` 的 0–100 是原始量程。使用 `powertrain:PHEV` 和 `has:fuel.bars` 过滤无效或无燃油车型。 |
+| `lamp` | 各灯位的数值。按亮灭筛选可直接用 `on:turn_left`、`off:turn_left`。`hv_ready` 与 `hv` 区分就绪和高压。多颜色、闪烁和图标请用 `INDICATOR`。 |
+| `nav` | 高德道路巡航、路线引导、转向、路口、设施、电子眼、路况、定位、诊断等。`nav.light.*` 取高德灯组，`vehicle.traffic_light` 取车端信号。`CRUISE` 显示车辆巡航状态。不要根据倒计时推算未收到的灯色。 |
+| `media` | 歌曲、播放状态、时间、歌词、进度及音乐桥提供的数据。`media.lyric_progress` 显示本句进度百分比。封面使用 `IMAGE` 的 `dynamic=media.cover` 或 `COVER`，氛围背景使用 `BACKGROUND` 的 `dynamic=media.cover_ambient`。 |
+| `system`、`app` | 系统日期、时间、应用版本、连接状态及实时性能等。可用 `app.sessionReady`、`app.vehicleFresh`、`app.cpuPercent`、`app.sentQuality`、`app.drawFps` 观察会话、车况、CPU、发送质量和绘制帧率。车端与系统时钟来源不同。应用的操作按钮、管理功能和外部服务仍由 App 提供。 |
+
+## 在车机上核对读数
+
+打开「车况数据」中的「查看主题数据」，按字段 ID、旧键或中文名搜索。面板每秒读取一次已有快照，关闭后停止取样。它不启动高德导航，也不主动切歌。仪表告警验证请以实车为准。位置、路线和曲目信息可能涉及个人隐私，分享截图前检查画面。
+
+- 原车上报的页号用 `app.instrumentPage`。`vehicle.cur_page` 在正式画面里跟随主题逻辑分页，车况面板中读取车辆快照。
+- `app:connected` 表示 10011 车况通道在线，`app:video` 表示 10010 图像控制通道在线。连接后仍应检查车况新鲜度。
+- `vehicle.fault_codes` 是当前已确认故障告警灯的位图，不能替代诊断故障码。查看完整灯字用 `vehicle.lamp_words`。`vehicle.lamp_words_active` 在任意灯字非零时成立，包含 READY。
+
+## 核对本地目录
+
+仓库内先准备对应源码的 Android Debug 编译结果。将 `"$scripts"` 指向技能的 `scripts` 目录，然后执行 `python -B "$scripts/sync_catalog.py" --check`。安装版可追加 `--android-root "路径/headunit_adapter/android"`。检查不一致时说明应用版本和技能目录的差异。仅在维护技能时去掉 `--check` 更新 `references/catalog.json`，随后重新校验。基础节点和预设另见 `references/studio.json`。
+
+## 如何选字段
+
+- `list signals` 的字段可给 `TEXT` 使用。`list numeric` 是可供进度条、指针、弧表和数值比较的子集。布尔状态为数值时，用 `eq:字段:1` 判断开启。`has:字段` 表示数据可用，有效的 0 也可用。`missing:字段` 可显示缺值提示。多个条件可放在父组与子节点，逐级相交。
+- 数值比较用 `lt`、`le`、`gt`、`ge`、`eq`、`ne`，依次为小于、小于等于、大于、大于等于、等于、不等于。按字段原单位比较。有效性与是否开启要分别核对。针对浮点量优先使用阈值。文字不能直接和数值比较，查 `list conditions` 选现成条件。
+- 独立 `IMAGE` 通过 `--condition` 切换。把素材放进主题目录的 `assets/`，相同坐标叠放条件互斥的图片。`--bind` 不会自动将一个数值转成文件路径。用 `--set assetLight=...` 和 `--set assetDark=...` 配日夜两套图。车身和门灯可整体使用 `skin` 导入。车型差异优先加 `model:F410S`、`model:F510C`、`model:F510S`，只在确定按显示档案加载时使用完整布局变体。
+- 下面的 `node` 只打印可用片段。换成 `add 工作目录` 后分别放置并检查冲突。先建立分组，用父条件约束子节点。多向灯组不一定有唯一主灯，逐方向查询 `left`、`straight`、`right` 和 `uturn`。
+
+```powershell
+python -B "$tool" node GROUP --id crossing --condition nav:cruise --box 400 110 480 110
+python -B "$tool" node GROUP --id left_signal --parent crossing --condition nav:light.left --box 0 0 156 64
+python -B "$tool" node IMAGE --parent left_signal --box 0 0 64 64 --set assetDark=assets/red.png --condition eq:nav.light.left.phase:1
+python -B "$tool" node IMAGE --parent left_signal --box 0 0 64 64 --set assetDark=assets/green.png --condition eq:nav.light.left.phase:2
+python -B "$tool" node IMAGE --parent left_signal --box 0 0 64 64 --set assetDark=assets/yellow.png --condition eq:nav.light.left.phase:3
+python -B "$tool" node TEXT --parent left_signal --box 68 0 88 64 --bind nav.light.left.seconds --condition has:nav.light.left.seconds
+python -B "$tool" node TEXT --bind nav.camera.name --condition nav:camera
+python -B "$tool" node TEXT --bind nav.curRoadName --condition has:nav.curRoadName
+python -B "$tool" node TEXT --condition missing:nav.curRoadName --set format=暂无道路
+python -B "$tool" node TEXT --bind media.lyric_current --condition has:media.lyric_current
+python -B "$tool" node TEXT --bind app.version --condition has:app.version
+python -B "$tool" node TEXT --bind system.time
+python -B "$tool" node PROGRESS_BAR --bind battery.soc --condition le:battery.soc:20 --set max=100
+python -B "$tool" node IMAGE --condition body:front_left --set assetDark=assets/door.png
+```
+
+## 验证边界
+
+按 [预览指南](preview.md) 先测有值、缺值、失联、过期与三车型页面布局。模拟输入无法证明某车某版固件、音乐桥或高德实际推送所有字段。原始帧、坐标、目的地和媒体信息按需求使用，分享截图前检查是否含个人信息。不要把未经确认的码解释为车辆故障或控制状态。

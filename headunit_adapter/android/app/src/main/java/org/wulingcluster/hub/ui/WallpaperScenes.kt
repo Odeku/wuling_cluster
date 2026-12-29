@@ -18,7 +18,7 @@ import java.io.File
 import org.wulingcluster.theme.WallpaperRule
 import org.wulingcluster.theme.WallpaperStyle
 
-private val mainScenes = listOf("default", "day", "night", "charging", "parked", "driving", "navigation")
+private val mainScenes = listOf("default", "day", "night", "charging", "parked", "driving", "navigation", "cruise")
 private val modes = listOf("eco", "eco_plus", "normal", "sport")
 
 @Composable
