@@ -24,7 +24,7 @@ import org.wulingcluster.theme.L31AuroraWingPalette.Companion.withAlpha
  * 3. 主路：三层沥青渐变、路肩投影、路缘白线、滚动虚线、蓝色推荐车道、地面导向箭头；
  * 4. 小号原厂自车车模 + 接触投影与尾灯柔光；
  * 5. 导航态：顶部 Liquid Glass 导航卡 + 红绿灯倒计时胶囊 / 电子眼·安全设施胶囊 + 底部行程胶囊；
- * 6. 巡航态：顶部「道路巡航 · 路名」胶囊 + 浮动胶囊；待机仅保留地图与车模。
+ * 6. 巡航态：路名、多方向信号灯、电子眼依次分行；待机仅保留地图与车模。
  *
  * 背景滚动统一由 [NavRoadMotion.phase]（车速推进相位，0..1 循环）驱动，图案按 4 个周期无缝重复，
  * 停车静止、行驶时向眼前流动，不是一张静态贴图。
@@ -64,6 +64,7 @@ class F510sNavFullBleedCanvas(
     private val edgeLeft = buildEdge(-1f)
     private val edgeRight = buildEdge(1f)
     private val displayLight = NavDisplayLight()
+    private val cruiseLights = NavCruiseLights()
 
     private val hillFar = Path().apply {
         moveTo(0f, 168f)
@@ -120,24 +121,18 @@ class F510sNavFullBleedCanvas(
             drawCity(canvas, skin, motion.phase)
             drawRoad(canvas, skin, lanes, motion)
             drawEgo(canvas, skin)
-            val lightGuidance = if (mode == NavMode.NAVIGATING) visual else null
-            val hasLight = if (showTrafficLight && mode != NavMode.STANDBY) {
-                F510sAmapNavVectorLogic.resolveDisplayTrafficLight(
-                    snap.trafficLight, lightGuidance, mode, nowMs, displayLight,
-                )
-            } else {
-                displayLight.reset()
-                false
-            }
             if (mode == NavMode.NAVIGATING && visual != null) {
+                val hasLight = showTrafficLight && F510sAmapNavVectorLogic.resolveDisplayTrafficLight(
+                    snap.trafficLight, visual, mode, nowMs, displayLight,
+                )
                 drawNavigationHud(canvas, skin, snap, visual)
                 drawFloatingPills(canvas, skin, snap, hasLight, nowMs)
                 if (showFooter) drawFooterBar(canvas, skin, snap)
             } else if (mode == NavMode.CRUISE) {
-                if (showCruiseHud) drawCruiseHud(canvas, skin, snap)
-                drawFloatingPills(canvas, skin, snap, hasLight, nowMs)
-            } else {
-                displayLight.reset()
+                val count = if (showTrafficLight) cruiseLights.resolve(snap.trafficLight, nowMs) else 0
+                if (showCruiseHud) drawCruiseHud(canvas, skin, snap, count > 0)
+                if (count > 0) drawCruiseLights(canvas, count)
+                drawFloatingPills(canvas, skin, snap, hasLight = false, nowMs = nowMs)
             }
         } finally {
             canvas.restoreToCount(saved)
@@ -620,7 +615,7 @@ class F510sNavFullBleedCanvas(
         nowMs: Long,
     ) {
         val safety = snap.safetyAlert?.takeIf { it.isValidAt(nowMs) }
-        val camera = if (showCamera) snap.camera?.takeIf { it.isValidAt(nowMs) } else null
+        val camera = if (showCamera && safety == null) snap.camera?.takeIf { it.isValidAt(nowMs) } else null
         val showEvent = safety != null || camera != null
         val lightW = if (hasLight) measureLightPill(skin) else 0f
         val eventW = if (showEvent) measureEventPill(skin, safety, camera) else 0f
@@ -636,14 +631,13 @@ class F510sNavFullBleedCanvas(
         }
     }
 
-    private fun lightText(): String = when (displayLight.phase) {
-        NavSignalPhase.RED -> "${displayLight.remainingSec}s"
-        NavSignalPhase.GREEN -> "${displayLight.remainingSec}s"
+    private fun lightText(light: NavDisplayLight): String = when (light.phase) {
+        NavSignalPhase.RED, NavSignalPhase.GREEN -> "${light.remainingSec}s"
         NavSignalPhase.YELLOW -> "黄灯"
         NavSignalPhase.NONE -> ""
     }
 
-    private fun lightTextColor(skin: Skin): Int = when (displayLight.phase) {
+    private fun lightTextColor(skin: Skin, phase: NavSignalPhase): Int = when (phase) {
         NavSignalPhase.RED -> skin.signalRedText
         NavSignalPhase.YELLOW -> skin.signalYellowText
         NavSignalPhase.GREEN -> skin.signalGreenText
@@ -651,7 +645,7 @@ class F510sNavFullBleedCanvas(
     }
 
     private fun measureLightPill(skin: Skin): Float {
-        val text = lightText()
+        val text = lightText(displayLight)
         if (text.isEmpty() && displayLight.phase == NavSignalPhase.NONE) return 0f
         var w = 20f + 3 * 12f + 2 * 6f + 10f
         w += style.text(19f, skin.cardText, bold = true, tabular = true).measureText(text)
@@ -682,9 +676,9 @@ class F510sNavFullBleedCanvas(
             }
             dotX += 18f
         }
-        val text = lightText()
+        val text = lightText(displayLight)
         val tx = x + 20f + 3 * 12f + 2 * 6f + 4f
-        val tp = style.text(19f, lightTextColor(skin), bold = true, tabular = true)
+        val tp = style.text(19f, lightTextColor(skin, displayLight.phase), bold = true, tabular = true)
         canvas.drawText(text, tx, cy + 6.8f, tp)
         if (displayLight.showDirection && displayLight.dir in 1..4) {
             val ax = tx + tp.measureText(text) + 12f
@@ -775,9 +769,20 @@ class F510sNavFullBleedCanvas(
         canvas.drawText(label, W / 2f, t + h / 2f + 6.2f, style.text(17f, skin.cardText, bold = true, align = Paint.Align.CENTER, tabular = true))
     }
 
-    private fun drawCruiseHud(canvas: Canvas, skin: Skin, snap: ClusterNavSnapshot) {
+    // nav.card 的 332×280 卡片等比裁切后仅保留中央约 569px。四灯独占一行，不挤占下方的电子眼。
+    private fun drawCruiseLights(canvas: Canvas, count: Int) {
+        val layout = CruiseSignalLayout.FULL_BLEED
+        val cy = CRUISE_LIGHT_TOP + layout.height / 2f
+        val start = (W - count * CRUISE_LIGHT_STEP) / 2f
+        for (i in 0 until count) {
+            val cx = start + (i + 0.5f) * CRUISE_LIGHT_STEP
+            assets.drawCruiseSignal(canvas, cruiseLights[i], cx, cy, layout)
+        }
+    }
+
+    private fun drawCruiseHud(canvas: Canvas, skin: Skin, snap: ClusterNavSnapshot, hasLights: Boolean) {
         val name = snap.guide?.curRoadName?.takeIf { it.isNotBlank() } ?: return
-        val label = "道路巡航 · $name"
+        val label = if (hasLights) name else "道路巡航 · $name"
         val tp = style.text(17f, skin.cardText, bold = true)
         val measured = tp.measureText(label)
         val text = if (measured > 420f) style.fit(label, 420f) else label
@@ -950,6 +955,8 @@ class F510sNavFullBleedCanvas(
         const val CARD_RADIUS = 28f
 
         // 卡片下方浮动胶囊行；底部行程胶囊。
+        private const val CRUISE_LIGHT_TOP = 65f
+        private const val CRUISE_LIGHT_STEP = 112f
         const val PILL_TOP = 118f
         const val PILL_HEIGHT = 42f
         const val FOOTER_TOP = 434f

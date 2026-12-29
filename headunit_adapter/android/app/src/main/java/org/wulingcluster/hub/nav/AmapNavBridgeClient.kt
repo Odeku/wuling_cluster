@@ -311,6 +311,8 @@ class AmapNavBridgeClient(
             when (value) {
                 is String -> if (value.length <= MAX_BROADCAST_STR_LEN) map[key] = value
                 is Int, is Long, is Short, is Byte, is Double, is Float, is Boolean -> map[key] = value
+                is IntArray, is LongArray, is ArrayList<*> ->
+                    AmapNavProtocolParser.copyCameraSubTypeExtra(key, value)?.let { map[key] = it }
                 else -> Unit
             }
             count++
@@ -632,6 +634,7 @@ class AmapNavBridgeClient(
         lastError: String,
         bumpSourceEpoch: Boolean = false,
     ) {
+        val atMs = SystemClock.elapsedRealtime()
         pump?.connection { reducer ->
             if (!isEpochActive(epoch)) return@connection false
             val prevConn = reducer.currentSnapshot().diagnostics
@@ -640,6 +643,7 @@ class AmapNavBridgeClient(
                 aidlBound = aidlBound,
                 lastError = lastError,
                 bumpSourceEpoch = bumpSourceEpoch,
+                nowElapsedMs = atMs,
             )
             prevConn.connectionState != state || prevConn.aidlBound != aidlBound || bumpSourceEpoch
         }

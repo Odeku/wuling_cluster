@@ -27,6 +27,7 @@ enum class NavExtraArtwork {
 /** 感知带电子眼分类图标枚举（含区间测速与通用兜底）。 */
 enum class NavCameraKind {
     SPEED, RED_LIGHT, CAPTURE, EMERGENCY, BUS_LANE, INTERVAL, GENERIC,
+    PEDESTRIAN, PARKING, PHONE, SEAT_BELT, LANE_LINE, BICYCLE_LANE, ETC,
 }
 
 /** 感知带 30425 国标三角安全警示牌分类枚举。 */
@@ -303,7 +304,10 @@ class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
 
     private fun alpha(color: Int, opacity: Float) = L31AuroraWingPalette.withAlpha(color, opacity)
 
-    private fun drawNumber(canvas: Canvas, number: Int, x: Float, y: Float, height: Float, width: Float) {
+    private fun drawNumber(
+        canvas: Canvas, number: Int, x: Float, y: Float, height: Float, width: Float,
+        color: Int = style.p.m5.ink,
+    ) {
         if (number <= 0) return
         var n = number
         var start = digits.size
@@ -312,7 +316,7 @@ class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
             n /= 10
         } while (n > 0)
         val count = digits.size - start
-        text.color = style.p.m5.ink
+        text.color = color
         text.textSize = height
         val measured = text.measureText(digits, start, count)
         if (measured > width) text.textSize = height * width / measured
@@ -1033,6 +1037,75 @@ class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
         moveTo(-10f, -5f); lineTo(-5f, -5f); lineTo(-3f, -8f); lineTo(3f, -8f)
         lineTo(5f, -5f); lineTo(10f, -5f); lineTo(10f, 8f); lineTo(-10f, 8f); close()
     }
+    private val surveillanceIcon = Path().apply {
+        moveTo(-10f, -4f); lineTo(-7f, -10f); lineTo(10f, -3f)
+        lineTo(5f, 2f); close()
+        moveTo(0f, 0f); lineTo(-3f, 6f); lineTo(-10f, 6f)
+        moveTo(-10f, 3f); lineTo(-10f, 9f)
+        moveTo(8f, 0f); lineTo(10f, 2f); lineTo(7f, 5f); lineTo(5f, 2f)
+    }
+    private val speedCameraIcon = Path().apply {
+        rect.set(-10f, -9f, 10f, 11f)
+        addArc(rect, 145f, 250f)
+        moveTo(-9f, 1f); lineTo(-7f, 1f)
+        moveTo(-6f, -5f); lineTo(-5f, -4f)
+        moveTo(0f, -8f); lineTo(0f, -6f)
+        moveTo(9f, 1f); lineTo(7f, 1f)
+        moveTo(0f, 3f); lineTo(5f, -4f)
+    }
+    private val emergencyLaneIcon = Path().apply {
+        moveTo(-5f, -9f); lineTo(-10f, 9f)
+        moveTo(1f, -9f); lineTo(1f, 9f)
+        moveTo(-2f, -7f); lineTo(-2.5f, -4f)
+        moveTo(-3.5f, 1f); lineTo(-4.5f, 7f)
+        moveTo(7f, -7f); lineTo(7f, 1f)
+    }
+    private val pedestrianIcon = Path().apply {
+        moveTo(-7f, 0f); lineTo(-6f, -3f); lineTo(0f, -4f)
+        lineTo(4f, 0f); lineTo(7f, 0f)
+        moveTo(0f, -4f); lineTo(-2f, 2f); lineTo(3f, 5f); lineTo(5f, 10f)
+        moveTo(-2f, 2f); lineTo(-4f, 7f); lineTo(-8f, 10f)
+    }
+    private val noParkingIcon = Path().apply {
+        addCircle(0f, 0f, 10f, Path.Direction.CW)
+        moveTo(-7f, -7f); lineTo(7f, 7f)
+        moveTo(7f, -7f); lineTo(-7f, 7f)
+    }
+    private val phoneIcon = Path().apply {
+        rect.set(-6f, -10f, 6f, 10f)
+        addRoundRect(rect, 2f, 2f, Path.Direction.CW)
+        moveTo(-2f, -7f); lineTo(2f, -7f)
+    }
+    private val seatBeltIcon = Path().apply {
+        moveTo(-7f, 2f); lineTo(-6f, -2f); quadTo(-5f, -4f, -2f, -4f); lineTo(3f, -4f)
+        moveTo(7f, -1f); lineTo(8f, 5f)
+        moveTo(-9f, 6f); lineTo(9f, -8f)
+        moveTo(-9f, 6f); lineTo(9f, 6f)
+        moveTo(-6f, 6f); lineTo(-6f, 10f)
+        moveTo(6f, 6f); lineTo(6f, 10f)
+    }
+    private val laneLineIcon = Path().apply {
+        moveTo(-4f, -10f); lineTo(-10f, 10f)
+        moveTo(0f, -10f); lineTo(0f, 10f)
+        moveTo(-5f, 7f); cubicTo(-5f, -1f, 7f, 3f, 7f, -7f)
+        moveTo(3f, -3f); lineTo(7f, -7f); lineTo(11f, -3f)
+    }
+    private val bicycleIcon = Path().apply {
+        addCircle(-7f, 4f, 3.8f, Path.Direction.CW)
+        addCircle(7f, 4f, 3.8f, Path.Direction.CW)
+        moveTo(-7f, 4f); lineTo(-3f, -3f); lineTo(4f, -3f); lineTo(0f, 4f); close()
+        moveTo(-4f, -6f); lineTo(0f, 4f)
+        moveTo(-6f, -6f); lineTo(-2f, -6f)
+        moveTo(7f, 4f); lineTo(3f, -8f); lineTo(7f, -8f)
+    }
+    private val etcIcon = Path().apply {
+        moveTo(-6f, -6f); lineTo(-10f, -6f); lineTo(-10f, 6f); lineTo(-6f, 6f)
+        moveTo(-10f, 0f); lineTo(-7f, 0f)
+        moveTo(-3f, -6f); lineTo(3f, -6f)
+        moveTo(0f, -6f); lineTo(0f, 6f)
+        moveTo(10f, -6f); lineTo(8f, -6f); quadTo(6f, -6f, 6f, -3f)
+        lineTo(6f, 3f); quadTo(6f, 6f, 8f, 6f); lineTo(10f, 6f)
+    }
     private val safetyTriangle = Path().apply {
         moveTo(0f, -11f); lineTo(12f, 10f); lineTo(-12f, 10f); close()
     }
@@ -1085,10 +1158,35 @@ class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
                     canvas.drawCircle(6f, 1f, 2f, line)
                     canvas.drawRect(4f, -7f, 8f, -4f, fill)
                 }
-                else -> {
+                NavCameraKind.GENERIC -> canvas.drawPath(surveillanceIcon, line)
+                NavCameraKind.CAPTURE -> {
                     canvas.drawPath(cameraIcon, line)
                     canvas.drawCircle(0f, 1f, 4f, line)
                 }
+                NavCameraKind.SPEED -> {
+                    canvas.drawPath(speedCameraIcon, line)
+                    canvas.drawCircle(0f, 3f, 2f, ink(color))
+                }
+                NavCameraKind.EMERGENCY -> {
+                    canvas.drawPath(emergencyLaneIcon, line)
+                    canvas.drawCircle(7f, 6f, 1.5f, ink(color))
+                }
+                NavCameraKind.PEDESTRIAN -> {
+                    canvas.drawPath(pedestrianIcon, pen(color, 2.5f))
+                    canvas.drawCircle(1f, -8.5f, 2.4f, ink(color))
+                }
+                NavCameraKind.PARKING -> canvas.drawPath(noParkingIcon, line)
+                NavCameraKind.PHONE -> {
+                    canvas.drawPath(phoneIcon, line)
+                    canvas.drawCircle(0f, 6f, 1.4f, ink(color))
+                }
+                NavCameraKind.SEAT_BELT -> {
+                    canvas.drawPath(seatBeltIcon, line)
+                    canvas.drawCircle(0f, -8f, 2.5f, ink(color))
+                }
+                NavCameraKind.LANE_LINE -> canvas.drawPath(laneLineIcon, line)
+                NavCameraKind.BICYCLE_LANE -> canvas.drawPath(bicycleIcon, pen(color, 1.7f))
+                NavCameraKind.ETC -> canvas.drawPath(etcIcon, line)
             }
         }
     }
@@ -1111,6 +1209,73 @@ class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
         canvas.inSymbol(cx, cy, size, 20f) {
             val icon = if (resolveServiceKind(sapaType) == NavServiceKind.PARKING) parkingIcon else serviceIcon
             canvas.drawPath(icon, pen(color, 2f))
+        }
+    }
+
+    // 巡航圆灯内的圆头箭头，24 单位图框。左右转共用同一条折线。
+    private val signalStraight = Path().apply {
+        moveTo(0f, 7f); lineTo(0f, -7f)
+        moveTo(-6.5f, -0.5f); lineTo(0f, -7f); lineTo(6.5f, -0.5f)
+    }
+    private val signalLeft = Path().apply {
+        moveTo(4f, 7f); lineTo(4f, -2f); lineTo(-7f, -2f)
+        moveTo(-2f, -7f); lineTo(-7f, -2f); lineTo(-2f, 3f)
+    }
+    private val signalUTurn = Path().apply {
+        moveTo(5.5f, 6f); lineTo(5.5f, -1.5f)
+        cubicTo(5.5f, -8.5f, -4.5f, -8.5f, -4.5f, -1.5f)
+        lineTo(-4.5f, 5f)
+        moveTo(-8f, 1.5f); lineTo(-4.5f, 5f); lineTo(-1f, 1.5f)
+    }
+
+    private fun drawSignalLamp(
+        canvas: Canvas, dir: Int, cx: Float, cy: Float, layout: CruiseSignalLayout, color: CruiseSignalColor,
+    ) {
+        val core = layout.radius - layout.ringWidth
+        canvas.drawCircle(cx, cy, layout.radius, ink(color.ring))
+        canvas.drawCircle(cx, cy, core, ink(color.core))
+        if (dir == 0) return
+        canvas.inSymbol(cx, cy, 2f * core, 24f) {
+            if (dir == 3) canvas.scale(-1f, 1f)
+            val path = when (dir) {
+                2 -> signalStraight
+                4 -> signalUTurn
+                else -> signalLeft
+            }
+            canvas.drawPath(path, pen(0xFFFFFFFF.toInt(), if (dir == 4) 3f else 3.6f))
+        }
+    }
+
+    /** 巡航多方向灯共用同一画法。黄灯没有可靠读秒，只在格子中央画圆灯。 */
+    fun drawCruiseSignal(
+        canvas: Canvas, light: NavDisplayLight, cx: Float, cy: Float, layout: CruiseSignalLayout,
+        roundLabel: String? = null,
+    ) {
+        if (light.dir !in 1..4 && !light.isUndirectedYellow) return
+        val color = CruiseSignalColor.forPhase(light.phase) ?: return
+        if (light.phase == NavSignalPhase.YELLOW) {
+            drawSignalLamp(canvas, light.dir, cx, cy, layout, color)
+            return
+        }
+        if (light.remainingSec <= 0) return
+        val r = layout.height * 0.5f
+        val half = layout.width * 0.5f
+        val b = layout.border
+        canvas.drawRoundRect(cx - half, cy - r, cx + half, cy + r, r, r, ink(color.ring))
+        canvas.drawRoundRect(cx - half + b, cy - r + b, cx + half - b, cy + r - b,
+            r - b, r - b, ink(0xFF152230.toInt()))
+        drawSignalLamp(canvas, light.dir, cx + layout.lampX, cy, layout, color)
+
+        val x = cx + layout.numberX
+        val h = layout.height
+        if (roundLabel == null) {
+            drawNumber(canvas, light.remainingSec, x, cy, h * 0.80f, layout.numberWidth, color.ring)
+        } else {
+            drawNumber(canvas, light.remainingSec, x, cy - h * 0.15f, h * 0.56f, layout.stackedWidth, color.ring)
+            val paint = style.text(h * 0.26f, color.ring, bold = true, align = Paint.Align.CENTER)
+            val width = paint.measureText(roundLabel)
+            if (width > layout.stackedWidth) paint.textSize *= layout.stackedWidth / width
+            canvas.drawText(roundLabel, x, cy + h * 0.33f, paint)
         }
     }
 

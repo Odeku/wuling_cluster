@@ -59,7 +59,7 @@ enum class NavTurnGlyph {
     PARKING,
 }
 
-/** 零分配红绿灯展示输出容器（每个渲染器实例独享 1 份，热路径严禁 copy/新建对象）。 */
+/** 单个方向的展示数据，由渲染器持有并复用。 */
 class NavDisplayLight {
     var phase: NavSignalPhase = NavSignalPhase.NONE
     var remainingSec: Int = 0
@@ -67,6 +67,7 @@ class NavDisplayLight {
     var dir: Int = 0
     var showDirection: Boolean = false
     var directionTrusted: Boolean = false
+    internal val isUndirectedYellow: Boolean get() = dir == 0 && phase == NavSignalPhase.YELLOW
 
     fun reset() {
         phase = NavSignalPhase.NONE
@@ -75,6 +76,44 @@ class NavDisplayLight {
         dir = 0
         showDirection = false
         directionTrusted = false
+    }
+}
+
+/**
+ * 同一份路口快照中的有效方向，按掉头、左、直、右排列。每帧重算，绝不跨包拼接旧路口的灯。
+ * 仅 [resolve] 返回的数量以内有效，容器与结果对象由各画布独享并复用。
+ */
+class NavCruiseLights {
+    private val directions = intArrayOf(4, 1, 2, 3)
+    private val slots = Array(directions.size) { NavDisplayLight() }
+
+    operator fun get(index: Int): NavDisplayLight = slots[index]
+
+    fun resolve(light: NavTrafficLightData?, nowElapsedMs: Long): Int {
+        if (light == null || light.isExpiredAt(nowElapsedMs)) return 0
+        val logic = F510sAmapNavVectorLogic
+        if (light.items.isEmpty()) {
+            val out = slots[0]
+            if (!logic.resolveDisplayTrafficLight(light, null, NavMode.CRUISE, nowElapsedMs, out)) return 0
+            return if (out.dir in 1..4 || out.isUndirectedYellow) 1 else 0
+        }
+        var count = 0
+        var conflict = false
+        for (dir in directions) {
+            val out = slots[count]
+            val result = logic.pickDirWithoutConflict(light, light.items, dir, nowElapsedMs, out)
+            if (result < 0) conflict = true
+            if (result <= 0) continue
+            out.directionTrusted = false
+            out.showDirection = true
+            count++
+        }
+        if (count > 0 || conflict) return count
+        // 高德过渡黄灯可能没有方向。只在没有其他有效或冲突方向时，单独展示无箭头的黄灯。
+        val out = slots[0]
+        out.reset()
+        val unknown = logic.pickDirWithoutConflict(light, light.items, 0, nowElapsedMs, out)
+        return if (unknown > 0 && out.isUndirectedYellow) 1 else 0
     }
 }
 
@@ -355,33 +394,9 @@ object F510sAmapNavVectorLogic {
         return resolveKnownTurnGlyphById(guide.nextNextTurnIcon)
     }
 
-    /** 映射高德电子眼类型短标。 */
-    fun resolveCameraLabel(cameraType: Int): String = when (cameraType) {
-        0 -> "电子测速"
-        1 -> "闯红灯拍"
-        2 -> "违法抓拍"
-        3 -> "应急车道"
-        4 -> "公交抓拍"
-        5 -> "区间测速"
-        else -> "前方监控"
-    }
+    fun resolveCameraLabel(cameraType: Int): String = NavCameraNotice.byType(cameraType).label
 
-    /**
-     * 统一电子眼语义分类（复用 `NavCameraAlertData.isIntervalSpeedCamera()` 最高优先，
-     * 其余类型与 `resolveCameraLabel` 文案表 100% 一致，杜绝图文错配）。
-     */
-    fun resolveCameraKind(camera: NavCameraAlertData): NavCameraKind {
-        if (camera.isIntervalSpeedCamera()) return NavCameraKind.INTERVAL
-        return when (camera.cameraType) {
-            0 -> NavCameraKind.SPEED
-            1 -> NavCameraKind.RED_LIGHT
-            2 -> NavCameraKind.CAPTURE
-            3 -> NavCameraKind.EMERGENCY
-            4 -> NavCameraKind.BUS_LANE
-            5 -> NavCameraKind.INTERVAL
-            else -> NavCameraKind.GENERIC
-        }
-    }
+    fun resolveCameraKind(camera: NavCameraAlertData): NavCameraKind = NavCameraNotice.resolve(camera).kind
 
     /** 映射 TMC 实时路况状态色（克制工业语义色）。 */
     fun resolveTmcColor(status: Int, isDay: Boolean, fallbackColor: Int): Int = when (status) {
@@ -630,8 +645,7 @@ object F510sAmapNavVectorLogic {
      * 80189 多灯逐项独立计时，按可信方向选出唯一展示项：
      * - 过期返回 false；
      * - 导航态且 `guidance.trusted` 且非掉头时推导期望方向（1=左 / 2=直行 / 3=右），同向无冲突匹配则 `directionTrusted=true, showDirection=false`；
-     * - 巡航态/不可信/掉头/无本向匹配：巡航存在唯一无冲突 `dir==2` 直行灯，或全组仅有 1 个已知有效 `dir in 1..4` 无冲突活跃灯时，
-     *   选中之且强制 `showDirection=true, directionTrusted=false`（附带方向小箭头，绝不冒充本向放行）；
+     * - 不可信/掉头/无本向匹配：仅接受唯一有效方向并附带箭头。巡航灯组由 [NavCruiseLights] 逐向裁决。
      * - 同向灯色冲突或多异向活跃灯无法唯一裁决时返回 false，绝不按首项误导放行；
      * - 黄灯 `status == 3` 放行展示（`phase=YELLOW, remainingSec=0, waitRound=0`）。
      */
@@ -660,18 +674,7 @@ object F510sAmapNavVectorLogic {
                 }
             }
 
-            // 2. 巡航态优先已验证 dir==2 直行灯（若存在且无同向冲突，强制附带方向箭头）
-            if (mode == NavMode.CRUISE) {
-                val straightMatch = pickDirWithoutConflict(light, items, 2, nowElapsedMs, out)
-                if (straightMatch < 0) return false
-                if (straightMatch > 0) {
-                    out.directionTrusted = false
-                    out.showDirection = true
-                    return true
-                }
-            }
-
-            // 3. 其余场景（巡航无直行灯 / 不可信转向 / 掉头 / 无本向匹配）：仅允许全组存在唯一 1 个已知 dir in 1..4 的无冲突活跃灯
+            // 2. 单灯显示区域无法表达多个异向灯，禁止任取一个作为放行依据。
             var uniqueDir = 0
             for (i in 0 until items.size) {
                 val item = items[i]
@@ -722,7 +725,7 @@ object F510sAmapNavVectorLogic {
      * 在多灯组中查找指定 [targetDir] 的活跃项并校验同向灯色一致性。
      * @return `1` 找到且无冲突（已写入 [out]）；`0` 该方向无活跃项；`-1` 同向存在灯色冲突（已重置 [out]）。
      */
-    private fun pickDirWithoutConflict(
+    internal fun pickDirWithoutConflict(
         light: NavTrafficLightData,
         items: List<NavTrafficLightItem>,
         targetDir: Int,
@@ -953,6 +956,7 @@ internal class F510sAmapNavVectorRenderer(showRoadMessages: Boolean = false) {
     private val motionController = NavRoadMotionController()
     private val laneLayout = NavLaneLayout()
     private val displayLight = NavDisplayLight()
+    private val cruiseLights = NavCruiseLights()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect = RectF()
     private val headingMark = Path().apply {
@@ -1006,6 +1010,11 @@ internal class F510sAmapNavVectorRenderer(showRoadMessages: Boolean = false) {
     }
 
     fun drawLightPanel(canvas: Canvas, snap: ClusterNavSnapshot, nowElapsedMs: Long) {
+        if (snap.mode == NavMode.CRUISE) {
+            val count = cruiseLights.resolve(snap.trafficLight, nowElapsedMs)
+            if (count > 0) widgets.drawCruiseSignals(canvas, cruiseLights, count, compact = true)
+            return
+        }
         val visual = if (snap.mode == NavMode.NAVIGATING) guidance(snap, nowElapsedMs) else null
         if (logic.resolveDisplayTrafficLight(snap.trafficLight, visual, snap.mode, nowElapsedMs, displayLight)) {
             widgets.drawSignal(canvas, displayLight)
@@ -1104,14 +1113,14 @@ internal class F510sAmapNavVectorRenderer(showRoadMessages: Boolean = false) {
                         snap.location, warningBottomY = messageBottom)
                     if (laneLayout.hasProtocolData) roadWithLanes = road
                     if (!roadOnly) {
-                        val hasLight = logic.resolveDisplayTrafficLight(snap.trafficLight, visual, mode, nowElapsedMs, displayLight)
                         if (visual != null) {
+                            val hasLight = logic.resolveDisplayTrafficLight(snap.trafficLight, visual, mode, nowElapsedMs, displayLight)
                             drawTurnHeader(canvas, snap, visual, hasLight)
                             widgets.drawFooter(canvas, snap, nowElapsedMs)
+                            if (hasLight) widgets.drawSignal(canvas, displayLight)
                         } else {
-                            drawCruise(canvas, snap, hasLight)
+                            drawCruise(canvas, snap, nowElapsedMs)
                         }
-                        if (hasLight) widgets.drawSignal(canvas, displayLight)
                         val limit = snap.guide?.limitedSpeed ?: 0
                         if (limit > 0) widgets.drawLimit(canvas, limit)
                         widgets.drawEvent(canvas, snap.safetyAlert, snap.camera, nowElapsedMs)
@@ -1182,15 +1191,23 @@ internal class F510sAmapNavVectorRenderer(showRoadMessages: Boolean = false) {
         }
     }
 
-    /** 有效信号灯占用右侧时，巡航信息整体靠左。 */
-    private fun drawCruise(canvas: Canvas, snap: ClusterNavSnapshot, hasLight: Boolean) {
+    /** 巡航首行给真实路名，第二行按方向排列信号灯。没有路名时不预留空行。 */
+    private fun drawCruise(canvas: Canvas, snap: ClusterNavSnapshot, nowElapsedMs: Long) {
         val p = style.p.m5
-        val x = if (hasLight) 396f else logic.STAGE_CX
-        val align = if (hasLight) Paint.Align.LEFT else Paint.Align.CENTER
-        canvas.drawText("道路巡航", x, logic.CRUISE_SUBTITLE_BASELINE, style.text(NavMaterial.BODY, p.sub, align = align))
-        val title = style.text(logic.CRUISE_ROAD_TEXT_SIZE, p.ink, true, align)
-        val width = if (hasLight) 324f else logic.CRUISE_ROAD_MAX_WIDTH
-        canvas.drawText(style.fit(snap.guide?.curRoadName.orEmpty(), width), x, logic.CRUISE_ROAD_BASELINE, title)
+        val count = cruiseLights.resolve(snap.trafficLight, nowElapsedMs)
+        val roadName = snap.guide?.curRoadName.orEmpty()
+        val hasRoad = roadName.isNotBlank()
+        if (count == 0) {
+            val y = if (hasRoad) logic.CRUISE_SUBTITLE_BASELINE else 164f
+            canvas.drawText("道路巡航", logic.STAGE_CX, y, style.text(NavMaterial.BODY, p.sub, align = Paint.Align.CENTER))
+        }
+        if (hasRoad) {
+            val title = style.text(logic.CRUISE_ROAD_TEXT_SIZE, p.ink, true, Paint.Align.CENTER)
+            val y = if (count > 0) 136f else logic.CRUISE_ROAD_BASELINE
+            val width = if (snap.isDemo || snap.isSimulation) 340f else logic.CRUISE_ROAD_MAX_WIDTH
+            canvas.drawText(style.fit(roadName, width), logic.STAGE_CX, y, title)
+        }
+        if (count > 0) widgets.drawCruiseSignals(canvas, cruiseLights, count, hasRoad = hasRoad)
     }
 
     private fun guidance(snap: ClusterNavSnapshot, now: Long): NavVisualGuidance =

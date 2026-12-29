@@ -27,11 +27,13 @@ interface NavExtraReader {
     fun getDouble(key: String): Double?
     fun getBoolean(key: String): Boolean?
     fun contains(key: String): Boolean
+    fun getValue(key: String): Any? = getString(key)
 }
 
 /** 基于 Map 的纯 Kotlin 键值读取器，兼用于单测与低可信广播安全拷贝。 */
 class MapNavExtraReader(private val values: Map<String, Any?>) : NavExtraReader {
     override fun contains(key: String): Boolean = values.containsKey(key)
+    override fun getValue(key: String): Any? = values[key]
 
     override fun getString(key: String): String? = when (val v = values[key]) {
         is String -> v
@@ -122,6 +124,8 @@ sealed interface ParsedNavEvent {
         val rawState: Int,
         val kind: NavStateKind,
         val isSimulation: Boolean = false,
+        val curRoadName: String = "",
+        val location: NavLocationData? = null,
     ) : ParsedNavEvent
 
     data class LanesUpdate(
@@ -173,6 +177,7 @@ sealed interface ParsedNavEvent {
         override val source: NavChannelSource,
         override val protocolId: Int,
         val location: NavLocationData,
+        val curRoadName: String = "",
     ) : ParsedNavEvent
 
     data class RoadNameUpdate(
@@ -203,6 +208,7 @@ object AmapNavProtocolParser {
 
     /** 高德 80189 及广播红绿灯扩展的已知原始灯态集合：-1=黄灯/过渡、0=无（显式灭灯）、1=红、2/3/5/6=黄、4=绿。 */
     private val KNOWN_RAW_LIGHT_STATUSES = -1..6
+    private const val INVALID_LIGHT_FIELD = Int.MIN_VALUE
 
     /** 高德 80189 实测黄灯/过渡态原始 status：黄灯期间出现，dir=0，redLightCountDownSeconds 为黄灯余秒。 */
     private const val RAW_STATUS_TRANSITION = -1
@@ -263,7 +269,7 @@ object AmapNavProtocolParser {
             PROTO_CAMERA -> parseAidlCamera(dataObj, source, protocolId)
             PROTO_SAFETY_FACILITY -> parseAidlSafetyFacility(dataObj, source, protocolId)
             PROTO_LOCATION, PROTO_LOC_ALT -> parseAidlLocation(dataObj, source, protocolId)
-            PROTO_CUR_ROAD -> parseAidlCurRoad(dataObj, source, protocolId)
+            PROTO_CUR_ROAD -> roadEvent(source, protocolId, dataObj.currentRoad())
             else -> ParsedNavEvent.UnhandledPacket(source = source, protocolId = protocolId)
         }
     }
@@ -283,15 +289,11 @@ object AmapNavProtocolParser {
                 parseBroadcastTrafficLight(reader, source, keyType)
             }
             BC_LANES -> parseBroadcastLanes(reader, source, keyType)
-            BC_CUR_ROAD -> {
-                val road = cleanString(reader.getString("CUR_ROAD_NAME") ?: reader.getString("ROAD_NAME"))
-                if (road.isNotEmpty()) ParsedNavEvent.RoadNameUpdate(source, keyType, road)
-                else ParsedNavEvent.UnhandledPacket(source, keyType)
-            }
+            BC_CUR_ROAD -> roadEvent(source, keyType, reader.currentRoad())
             BC_ROUTE_OR_TMC -> parseBroadcastRouteOrTmc(reader, source, keyType)
             BC_LOCATION -> parseBroadcastLocation(reader, source, keyType)
             BC_CAMERA -> parseBroadcastCamera(reader, source, keyType)
-            BC_CRUISE_INFO -> parseBroadcastCruiseInfo(reader, source, keyType)
+            BC_CRUISE_INFO -> parseBroadcastLocation(reader, source, keyType)
             BC_EXT_CONFIG -> parseBroadcastExt(reader, source, keyType)
             else -> ParsedNavEvent.UnhandledPacket(source, keyType)
         }
@@ -312,7 +314,7 @@ object AmapNavProtocolParser {
         source: NavChannelSource,
         protocolId: Int,
     ): ParsedNavEvent.GuideUpdate {
-        val curRoad = optCleanString(d, "curRoadName")
+        val curRoad = d.currentRoad()
         val nextRoad = optCleanString(d, "nextRoadName")
         val nextNextRoad = optCleanString(d, "nextNextRoadName")
         val icon = optIntFlex(d, "icon").coerceAtLeast(0)
@@ -374,21 +376,7 @@ object AmapNavProtocolParser {
             null
         }
 
-        // 仅在 30407 携带有效电子眼时生成警报，避免缺省 -1 误杀 80105 区间测速
-        val camDist = optIntFlex(d, "cameraDist", defaultValue = -1)
-        val camType = optIntFlex(d, "cameraType", defaultValue = -1)
-        val camSpeed = optIntFlex(d, "cameraSpeed").coerceAtLeast(0)
-        val camera = if (camDist > 0 || camType > 0) {
-            NavCameraAlertData(
-                active = true,
-                cameraType = camType.coerceAtLeast(0),
-                distanceMeters = camDist.coerceAtLeast(0),
-                limitSpeed = camSpeed,
-                source = source,
-            )
-        } else {
-            null
-        }
+        val camera = readCamera(source, json = d)
 
         val guideType = optIntFlex(d, "type", defaultValue = -1)
         val isNavPacket = guideType != 2 &&
@@ -415,7 +403,9 @@ object AmapNavProtocolParser {
         protocolId: Int,
     ): ParsedNavEvent {
         val rawState = optIntFlex(d, "EXTRA_STATE", "state", "extraState", defaultValue = Int.MIN_VALUE)
-        if (rawState != Int.MIN_VALUE) return mapStateEvent(source, protocolId, rawState)
+        if (rawState != Int.MIN_VALUE) {
+            return mapStateEvent(source, protocolId, rawState).copy(curRoadName = d.currentRoad())
+        }
 
         // 9.5 正常导航也周期发送 autoStatus=12，不能按旧版 state=12 结束导航。
         // 仅接受 AIDL 的成功状态通知；整数文本可兼容，但不截断小数为启停提示。
@@ -937,56 +927,55 @@ object AmapNavProtocolParser {
     ): ParsedNavEvent {
         val list = d.optJSONArray("trafficLightInfos") ?: d.optJSONArray("lights")
         if (list != null) {
-            if (list.length() == 0) return ParsedNavEvent.UnhandledPacket(source, protocolId)
-            val validItems = parseTrafficLightItems(list)
-            if (validItems.isNotEmpty()) {
-                val primary = validItems.firstOrNull { it.dir == 2 } ?: validItems.first()
-                return ParsedNavEvent.TrafficLightUpdate(
-                    source = source,
-                    protocolId = protocolId,
-                    light = NavTrafficLightData(
-                        dir = primary.dir,
-                        status = primary.status,
-                        redCountDownSec = primary.redCountDownSec,
-                        greenLastSec = primary.greenLastSec,
-                        waitRound = primary.waitRound,
-                        source = source,
-                        items = validItems,
-                    ),
-                )
-            }
-            // items 过滤后无有效项：仅当数组显式包含灭灯项（status==0）时输出显式灭灯事件，绝不复活被拒的脏项
-            val explicitOff = pickPrimaryExplicitOffLightObject(list)
+            val items = parseTrafficLightItems(list)
+            val primary = items.firstOrNull { it.dir == 2 } ?: items.firstOrNull()
                 ?: return ParsedNavEvent.UnhandledPacket(source, protocolId)
-            val offDir = canonicalLightDir(optIntFlex(explicitOff, "dir", "direction"))
-            return ParsedNavEvent.TrafficLightUpdate(
-                source = source,
-                protocolId = protocolId,
-                light = NavTrafficLightData(
-                    dir = offDir,
-                    status = 0,
-                    redCountDownSec = 0,
-                    greenLastSec = 0,
-                    waitRound = 0,
-                    source = source,
-                ),
-            )
+            // 整组只有撤销时，沿用单灯灭灯事件；其它情况保留完整的有效方向列表。
+            return primary.update(source, protocolId, if (primary.hasSignal()) items else emptyList())
         }
-        val dir = optIntFlex(d, "dir", "direction")
-        val status = optIntFlex(d, "trafficLightStatus", "status")
-        val rawRed = optIntFlex(d, "redLightCountDownSeconds", "redCountDownSec", "redLightCountDown")
-        val rawGreen = optIntFlex(d, "greenLightLastSecond", "greenLastSec", "greenLightCountDown")
-        val waitRound = optIntFlex(d, "waitRound").coerceAtLeast(0)
-        val normalized = normalizeTrafficLight(dir, status, rawRed, rawGreen, waitRound, source)
-        // 原始 status=0 属于显式灭灯事件必须下发；不在已知灯态枚举内且无任何可信单侧倒计时的脏包才忽略
-        if (status !in KNOWN_RAW_LIGHT_STATUSES && normalized.redCountDownSec <= 0 && normalized.greenLastSec <= 0) {
-            return ParsedNavEvent.UnhandledPacket(source, protocolId)
+        val item = d.lightItem() ?: return ParsedNavEvent.UnhandledPacket(source, protocolId)
+        return item.update(source, protocolId)
+    }
+
+    private fun NavTrafficLightItem.update(
+        source: NavChannelSource, protocolId: Int, items: List<NavTrafficLightItem> = emptyList(),
+    ) = ParsedNavEvent.TrafficLightUpdate(
+        source, protocolId, NavTrafficLightData(
+            dir = dir, status = status, redCountDownSec = redCountDownSec,
+            greenLastSec = greenLastSec, waitRound = waitRound, source = source, items = items,
+        ),
+    )
+
+    private fun NavTrafficLightItem.hasSignal() = status == 3 || redCountDownSec > 0 || greenLastSec > 0
+
+    // 缺失与明确写入 0 含义不同。非法数值不得经 toInt 截断后成为灭灯或黄灯。
+    private fun Double?.lightInt(): Int? =
+        if (this != null && this == toInt().toDouble()) toInt() else null
+
+    private fun JSONObject.lightItem(): NavTrafficLightItem? {
+        fun field(vararg keys: String): Int? {
+            val key = keys.firstOrNull { has(it) } ?: return null
+            return optDoubleFlex(this, key).lightInt() ?: return INVALID_LIGHT_FIELD
         }
-        return ParsedNavEvent.TrafficLightUpdate(
-            source = source,
-            protocolId = protocolId,
-            light = normalized,
+        return checkedLightItem(
+            rawLightDir(), field("trafficLightStatus", "status"),
+            field("redLightCountDownSeconds", "redCountDownSec", "redLightCountDown"),
+            field("greenLightLastSecond", "greenLastSec", "greenLightCountDown"),
+            optIntFlex(this, "waitRound"),
         )
+    }
+
+    private fun checkedLightItem(
+        dir: Int, status: Int?, red: Int?, green: Int?, waitRound: Int,
+    ): NavTrafficLightItem? {
+        if (status == null || status == INVALID_LIGHT_FIELD) return null
+        // 已明确转红时，缺失或损坏的读秒不能使上一条绿灯继续显示。红灯不使用绿灯尾秒。
+        if (status == 1) return normalizeTrafficLightItem(dir, status, red ?: 0, 0, waitRound)
+        if ((red ?: 0) < 0 || (green ?: 0) < 0) return null
+        // 绿灯尾秒 1..3 是常量；只有主倒计时明确归零时，才按过渡黄灯显示。
+        if (status == 4 && red == null && (green == null || green in 1..3)) return null
+        val item = normalizeTrafficLightItem(dir, status, red ?: 0, green ?: 0, waitRound)
+        return item.takeIf { status in KNOWN_RAW_LIGHT_STATUSES || it.hasSignal() }
     }
 
     /**
@@ -998,19 +987,13 @@ object AmapNavProtocolParser {
     private fun parseTrafficLightItems(list: JSONArray): List<NavTrafficLightItem> {
         val rawCount = list.length().coerceAtMost(MAX_RAW_TRAFFIC_LIGHTS)
         val parsed = ArrayList<NavTrafficLightItem>(rawCount)
+        var off: NavTrafficLightItem? = null
         for (i in 0 until rawCount) {
-            val obj = list.optJSONObject(i) ?: continue
-            val dir = optIntFlex(obj, "dir", "direction")
-            val status = optIntFlex(obj, "trafficLightStatus", "status")
-            val rawRed = optIntFlex(obj, "redLightCountDownSeconds", "redCountDownSec", "redLightCountDown")
-            val rawGreen = optIntFlex(obj, "greenLightLastSecond", "greenLastSec", "greenLightCountDown")
-            val waitRound = optIntFlex(obj, "waitRound").coerceAtLeast(0)
-            val item = normalizeTrafficLightItem(dir, status, rawRed, rawGreen, waitRound)
-            if (item.status == 3 || item.redCountDownSec > 0 || item.greenLastSec > 0) {
-                parsed.add(item)
-            }
+            val item = list.optJSONObject(i)?.lightItem() ?: continue
+            if (item.hasSignal()) parsed.add(item)
+            else if (off == null || item.dir == 2) off = item
         }
-        if (parsed.isEmpty()) return emptyList()
+        if (parsed.isEmpty()) return listOfNotNull(off)
         parsed.sortWith(TRAFFIC_LIGHT_ITEM_COMPARATOR)
         val deduped = ArrayList<NavTrafficLightItem>(parsed.size.coerceAtMost(MAX_TRAFFIC_LIGHTS))
         for (item in parsed) {
@@ -1092,6 +1075,12 @@ object AmapNavProtocolParser {
         }
     }
 
+    // 协议原值 0 表示掉头，缺失或小数方向不能当成 0。
+    private fun rawLightDir(value: Double?): Int =
+        if (value != null && value in 0.0..8.0 && value == value.toInt().toDouble()) value.toInt() else -1
+
+    private fun JSONObject.rawLightDir(): Int = rawLightDir(optDoubleFlex(this, "dir", "direction"))
+
     /**
      * 高德原始方向枚举 → 规范方向（1=左、2=直行、3=右、4=掉头、0=未知）：
      * 原始 0=掉头、1=左、2/3=右（含右侧备选）、4=直行、5/6=左斜、7/8=右斜、其它（如 999）=未知。
@@ -1129,26 +1118,6 @@ object AmapNavProtocolParser {
         a.waitRound.compareTo(b.waitRound)
     }
 
-    private fun pickPrimaryExplicitOffLightObject(list: JSONArray): JSONObject? {
-        var fallback: JSONObject? = null
-        val count = list.length().coerceAtMost(MAX_RAW_TRAFFIC_LIGHTS)
-        for (i in 0 until count) {
-            val obj = list.optJSONObject(i) ?: continue
-            val hasStatus = (obj.has("trafficLightStatus") && !obj.isNull("trafficLightStatus")) ||
-                (obj.has("status") && !obj.isNull("status"))
-            if (!hasStatus) continue
-            val status = optIntFlex(obj, "trafficLightStatus", "status", defaultValue = Int.MIN_VALUE)
-            if (status != 0) continue
-            // 原始 status=0 只有红/绿倒计时都为 0 才是灭灯；带正秒数属于黄灯族，不得当作灭灯撤销
-            val rawRed = optIntFlex(obj, "redLightCountDownSeconds", "redCountDownSec", "redLightCountDown")
-            val rawGreen = optIntFlex(obj, "greenLightLastSecond", "greenLastSec", "greenLightCountDown")
-            if (rawRed.coerceAtLeast(0) > 0 || rawGreen.coerceAtLeast(0) > 0) continue
-            if (fallback == null) fallback = obj
-            if (canonicalLightDir(optIntFlex(obj, "dir", "direction")) == 2) return obj
-        }
-        return fallback
-    }
-
     /**
      * 把高德原始灯态/方向归一为规范值（见 [decodeTrafficLightFields] 与 [canonicalLightDir]）：
      * 规范灯态 1=红、2=绿、3=黄、0=无/灭；规范方向 1=左、2=直、3=右、4=掉头。
@@ -1177,28 +1146,164 @@ object AmapNavProtocolParser {
         d: JSONObject,
         source: NavChannelSource,
         protocolId: Int,
-    ): ParsedNavEvent.CameraUpdate {
-        val dist = optIntFlex(d, "cameraDist", "distance", "dist", defaultValue = -1)
-        val type = optIntFlex(d, "cameraType", "type", defaultValue = -1)
-        val limit = optIntFlex(d, "cameraSpeed", "limitSpeed", "speed").coerceAtLeast(0)
-        val avg = optIntFlex(d, "averageSpeed", "avgSpeed").coerceAtLeast(0)
-        val intervalDist = optIntFlex(d, "intervalDistance", "intervalDis", "intervalCameraDis").coerceAtLeast(0)
-        val explicitShow = optExplicitBoolOrNull(d, "active", "isShow", "show")
-        val inferredActive = dist > 0 || type > 0 || intervalDist > 0 || avg > 0
-        val active = explicitShow ?: inferredActive
-        return ParsedNavEvent.CameraUpdate(
-            source = source,
-            protocolId = protocolId,
-            camera = NavCameraAlertData(
-                active = active,
-                cameraType = type.coerceAtLeast(0),
-                distanceMeters = dist.coerceAtLeast(0),
-                limitSpeed = limit,
-                averageSpeed = avg,
-                intervalDistance = intervalDist,
-                source = source,
-            ),
+    ): ParsedNavEvent {
+        val camera = readCamera(source, json = d, dedicated = true)
+            ?: return ParsedNavEvent.UnhandledPacket(source, protocolId)
+        return ParsedNavEvent.CameraUpdate(source, protocolId, camera)
+    }
+
+    // 30407/10001 中 type、distance、speed、show 可能属于引导本身。只在独立电子眼包或
+    // 独立的 cameraInfo/camera 对象内读取这些简写，避免把巡航类型或行车速度当作电子眼。
+    private fun readCamera(
+        source: NavChannelSource,
+        json: JSONObject? = null,
+        extras: NavExtraReader? = null,
+        dedicated: Boolean = false,
+    ): NavCameraAlertData? {
+        val nested = json?.optJSONObject("cameraInfo") ?: json?.optJSONObject("camera")
+        val cameraOnly = dedicated || nested != null
+        // 兼容只将细类放入 cameraInfo 的报文。若内外描述不同的点，不混用名称、距离和类型。
+        val innerType = nested?.opt("cameraType") ?: nested?.opt("type")
+        val innerDist = nested?.opt("cameraDist") ?: nested?.opt("cameraDistance")
+            ?: nested?.opt("distance") ?: nested?.opt("dist")
+        fun conflicts(inner: Any?, outer: Any?) =
+            inner != null && outer != null && cameraInt(inner) != cameraInt(outer)
+        val outer = json?.takeUnless {
+            nested != null && (conflicts(innerType, it.opt("cameraType")) ||
+                conflicts(innerDist, it.opt("cameraDist") ?: it.opt("cameraDistance")))
+        }
+        fun field(key: String, extra: String): Any? = nested?.opt(key) ?: outer?.opt(key) ?: extras?.getValue(extra)
+        fun cameraField(key: String, extra: String) =
+            if (nested != null) nested.opt(key) else if (dedicated) field(key, extra) else null
+        val type = cameraInt(innerType ?: field("cameraType", "CAMERA_TYPE") ?: cameraField("type", "TYPE"))
+        val rawDistance = innerDist ?: field("cameraDist", "CAMERA_DIST") ?: field("cameraDistance", "CAMERA_DISTANCE")
+            ?: cameraField("distance", "DISTANCE") ?: cameraField("dist", "DIST")
+        val distance = cameraInt(rawDistance)
+        val limit = cameraInt(
+            field("cameraSpeed", "CAMERA_SPEED") ?: cameraField("limitSpeed", "LIMIT_SPEED")
+                ?: cameraField("speed", "SPEED"),
+        ) ?: 0
+        val interval = cameraInt(
+            field("intervalDistance", "INTERVAL_DISTANCE") ?: field("intervalDis", "INTERVAL_DIS")
+                ?: field("intervalCameraDis", "INTERVAL_CAMERA_DIS"),
+        ) ?: 0
+        // 引导包单独的 averageSpeed 可能是行程均速，不能独立触发区间测速。
+        val average = if (cameraOnly || interval > 0 || (type != null && type in 7..9)) {
+            cameraInt(field("averageSpeed", "AVERAGE_SPEED") ?: field("avgSpeed", "AVG_SPEED")) ?: 0
+        } else 0
+        val show = cameraFlag(
+            field("cameraShow", "CAMERA_SHOW") ?: field("isCameraShow", "IS_CAMERA_SHOW")
+                ?: field("cameraActive", "CAMERA_ACTIVE") ?: cameraField("active", "ACTIVE")
+                ?: cameraField("isShow", "IS_SHOW") ?: cameraField("show", "SHOW"),
         )
+        val hiddenByParent = if (json != null && nested != null) {
+            optExplicitBoolOrNull(json, "cameraShow", "isCameraShow", "cameraActive") == false ||
+                (dedicated && optExplicitBoolOrNull(json, "active", "isShow", "show") == false)
+        } else false
+        val active = when {
+            show == false || hiddenByParent -> false
+            rawDistance != null && (distance == null || distance < -1) -> return null
+            type == 9 -> (distance ?: 0) > 0
+            interval > 0 || average > 0 || (distance ?: 0) > 0 -> true
+            distance == -1 || distance == 0 || type == -1 -> false
+            show == true && type != null && type >= 0 -> true
+            else -> return null // 缺字段或格式错误既不续期也不撤销。
+        }
+        val name = if (active) {
+            cleanCameraName(field("breakRuleSubTypeName", "BREAK_RULE_SUB_TYPE_NAME"))
+                .ifEmpty { cleanCameraName(field("cameraSubTypeName", "CAMERA_SUB_TYPE_NAME")) }
+                .ifEmpty { cleanCameraName(field("cameraName", "CAMERA_NAME")) }
+                .ifEmpty { cleanCameraName(field("cameraTypeName", "CAMERA_TYPE_NAME")) }
+                .ifEmpty { cleanCameraName(field("breakRuleName", "BREAK_RULE_NAME")) }
+        } else ""
+        val subTypes = if (active) {
+            cameraSubTypes(
+                field("breakRuleSubType", "BREAK_RULE_SUB_TYPE") ?: field("breakRuleSubTypes", "BREAK_RULE_SUB_TYPES")
+                    ?: field("cameraSubType", "CAMERA_SUB_TYPE") ?: field("cameraSubTypes", "CAMERA_SUB_TYPES"),
+            )
+        } else emptyList()
+        return NavCameraAlertData(
+            active = active,
+            cameraType = type?.takeIf { it >= 0 } ?: -1,
+            distanceMeters = distance?.coerceAtLeast(0) ?: 0,
+            limitSpeed = limit.coerceAtLeast(0),
+            averageSpeed = average.coerceAtLeast(0),
+            intervalDistance = interval.coerceAtLeast(0),
+            source = source,
+            cameraName = name,
+            breakRuleSubTypes = subTypes,
+        )
+    }
+
+    private fun cameraInt(value: Any?): Int? = when (value) {
+        is Int -> value
+        is Number -> value.toDouble().let { if (it == it.toInt().toDouble()) it.toInt() else null }
+        is String -> value.takeIf { it.length <= 16 }?.trim()?.toIntOrNull()
+        else -> null
+    }
+
+    private fun cameraFlag(value: Any?): Boolean? = when (value) {
+        is Boolean -> value
+        is String -> when (value.trim().lowercase()) {
+            "true", "1" -> true
+            "false", "0" -> false
+            else -> null
+        }
+        else -> when (cameraInt(value)) {
+            1 -> true
+            0 -> false
+            else -> null
+        }
+    }
+
+    // 通用大类名称不得遮住同一条电子眼的细类。拒绝长文本、控制符和非名称占位值。
+    private fun cleanCameraName(value: Any?): String {
+        if (value !is String || value.length > 32) return ""
+        val name = value.trim()
+        if (name.length !in 2..24 || name.none { it in '\u4e00'..'\u9fff' } ||
+            name.any { it.isISOControl() || it.category == CharCategory.FORMAT }) return ""
+        return when (name.removePrefix("前方")) {
+            "", "未知", "未知类型", "其他", "电子眼", "摄像头", "监控", "抓拍", "拍照",
+            "违章", "违法", "违章拍照", "违法拍照", "违章抓拍", "违法抓拍" -> ""
+            else -> name
+        }
+    }
+
+    private const val MAX_CAMERA_SUB_TYPES = 20
+    private val CAMERA_SUB_TYPE_KEYS = setOf(
+        "BREAK_RULE_SUB_TYPE", "BREAK_RULE_SUB_TYPES", "CAMERA_SUB_TYPE", "CAMERA_SUB_TYPES",
+    )
+
+    /** 只允许电子眼细类键携带小型数值数组；广播对象不跨线程传递。 */
+    internal fun copyCameraSubTypeExtra(key: String, value: Any): List<Int>? {
+        if (key !in CAMERA_SUB_TYPE_KEYS) return null
+        return cameraSubTypes(value).takeIf { it.isNotEmpty() }
+    }
+
+    private fun cameraSubTypes(raw: Any?): List<Int> {
+        if (raw == null || raw === JSONObject.NULL) return emptyList()
+        val result = ArrayList<Int>()
+        fun append(item: Any?) {
+            val code = cameraInt(item) ?: return
+            if (code in 1..MAX_CAMERA_SUB_TYPES && code !in result) result.add(code)
+        }
+        when (raw) {
+            is JSONArray -> for (i in 0 until minOf(raw.length(), MAX_CAMERA_SUB_TYPES)) append(raw.opt(i))
+            is IntArray -> for (i in 0 until minOf(raw.size, MAX_CAMERA_SUB_TYPES)) append(raw[i])
+            is LongArray -> for (i in 0 until minOf(raw.size, MAX_CAMERA_SUB_TYPES)) append(raw[i])
+            is List<*> -> for (i in 0 until minOf(raw.size, MAX_CAMERA_SUB_TYPES)) append(raw[i])
+            is String -> {
+                if (raw.length > 128) return emptyList()
+                val text = raw.trim()
+                if (text.startsWith("[")) {
+                    if (!text.endsWith("]")) return emptyList()
+                    return cameraSubTypes(runCatching { JSONArray(text) }.getOrNull())
+                }
+                for (item in text.split(',', limit = MAX_CAMERA_SUB_TYPES)) append(item)
+            }
+            else -> append(raw)
+        }
+        return Collections.unmodifiableList(result)
     }
 
     private fun parseAidlSafetyFacility(
@@ -1259,14 +1364,16 @@ object AmapNavProtocolParser {
     ): ParsedNavEvent {
         val lat = optDoubleFlex(d, "lat", "latitude", "carLatitude")
         val lon = optDoubleFlex(d, "lon", "lng", "longitude", "carLongitude")
+        val road = d.currentRoad()
         if (!isValidLatLon(lat, lon)) {
-            return ParsedNavEvent.UnhandledPacket(source, protocolId)
+            return roadEvent(source, protocolId, road)
         }
         val bearing = normalizeBearing(optDoubleFlex(d, "bearing", "course", "direction", "carDirection", "angle") ?: 0.0)
         val speed = (optDoubleFlex(d, "speed", "curSpeed", "gpsSpeed") ?: 0.0).coerceAtLeast(0.0).toFloat()
         return ParsedNavEvent.LocationUpdate(
             source = source,
             protocolId = protocolId,
+            curRoadName = road,
             location = NavLocationData(
                 valid = true,
                 lat = lat!!,
@@ -1278,25 +1385,26 @@ object AmapNavProtocolParser {
         )
     }
 
-    private fun parseAidlCurRoad(
-        d: JSONObject,
-        source: NavChannelSource,
-        protocolId: Int,
-    ): ParsedNavEvent {
-        val road = optCleanString(d, "curRoadName", "roadName", "currentRoadName")
-        return if (road.isNotEmpty()) {
-            ParsedNavEvent.RoadNameUpdate(source, protocolId, road)
-        } else {
-            ParsedNavEvent.UnhandledPacket(source, protocolId)
-        }
-    }
+    private fun JSONObject.currentRoad(): String =
+        cleanString(opt("curRoadName") as? String)
+            .ifEmpty { cleanString(opt("currentRoadName") as? String) }
+            .ifEmpty { cleanString(opt("roadName") as? String) }
+
+    private fun NavExtraReader.currentRoad(): String =
+        cleanString(getString("CUR_ROAD_NAME"))
+            .ifEmpty { cleanString(getString("CURRENT_ROAD_NAME")) }
+            .ifEmpty { cleanString(getString("ROAD_NAME")) }
+
+    private fun roadEvent(source: NavChannelSource, protocolId: Int, road: String): ParsedNavEvent =
+        if (road.isNotEmpty()) ParsedNavEvent.RoadNameUpdate(source, protocolId, road)
+        else ParsedNavEvent.UnhandledPacket(source, protocolId)
 
     private fun parseBroadcastGuide(
         r: NavExtraReader,
         source: NavChannelSource,
         keyType: Int,
     ): ParsedNavEvent.GuideUpdate {
-        val curRoad = cleanString(r.getString("CUR_ROAD_NAME"))
+        val curRoad = r.currentRoad()
         val nextRoad = cleanString(r.getString("NEXT_ROAD_NAME"))
         val icon = (r.getInt("ICON") ?: 0).coerceAtLeast(0)
         val newIcon = (r.getInt("NEW_ICON") ?: 0).coerceAtLeast(0)
@@ -1349,20 +1457,7 @@ object AmapNavProtocolParser {
             null
         }
 
-        val camDist = r.getInt("CAMERA_DIST") ?: -1
-        val camType = r.getInt("CAMERA_TYPE") ?: -1
-        val camSpeed = (r.getInt("CAMERA_SPEED") ?: 0).coerceAtLeast(0)
-        val camera = if (camDist > 0 || camType > 0) {
-            NavCameraAlertData(
-                active = true,
-                cameraType = camType.coerceAtLeast(0),
-                distanceMeters = camDist.coerceAtLeast(0),
-                limitSpeed = camSpeed,
-                source = source,
-            )
-        } else {
-            null
-        }
+        val camera = readCamera(source, extras = r)
 
         val guideType = r.getInt("TYPE") ?: -1
         val isNavPacket = guideType != 2 &&
@@ -1389,7 +1484,7 @@ object AmapNavProtocolParser {
     ): ParsedNavEvent {
         val rawState = r.getInt("EXTRA_STATE") ?: r.getInt("STATE")
             ?: return ParsedNavEvent.UnhandledPacket(source, keyType)
-        return mapStateEvent(source, keyType, rawState)
+        return mapStateEvent(source, keyType, rawState).copy(curRoadName = r.currentRoad())
     }
 
     private fun parseBroadcastTrafficLight(
@@ -1397,20 +1492,18 @@ object AmapNavProtocolParser {
         source: NavChannelSource,
         keyType: Int,
     ): ParsedNavEvent {
-        val dir = r.getInt("DIR") ?: 0
-        val status = r.getInt("TRAFFIC_LIGHT_STATUS") ?: r.getInt("STATUS") ?: 0
-        val rawRed = r.getInt("RED_LIGHT_COUNT_DOWN_SECONDS") ?: r.getInt("RED_COUNT_DOWN") ?: 0
-        val rawGreen = r.getInt("GREEN_LIGHT_LAST_SECOND") ?: r.getInt("GREEN_LAST_SECOND") ?: 0
-        val waitRound = r.getInt("WAIT_ROUND") ?: 0
-        val normalized = normalizeTrafficLight(dir, status, rawRed, rawGreen, waitRound, source)
-        if (status !in KNOWN_RAW_LIGHT_STATUSES && normalized.redCountDownSec <= 0 && normalized.greenLastSec <= 0) {
-            return ParsedNavEvent.UnhandledPacket(source, keyType)
+        fun field(key: String, alias: String): Int? {
+            val name = if (r.contains(key)) key else if (r.contains(alias)) alias else return null
+            return r.getDouble(name).lightInt() ?: INVALID_LIGHT_FIELD
         }
-        return ParsedNavEvent.TrafficLightUpdate(
-            source = source,
-            protocolId = keyType,
-            light = normalized,
-        )
+        val item = checkedLightItem(
+            rawLightDir(r.getDouble("DIR") ?: r.getDouble("DIRECTION")),
+            field("TRAFFIC_LIGHT_STATUS", "STATUS"),
+            field("RED_LIGHT_COUNT_DOWN_SECONDS", "RED_COUNT_DOWN"),
+            field("GREEN_LIGHT_LAST_SECOND", "GREEN_LAST_SECOND"),
+            r.getInt("WAIT_ROUND") ?: 0,
+        ) ?: return ParsedNavEvent.UnhandledPacket(source, keyType)
+        return item.update(source, keyType)
     }
 
     private fun isBroadcastLanePayload(r: NavExtraReader): Boolean {
@@ -1542,67 +1635,34 @@ object AmapNavProtocolParser {
     ): ParsedNavEvent {
         val lat = r.getDouble("LAT") ?: r.getDouble("CAR_LATITUDE") ?: r.getDouble("LATITUDE")
         val lon = r.getDouble("LON") ?: r.getDouble("CAR_LONGITUDE") ?: r.getDouble("LONGITUDE")
-        if (!isValidLatLon(lat, lon)) {
-            return ParsedNavEvent.UnhandledPacket(source, keyType)
-        }
-        return ParsedNavEvent.LocationUpdate(
-            source = source,
-            protocolId = keyType,
-            location = NavLocationData(
+        val road = r.currentRoad()
+        val location = if (isValidLatLon(lat, lon)) {
+            NavLocationData(
                 valid = true,
                 lat = lat!!,
                 lon = lon!!,
                 bearingDeg = normalizeBearing(r.getDouble("BEARING") ?: r.getDouble("CAR_DIRECTION") ?: 0.0),
                 speedKmh = (r.getDouble("SPEED") ?: r.getDouble("CUR_SPEED") ?: 0.0).coerceAtLeast(0.0).toFloat(),
                 source = source,
-            ),
-        )
+            )
+        } else null
+        // 10065 可在同一包内携带巡航启停、路名与定位，按一个事件归并，避免先后覆盖。
+        if (keyType == BC_CRUISE_INFO) {
+            val state = r.getInt("EXTRA_STATE") ?: r.getInt("STATE")
+            if (state != null) return mapStateEvent(source, keyType, state).copy(curRoadName = road, location = location)
+        }
+        return if (location != null) ParsedNavEvent.LocationUpdate(source, keyType, location, road)
+        else roadEvent(source, keyType, road)
     }
 
     private fun parseBroadcastCamera(
         r: NavExtraReader,
         source: NavChannelSource,
         keyType: Int,
-    ): ParsedNavEvent.CameraUpdate {
-        val dist = r.getInt("CAMERA_DIST") ?: r.getInt("DISTANCE") ?: -1
-        val type = r.getInt("CAMERA_TYPE") ?: r.getInt("TYPE") ?: -1
-        val limit = (r.getInt("CAMERA_SPEED") ?: r.getInt("LIMIT_SPEED") ?: 0).coerceAtLeast(0)
-        val avg = (r.getInt("AVERAGE_SPEED") ?: 0).coerceAtLeast(0)
-        val intervalDist = (r.getInt("INTERVAL_DISTANCE") ?: 0).coerceAtLeast(0)
-        val active = dist > 0 || type > 0 || intervalDist > 0 || avg > 0
-        return ParsedNavEvent.CameraUpdate(
-            source = source,
-            protocolId = keyType,
-            camera = NavCameraAlertData(
-                active = active,
-                cameraType = type.coerceAtLeast(0),
-                distanceMeters = dist.coerceAtLeast(0),
-                limitSpeed = limit,
-                averageSpeed = avg,
-                intervalDistance = intervalDist,
-                source = source,
-            ),
-        )
-    }
-
-    private fun parseBroadcastCruiseInfo(
-        r: NavExtraReader,
-        source: NavChannelSource,
-        keyType: Int,
     ): ParsedNavEvent {
-        if (r.contains("EXTRA_STATE") || r.contains("STATE")) {
-            return parseBroadcastState(r, source, keyType)
-        }
-        val road = cleanString(r.getString("CUR_ROAD_NAME") ?: r.getString("ROAD_NAME"))
-        if (road.isNotEmpty()) {
-            return ParsedNavEvent.RoadNameUpdate(source, keyType, road)
-        }
-        val lat = r.getDouble("LAT") ?: r.getDouble("CAR_LATITUDE")
-        val lon = r.getDouble("LON") ?: r.getDouble("CAR_LONGITUDE")
-        if (isValidLatLon(lat, lon)) {
-            return parseBroadcastLocation(r, source, keyType)
-        }
-        return ParsedNavEvent.UnhandledPacket(source, keyType)
+        val camera = readCamera(source, extras = r, dedicated = keyType == BC_CAMERA)
+            ?: return ParsedNavEvent.UnhandledPacket(source, keyType)
+        return ParsedNavEvent.CameraUpdate(source, keyType, camera)
     }
 
     private fun parseBroadcastExt(

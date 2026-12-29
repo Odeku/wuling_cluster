@@ -317,7 +317,7 @@ object NavDemoFixtures {
             ),
             camera = NavCameraAlertData(
                 active = true,
-                cameraType = 1,
+                cameraType = 2,
                 distanceMeters = 150,
                 limitSpeed = 60,
                 updatedAtElapsedMs = nowElapsedMs,
@@ -453,7 +453,7 @@ object NavDemoFixtures {
             ),
             camera = NavCameraAlertData(
                 active = true,
-                cameraType = 5,
+                cameraType = 7,
                 distanceMeters = 1_200,
                 limitSpeed = 120,
                 averageSpeed = 105,
@@ -596,7 +596,7 @@ object NavDemoFixtures {
             ),
             camera = NavCameraAlertData(
                 active = true,
-                cameraType = 1,
+                cameraType = 2,
                 distanceMeters = 140,
                 limitSpeed = 60,
                 updatedAtElapsedMs = nowElapsedMs,
@@ -743,7 +743,7 @@ object NavDemoFixtures {
             ),
             camera = NavCameraAlertData(
                 active = true,
-                cameraType = 2,
+                cameraType = 3,
                 distanceMeters = 95,
                 limitSpeed = 60,
                 updatedAtElapsedMs = nowElapsedMs,

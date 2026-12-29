@@ -4,17 +4,34 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.os.SystemClock
 import android.util.Log
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.atomic.AtomicBoolean
 import org.wulingcluster.hub.nav.NavDemoFixtures
 import org.wulingcluster.hub.nav.NavDemoPreset
+import org.wulingcluster.sdk.NavMode
+import org.wulingcluster.theme.NavCruiseLights
 
 /**
  * 仪表基座调试与实车验收控制广播接收器（仅 Debug 注册 + DUMP 权限 + FLAG_DEBUGGABLE 双重门禁，零 root/su）。
  */
 class ClusterControlReceiver : BroadcastReceiver() {
+
+    // 仅在手工查询时输出协议和方向，便于核对车机是否传入路名，不记录实际路名或坐标。
+    private fun cruiseStatus(): String {
+        val nav = ClusterHubRuntime.navSnapshot.value
+        if (nav.mode != NavMode.CRUISE) return ""
+        val signals = NavCruiseLights()
+        val count = signals.resolve(nav.trafficLight, SystemClock.elapsedRealtime())
+        val visible = (0 until count).joinToString("|") { i ->
+            val item = signals[i]
+            "${item.dir}/${item.phase}/${item.remainingSec}"
+        }
+        val road = !nav.guide?.curRoadName.isNullOrBlank()
+        return " cruise(road=$road,protocols=${nav.diagnostics.seenProtocolIds},signals=[$visible])"
+    }
 
     override fun onReceive(context: Context, intent: Intent) {
         if ((context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) == 0) {
@@ -27,7 +44,12 @@ class ClusterControlReceiver : BroadcastReceiver() {
 
         when (action) {
             ACTION_STATUS -> {
-                val summary = ClusterHubRuntime.getStatusSummary()
+                // 手工验收时只报告电子眼分类依据，不打印原文、位置或完整导航报文。
+                val nav = ClusterHubRuntime.navBridgeClient.snapshot()
+                val cameraStatus = nav.camera?.takeIf { it.isValidAt(SystemClock.elapsedRealtime()) }?.let {
+                    " camera(source=${it.source},type=${it.cameraType},sub=${it.breakRuleSubTypes},named=${it.cameraName.isNotBlank()})"
+                }.orEmpty()
+                val summary = ClusterHubRuntime.getStatusSummary() + cruiseStatus() + cameraStatus
                 Log.i(TAG, "STATUS $summary")
                 if (isOrderedBroadcast) resultData = summary
             }

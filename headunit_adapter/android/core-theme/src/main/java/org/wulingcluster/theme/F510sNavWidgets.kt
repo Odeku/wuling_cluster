@@ -246,20 +246,9 @@ internal object F510sNavWidgetLayout {
         }
     }
 
-    /** 电子眼紧凑短称（复用 `isIntervalSpeedCamera()` 与 `resolveCameraKind` 统一语义）。 */
-    fun resolveCameraShortLabel(camera: NavCameraAlertData): String = when (Logic.resolveCameraKind(camera)) {
-        NavCameraKind.INTERVAL -> "区间"
-        NavCameraKind.SPEED -> "测速"
-        NavCameraKind.RED_LIGHT -> "闯红灯"
-        NavCameraKind.CAPTURE -> "抓拍"
-        NavCameraKind.EMERGENCY -> "应急道"
-        NavCameraKind.BUS_LANE -> Logic.resolveCameraLabel(camera.cameraType)
-        NavCameraKind.GENERIC -> "监控"
-    }
+    fun resolveCameraShortLabel(camera: NavCameraAlertData): String = NavCameraNotice.text(camera, short = true)
 
-    /** 电子眼全称（复用 `isIntervalSpeedCamera()` 避免图文分叉）。 */
-    fun resolveCameraFullLabel(camera: NavCameraAlertData): String =
-        if (camera.isIntervalSpeedCamera()) "区间测速" else Logic.resolveCameraLabel(camera.cameraType)
+    fun resolveCameraFullLabel(camera: NavCameraAlertData): String = NavCameraNotice.text(camera, short = false)
 
     /** 提取电子眼展示距离（优先 distanceMeters，缺省回退 intervalDistance）。 */
     fun cameraDisplayDistance(camera: NavCameraAlertData): Int =
@@ -301,6 +290,47 @@ internal object F510sNavWidgetLayout {
             }
             start = end
         }
+    }
+}
+
+/** 外圈与读秒共用亮色，灯芯保留同色的暗部，白箭头不受日夜主题影响。 */
+internal enum class CruiseSignalColor(val ring: Int, val core: Int) {
+    RED(0xFFFF5059.toInt(), 0xFF941E2B.toInt()),
+    YELLOW(0xFFFFCA36.toInt(), 0xFF996600.toInt()),
+    GREEN(0xFF33E683.toInt(), 0xFF07743C.toInt());
+
+    companion object {
+        fun forPhase(phase: NavSignalPhase): CruiseSignalColor? = when (phase) {
+            NavSignalPhase.RED -> RED
+            NavSignalPhase.YELLOW -> YELLOW
+            NavSignalPhase.GREEN -> GREEN
+            NavSignalPhase.NONE -> null
+        }
+    }
+}
+
+/** 坐标相对于每格中心。灯靠左、读秒靠右，数字位数变化时两者都不移动。 */
+enum class CruiseSignalLayout(
+    val width: Float, val height: Float, val inset: Float, val ringWidth: Float, val border: Float,
+) {
+    NORMAL(114f, 54f, 4f, 4f, 2f),
+    NARROW(72f, 34f, 3f, 2.5f, 1.5f),
+    FULL_BLEED(94f, 42f, 3.5f, 3f, 1.5f);
+
+    val lampX = (height - width) * 0.5f
+    val radius = height * 0.5f - inset
+    val numberX = height * 0.5f - inset
+    val numberWidth = width - height - 2f * inset
+    // 双行的数字更靠近圆角，三位秒数要避开右上方的描边。
+    val stackedWidth = numberWidth - 2f * inset
+
+    companion object {
+        internal fun select(count: Int, compact: Boolean) =
+            if (compact && count > 1) NARROW else NORMAL
+
+        internal fun cellWidth(count: Int, compact: Boolean): Float = if (compact) {
+            (Layout.SIGNAL_RIGHT - Layout.SIGNAL_LEFT) / min(count, 2)
+        } else min(136f, (Logic.CONTENT_RIGHT - Logic.CONTENT_LEFT) / count)
     }
 }
 
@@ -368,6 +398,7 @@ internal class F510sNavWidgets(
     private val remainingInterval = NumberLabel("") { "· 余${Logic.formatDistanceCompact(it)}" }
     private val secondDigits = NumberLabel("")
     private val rounds = NumberLabel("轮")
+    private val cruiseRounds = Array(4) { NumberLabel("轮") }
     private val speedLabel = NumberLabel("")
     private val eventDistance = NumberLabel("") { Logic.formatDistanceCompact(it) }
     private val serviceDistance = NumberLabel("") { Logic.formatDistanceCompact(it) }
@@ -478,6 +509,33 @@ internal class F510sNavWidgets(
             canvas.drawText(digits, x, baseline, paint)
         } finally {
             canvas.restoreToCount(saved)
+        }
+    }
+
+    /** 每个方向只画一个带箭头的圆灯，读秒紧邻灯的右侧，黄灯不借用其他相位的秒数。 */
+    fun drawCruiseSignals(
+        canvas: Canvas, lights: NavCruiseLights, count: Int,
+        compact: Boolean = false, hasRoad: Boolean = true,
+    ) {
+        if (count !in 1..4) return
+        val layout = CruiseSignalLayout.select(count, compact)
+        val columns = if (compact) min(count, 2) else count
+        val width = CruiseSignalLayout.cellWidth(count, compact)
+        val center = if (compact) (Layout.SIGNAL_LEFT + Layout.SIGNAL_RIGHT) * 0.5f else Logic.STAGE_CX
+        val middleY = (Layout.SIGNAL_TOP + Layout.SIGNAL_BOTTOM) * 0.5f
+        for (i in 0 until count) {
+            val row = i / columns
+            val inRow = min(columns, count - row * columns)
+            val cx = center + (i % columns - (inRow - 1) * 0.5f) * width
+            val cy = when {
+                count > columns -> middleY + if (row == 0) -23f else 23f
+                compact || !hasRoad -> middleY
+                else -> 175f
+            }
+            val light = lights[i]
+            val showRound = layout != CruiseSignalLayout.NARROW && Layout.shouldShowWaitRound(light.phase, light.waitRound)
+            val roundLabel = if (showRound) cruiseRounds[i](light.waitRound) else null
+            assets.drawCruiseSignal(canvas, light, cx, cy, layout, roundLabel)
         }
     }
 
@@ -615,7 +673,7 @@ internal class F510sNavWidgets(
             if (progress) {
                 drawWithin(canvas, label, labelX, baseline, available, paint)
             } else {
-                val text = if (labelWidth > available && slot == NavEventSlotType.CAMERA && camera != null) {
+                val text = if (labelWidth > available && slot != NavEventSlotType.SAFETY && camera != null) {
                     Layout.resolveCameraShortLabel(camera)
                 } else label
                 canvas.drawText(style.fit(text, available), labelX, baseline, paint)

@@ -130,9 +130,8 @@ private fun eventChanged(old: ClusterNavSnapshot, new: ClusterNavSnapshot, previ
         first?.distanceMeters != last?.distanceMeters
     val a = old.camera?.takeIf { it.isValidAt(previous) }
     val b = new.camera?.takeIf { it.isValidAt(now) }
-    return a?.cameraType != b?.cameraType || a?.distanceMeters != b?.distanceMeters ||
-        a?.averageSpeed != b?.averageSpeed || a?.intervalDistance != b?.intervalDistance ||
-        a?.limitSpeed != b?.limitSpeed
+    if (a == null || b == null) return a !== b
+    return !a.sameDisplayAs(b)
 }
 
 private fun lightChanged(old: ClusterNavSnapshot, new: ClusterNavSnapshot, previous: Long, now: Long): Boolean {

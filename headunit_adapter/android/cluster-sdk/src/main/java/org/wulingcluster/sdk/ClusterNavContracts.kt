@@ -176,7 +176,8 @@ data class NavTrafficLightData(
 
 data class NavCameraAlertData(
     val active: Boolean = false,
-    val cameraType: Int = 0,
+    // AutoSDK CameraType。缺少类型不能当作 0（固定测速）。
+    val cameraType: Int = -1,
     val distanceMeters: Int = 0,
     val limitSpeed: Int = 0,
     val averageSpeed: Int = 0,
@@ -184,9 +185,22 @@ data class NavCameraAlertData(
     val updatedAtElapsedMs: Long = 0L,
     val expiresAtElapsedMs: Long = 0L,
     val source: NavChannelSource = NavChannelSource.NONE,
+    val cameraName: String = "",
+    // 高德 BreakRuleCameraSubType，按原始顺序保留。不得套用到安全设施 facilityType。
+    val breakRuleSubTypes: List<Int> = emptyList(),
 ) {
-    fun isIntervalSpeedCamera(): Boolean =
-        cameraType == 5 || intervalDistance > 0 || averageSpeed > 0
+    fun isIntervalSpeedCamera(): Boolean = when {
+        cameraName.isNotEmpty() -> cameraName.contains("区间") &&
+            (cameraName.contains("测速") || cameraType in 7..9)
+        else -> cameraType in 7..9 || intervalDistance > 0 || averageSpeed > 0
+    }
+
+    /** 计时、通道和续期不改变画面。抓拍名称或细类改变则必须刷新全部使用方。 */
+    fun sameDisplayAs(other: NavCameraAlertData): Boolean =
+        active == other.active && cameraType == other.cameraType &&
+            cameraName == other.cameraName && breakRuleSubTypes == other.breakRuleSubTypes &&
+            distanceMeters == other.distanceMeters && limitSpeed == other.limitSpeed &&
+            averageSpeed == other.averageSpeed && intervalDistance == other.intervalDistance
 
     fun isValidAt(nowElapsedMs: Long): Boolean =
         active && expiresAtElapsedMs > 0L && nowElapsedMs < expiresAtElapsedMs
