@@ -121,6 +121,12 @@ internal object AboutEcosystemData {
             accentColor = Color(0xFF71E1CC),
         ),
         ContributorEntry(
+            title = "F410S 宝骏云海适配开发者",
+            name = "hanwei87",
+            badgeText = "H",
+            accentColor = Color(0xFF8CD97C),
+        ),
+        ContributorEntry(
             title = "什么都会的",
             name = "电筒猫（猫姐）",
             badgeText = "电",

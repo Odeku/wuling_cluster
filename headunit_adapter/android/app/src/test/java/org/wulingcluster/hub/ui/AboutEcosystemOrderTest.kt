@@ -14,6 +14,7 @@ class AboutEcosystemOrderTest {
                 "wcast、wplay开发者：悲伤的洋芋粑(lihangpotato)",
                 "菱粉桌面开发者：stargazer(Fromnowon)",
                 "哨了个兵开发者：#ccffee(ccffee-jc)",
+                "F410S 宝骏云海适配开发者：hanwei87",
                 "什么都会的：电筒猫（猫姐）",
             ),
             AboutEcosystemData.contributors.map { it.displayText },

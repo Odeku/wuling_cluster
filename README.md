@@ -120,7 +120,7 @@ wuling_cluster/
 
 感谢各位开发与共创伙伴（排名不分先后）：
 
-50car 开发者：`亮哥`（[syloox](https://github.com/syloox)） · hplay、wuling、mate 开发者：`橘子王`（[H-BL](https://github.com/H-BL)） · wcast、wplay 开发者：`悲伤的洋芋粑`（[lihangpotato](https://github.com/lihangpotato)） · 菱粉桌面开发者：`stargazer`（[Fromnowon](https://github.com/Fromnowon)） · 哨了个兵开发者：`#ccffee`（[ccffee-jc](https://github.com/ccffee-jc)） · 什么都会的：`电筒猫（猫姐）`
+50car 开发者：`亮哥`（[syloox](https://github.com/syloox)） · hplay、wuling、mate 开发者：`橘子王`（[H-BL](https://github.com/H-BL)） · wcast、wplay 开发者：`悲伤的洋芋粑`（[lihangpotato](https://github.com/lihangpotato)） · 菱粉桌面开发者：`stargazer`（[Fromnowon](https://github.com/Fromnowon)） · 哨了个兵开发者：`#ccffee`（[ccffee-jc](https://github.com/ccffee-jc)） · F410S 宝骏云海适配开发者：[hanwei87](https://github.com/hanwei87) · 什么都会的：`电筒猫（猫姐）`
 
 ---
 
