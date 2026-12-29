@@ -126,7 +126,7 @@
         "decorations": { "type": "boolean", "default": true },
         "rules": {
           "type": "array",
-          "maxItems": 30,
+          "maxItems": 27,
           "description": "取首个匹配项，每种条件只能出现一次，default 须位于末尾。",
           "items": {
             "type": "object",
@@ -134,7 +134,7 @@
             "properties": {
               "whenKey": {
                 "type": "string",
-                "pattern": "^(?:default|day|night|(?:parked|driving|charging|navigation|cruise|eco|eco_plus|normal|sport)(?:[+](?:day|night))?)$"
+                "pattern": "^(?:default|day|night|(?:parked|driving|charging|navigation|eco|eco_plus|normal|sport)(?:[+](?:day|night))?)$"
               },
               "style": { "$ref": "#/$defs/wallpaperStyle", "description": "场景首项，静态导出使用此项或其视频封面。" },
               "additionalStyles": {

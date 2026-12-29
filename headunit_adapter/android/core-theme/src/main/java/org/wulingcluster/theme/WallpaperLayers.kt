@@ -18,7 +18,6 @@ internal class WallpaperLayers {
     private var preview: WallpaperStyle? = null
     private var frame: Bitmap? = null
     var navigating = false
-    var cruising = false
 
     fun setPreview(style: WallpaperStyle?, pixels: Bitmap?) {
         preview = style

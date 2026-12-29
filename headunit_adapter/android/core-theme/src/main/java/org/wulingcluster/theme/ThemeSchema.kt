@@ -286,11 +286,7 @@ data class ThemePackage(
     val components by lazy { widgets.mapNotNull { it.component }.toSet() }
     val usesNavigationWidgets by lazy {
         components.any { it.group == ComponentGroup.NAV } ||
-            widgets.any { w -> w.binding.isNavBinding || VisibilityRule(w).key.isNavBinding ||
-                w.wallpaper?.rules?.any { it.whenKey.substringBefore('+') in listOf("navigation", "cruise") } == true }
-    }
-    internal val usesRuntimeBindings by lazy {
-        widgets.any { it.binding.isRuntimeBinding || VisibilityRule(it).key.isRuntimeBinding }
+            widgets.any { w -> w.wallpaper?.rules?.any { it.whenKey.substringBefore('+') == "navigation" } == true }
     }
     val usesNavBay by lazy { ClusterComponent.NAV_BAY in components }
     val usesOfficialWidgets by lazy { components.any { it.isOfficialWing || it.isOfficialRoad } }
@@ -302,10 +298,7 @@ data class ThemePackage(
                 it == ClusterComponent.ASSIST_ROAD || it == ClusterComponent.ROAD_MESSAGES
         }
     }
-    val usesMusicWidgets by lazy {
-        components.any { it.group == ComponentGroup.MEDIA } ||
-            widgets.any { it.binding.isMediaBinding || VisibilityRule(it).key.isMediaBinding }
-    }
+    val usesMusicWidgets by lazy { components.any { it.group == ComponentGroup.MEDIA } }
     /** 使用实时封面派生的氛围底图（播放期间需要持续动画重绘）。 */
     val usesMediaAmbient by lazy { widgets.any { it.dynamic == DYNAMIC_COVER_AMBIENT } }
     /** 使用实时曲目封面。 */
@@ -317,8 +310,7 @@ data class ThemePackage(
         manifest.id == BuiltInPresets.F510S_ALL_ICONS_PREVIEW_ID ||
             (widgets.any { it.id == BuiltInPresets.F510S_PREVIEW_BODY_ID } &&
                 widgets.none { it.component != null || it.modeTint ||
-                    it.binding in InstrumentSignals.names || '.' in it.binding || it.condition in InstrumentSignals.conditions ||
-                    VisibilityRule(it).key.any { ch -> ch == '.' || ch == ':' } ||
+                    it.binding in InstrumentSignals.names || it.condition in InstrumentSignals.conditions ||
                     VisibilityRule(it).key in InstrumentSignals.numeric
                 })
     }

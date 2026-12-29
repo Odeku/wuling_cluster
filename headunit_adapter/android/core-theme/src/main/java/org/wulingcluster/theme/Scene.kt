@@ -41,14 +41,11 @@ object Signals {
                 "media_lyric_next" to "下一句歌词",
                 "drive_mode" to "驾驶模式（中文）",
                 "lamp_primary" to "当前灯光",
-                "fault_codes" to "故障告警灯位图（非 DTC）",
-                "fault_active" to "存在已识别故障告警灯",
+                "fault_codes" to "故障码位图",
+                "fault_active" to "故障位图非零",
             )
             .apply {
                 putAll(InstrumentSignals.names)
-                for ((key, title) in org.wulingcluster.sdk.ClusterLampLabels.names) put("lamp.$key", "指示灯 · $title")
-                putAll(NavBindingSignals.names)
-                putAll(RuntimeBindings.names)
                 listOf("左前", "右前", "左后", "右后").forEachIndexed { i, label ->
                     put("tire_kpa_$i", "${label}胎压")
                     put("tire_temp_$i", "${label}胎温")
@@ -81,7 +78,7 @@ object Signals {
                 "lamp_primary" -> "vehicle.lamp_primary"
                 "fault_codes" -> "vehicle.fault_codes"
                 "fault_active" -> "vehicle.fault_active"
-                else -> if ('.' in it) it else "vehicle.$it"
+                else -> "vehicle.$it"
             }
         }
     val numeric =
@@ -101,58 +98,13 @@ object Signals {
             "media_duration_ms",
             "media_progress",
             "fault_active",
-        ) + names.keys.filter { it.startsWith("tire_kpa_") || it.startsWith("tire_temp_") } + InstrumentSignals.numeric +
-            NavBindingSignals.numeric + RuntimeBindings.numeric + names.keys.filter { it.startsWith("lamp.") }
-
-    val conditions = mapOf(
-        "" to "始终显示", "night" to "夜间", "day" to "日间",
-        "powertrain:EV" to "纯电车型", "powertrain:PHEV" to "插混车型",
-    ) + listOf("P", "R", "N", "D").associate { "gear:$it" to "$it 挡" } +
-        InstrumentSignals.conditions + NavBindingSignals.conditions + RuntimeBindings.conditions
-    val comparisons = linkedMapOf("lt" to "低于", "gt" to "高于", "le" to "小于等于",
-        "ge" to "大于等于", "eq" to "等于", "ne" to "不等于")
-    val presence = mapOf("has" to "数据可用", "missing" to "数据不可用")
-    private val aliases = ids.entries.associate { it.value to it.key }
-    internal val numericKeys = numeric.toSet()
+        ) + names.keys.filter { it.startsWith("tire_kpa_") || it.startsWith("tire_temp_") } + InstrumentSignals.numeric
 
     fun wire(key: String) = ids[key] ?: key
 
-    fun legacy(id: String) = aliases[id] ?: id
+    fun legacy(id: String) = ids.entries.firstOrNull { it.value == id }?.key ?: id
 
-    internal fun unavailable(key: String, s: StandardVehicleState): Boolean =
-        s.vehicleFresh == false && !key.isMediaBinding && '.' !in key &&
-            (key !in InstrumentSignals.names || key == "drive_mode")
-
-    internal fun present(key: String, s: StandardVehicleState): Boolean {
-        if (unavailable(key, s)) return false
-        if (key.startsWith("media_") && !ThemeMediaState.hasTrack &&
-            key != "media_has_track" && key != "media_playing" && key != "media_state") return false
-        if (key in mediaDurationKeys && ThemeMediaState.current.durationMs <= 0) return false
-        if (key in numericKeys) return number(key, s)?.isFinite() == true
-        if (key == "powertrain_mode" && s.driveModeDisplay == DriveModeDisplay.UNKNOWN) return false
-        val text = when {
-            '.' in key -> BindingFrame.current.text(key)
-            key in InstrumentSignals.names -> InstrumentSignals.text(key, s)
-            key.startsWith("media_") -> ThemeMediaState.text(key)
-            key == "lamp_primary" -> RuntimeSignals.primaryLamp(s)
-            key == "gear" || key == "gear_strip" -> s.gear.takeIf { s.gearValid }
-            key == "clock" -> s.clockText
-            else -> return key in names
-        }
-        return !text.isNullOrBlank() && text != "--" && text != "—" && text != "--:--"
-    }
-
-    private val mediaDurationKeys = setOf("media_progress", "media_duration_ms", "media_duration_text", "media_remaining_text")
     fun number(key: String, s: StandardVehicleState): Float? =
-        when {
-            key.startsWith("lamp.") -> if (s.vehicleFresh == false || key !in names) null
-                else if (s.hasLamp(key.substringAfter('.'))) 1f else 0f
-            '.' in key -> BindingFrame.current.number(key)
-            unavailable(key, s) -> null
-            else -> vehicleOrMediaNumber(key, s)
-        }
-
-    private fun vehicleOrMediaNumber(key: String, s: StandardVehicleState): Float? =
         when (key) {
             "speed_kmh" -> s.speedKmh.toFloat()
             "power_pct" -> s.powerPct.toFloat()
@@ -400,13 +352,15 @@ class Scene(val theme: ThemePackage) {
                 val valid =
                     when (w.condition.substringBefore(':')) {
                         "on",
-                        "off" -> arg in target.lamps || arg == "hv"
-                        in Signals.comparisons ->
-                            ':' in arg && Signals.legacy(arg.substringBefore(':')) in Signals.numeric &&
+                        "off" -> arg in target.lamps
+                        "lt",
+                        "gt" ->
+                            Signals.legacy(arg.substringBefore(':')) in Signals.numeric &&
                                 arg.substringBefore(':') in available &&
                                 arg.substringAfter(':').toFloatOrNull()?.isFinite() == true
-                        in Signals.presence -> arg in available && Signals.legacy(arg) in Signals.names
-                        else -> w.condition in Signals.conditions
+                        "gear" -> arg in listOf("P", "R", "N", "D")
+                        "powertrain" -> arg in listOf("EV", "PHEV")
+                        else -> w.condition in listOf("", "night", "day") || w.condition in InstrumentSignals.conditions
                     }
                 if (!valid) add("$title 显示条件无效")
                 if (w.type == WidgetType.GROUP) continue

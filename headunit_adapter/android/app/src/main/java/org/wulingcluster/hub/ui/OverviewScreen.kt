@@ -1072,11 +1072,9 @@ internal fun ThemeImage(
     modifier: Modifier,
     sampleVideo: Boolean = false,
     studioDemo: Boolean = false,
-    navPreview: NavigationPreview = NavigationPreview.NAVIGATION,
-    previewMusic: Boolean = true,
 ) {
-    // 所有主题都可能用车型条件，包括仅有文字、图片或分组的主题。
-    val previewState = if (!studioDemo) {
+    // 主题库保留固定演示车况，只在识别车型或离线手选车型变化时切换导航车模。
+    val previewState = if (!studioDemo && (Hub.isNavVectorTheme(pkg) || pkg.components.any { it.usesCar })) {
         val link by Hub.link.collectWhileStarted { a, b ->
             a.vehicleFresh == b.vehicleFresh && a.deviceInfo.modelId == b.deviceInfo.modelId
         }
@@ -1084,17 +1082,17 @@ internal fun ThemeImage(
         val modelId by remember {
             derivedStateOf { if (link.vehicleFresh) link.deviceInfo.modelId else selection }
         }
-        remember(state, modelId, pkg.manifest.modelId) {
-            val selected = modelId.takeIf { it in ComponentSamples.models }
-                ?: pkg.manifest.modelId.takeIf { it in ComponentSamples.models } ?: state.modelId
-            ComponentSamples.vehicle(state, selected, state.driveMode, 0, state.carBodyWord)
+        remember(state, modelId) {
+            val selected = modelId.takeIf { it == "F510C" || it == "F510S" }
+                ?: pkg.manifest.modelId.takeIf { it == "F510C" || it == "F510S" } ?: state.modelId
+            state.copy(modelId = selected)
         }
     } else state
     val assets = LocalContext.current.applicationContext.assets
     val icons = remember(assets) { AssetClusterIconProvider(assets) }
     val customPrefs = previewVisualPrefs(pkg)
     val image by
-        produceState<Bitmap?>(null, pkg, previewState, sampleVideo, icons, customPrefs, studioDemo, navPreview, previewMusic) {
+        produceState<Bitmap?>(null, pkg, previewState, sampleVideo, icons, customPrefs) {
             value =
                 withContext(Dispatchers.Default) {
                     runCatching {
@@ -1105,12 +1103,10 @@ internal fun ThemeImage(
                             ThemeCanvasRenderer().apply {
                                 setIconProvider(icons)
                                 if (customPrefs != null) setL31VisualPrefs(customPrefs)
-                                if (previewMusic && (pkg.usesMusicWidgets || pkg.usesMediaAmbient || pkg.usesMediaCover || pkg.usesNavBay)) {
-                                    setL31MusicDataSource(ComponentSamples.music)
-                                }
+                                if (pkg.usesMusicWidgets) setL31MusicDataSource(ComponentSamples.music)
                                 showAllIconsPreview = false
                             }.preview(Canvas(bmp), pkg, previewState, sampleVideo = sampleVideo,
-                                elapsedMs = now, navSnapshot = if (pkg.usesNavigationWidgets) ComponentSamples.nav(now, navPreview) else null)
+                                elapsedMs = now, navSnapshot = if (pkg.usesNavigationWidgets) ComponentSamples.nav(now) else null)
                             // The library reuses this static bitmap at much smaller thumbnail sizes.
                             if (!studioDemo) bmp.setHasMipMap(true)
                             bmp
@@ -1149,9 +1145,7 @@ private fun ThemeLibrary(back: () -> Unit, open: (ThemePackage, Boolean) -> Unit
                 powertrainCode = 1, // 样本车身字为有效的全关帧
                 speedKmh = 86,
                 gear = "D",
-                powerPct = 32, powerKw = 18,
-                fuelBars = 43, evRangeKm = 86, fuelRangeKm = 315,
-                odoKm = 38_276, hevOdoKm = 12_600, tripKm = 38.6,
+                powerPct = 32,
                 clockText = "09:21",
             )
         }

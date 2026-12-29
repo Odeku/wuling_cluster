@@ -40,10 +40,8 @@ fun ThemeStudioScreen(initial: ThemePackage, back: () -> Unit, applied: () -> Un
     val s = remember {
         StudioState(initial).apply {
             val link = Hub.link.value
-            val selected = if (link.vehicleFresh) link.deviceInfo.modelId else Hub.targetSelection.value
-            if (initial.manifest.modelId !in ComponentSamples.models && selected in ComponentSamples.models) {
-                vehicleModel = selected
-            }
+            if (initial.manifest.modelId !in listOf("F510S", "F510C") && link.vehicleFresh &&
+                link.deviceInfo.modelId in listOf("F510C", "F510S")) vehicleModel = link.deviceInfo.modelId
         }
     }
     val scope = rememberCoroutineScope()
@@ -130,8 +128,7 @@ fun ThemeStudioScreen(initial: ThemePackage, back: () -> Unit, applied: () -> Un
                     Action("第 $page 页", selected = s.page == page) { s.page = page }
                 }
             }
-            ThemeImage(s.doc, s.preview, Modifier.weight(1f).fillMaxWidth(), s.showSlot,
-                studioDemo = true, navPreview = s.navPreview, previewMusic = s.previewMusic)
+            ThemeImage(s.doc, s.preview, Modifier.weight(1f).fillMaxWidth(), s.showSlot, studioDemo = true)
         }
         return
     }
@@ -333,7 +330,7 @@ fun ThemeStudioScreen(initial: ThemePackage, back: () -> Unit, applied: () -> Un
 @Composable
 private fun Simulation(s: StudioState, close: () -> Unit) {
     val lamps = Hub.platform.profile.lamps.entries.filterNot {
-        it.key == "hv" || it.key == "hdc" && s.vehicleModel != "F510S"
+        it.key == "hv" || it.key == "hdc" && s.vehicleModel == "F510C"
     }
     StudioDialog("模拟车况 · 仅供预览", close) {
         LazyColumn(Modifier.heightIn(max = 580.dp)) {
@@ -536,17 +533,16 @@ private fun StudioCanvas(s: StudioState, modifier: Modifier) {
     val m = s.doc.manifest
     val assets = LocalContext.current.applicationContext.assets
     val customPrefs = previewVisualPrefs(s.doc)
-    val music = if (s.previewMusic) ComponentSamples.music else null
-    val renderer = remember(assets, customPrefs, music) {
+    val renderer = remember(assets, customPrefs) {
         ThemeCanvasRenderer().apply {
             setIconProvider(AssetClusterIconProvider(assets))
-            setL31MusicDataSource(music)
+            setL31MusicDataSource(ComponentSamples.music)
             if (customPrefs != null) setL31VisualPrefs(customPrefs)
         }
     }
     val demoNow = ComponentSamples.PREVIEW_TIME_MS
-    val demoNav = remember(s.doc.usesNavigationWidgets, s.navPreview) {
-        if (s.doc.usesNavigationWidgets) ComponentSamples.nav(demoNow, s.navPreview) else null
+    val demoNav = remember(s.doc.usesNavigationWidgets) {
+        if (s.doc.usesNavigationWidgets) ComponentSamples.nav(demoNow) else null
     }
     DisposableEffect(renderer) { onDispose { renderer.clearCache() } }
     val state =
@@ -556,7 +552,7 @@ private fun StudioCanvas(s: StudioState, modifier: Modifier) {
     // same projection that painted the current frame.
     val editor by
         rememberUpdatedState(
-            remember(s.doc, state, s.ids, s.lampView, s.showAllSlotGuides, demoNav, music) {
+            remember(s.doc, state, s.ids, s.lampView, s.showAllSlotGuides) {
                 EditorScene(
                     s.scene,
                     state,
@@ -564,7 +560,6 @@ private fun StudioCanvas(s: StudioState, modifier: Modifier) {
                     s.lampView,
                     Hub.platform.profile.lamps.keys,
                     showAllSlotGuides = s.showAllSlotGuides,
-                    nav = demoNav, music = music?.snapshotMusic(), now = demoNow,
                 )
             }
         )

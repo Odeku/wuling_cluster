@@ -28,9 +28,6 @@ class EditorScene(
     mode: LampView,
     stripKeys: Collection<String>,
     showAllSlotGuides: Boolean = false,
-    nav: org.wulingcluster.sdk.ClusterNavSnapshot? = null,
-    music: org.wulingcluster.sdk.L31MusicRenderState? = null,
-    now: Long = 0L,
 ) {
     data class Item(val widget: ThemeWidget, val sample: StandardVehicleState)
 
@@ -39,7 +36,6 @@ class EditorScene(
     private val visible: Set<String>
 
     init {
-        BindingFrame.preview(scene.theme, nav, now, music)
         val normal = mutableListOf<Item>()
         val foreground = mutableListOf<Item>()
         for (w in scene.ordered) {

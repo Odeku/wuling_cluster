@@ -39,22 +39,13 @@ internal val ThemeWidget.blinksLocally: Boolean
         lampKey != "turn_left" && lampKey != "turn_right"
 
 /**
- * Worker-owned projection of the live scene. Raw frame data and diagnostics only
- * invalidate explicit subscribers. Visibility includes all ancestor conditions.
+ * Worker-owned projection of the live scene. Uptime, link state and inactive pages are
+ * intentionally not render keys. Visibility includes all ancestor conditions.
  */
 class LiveScene(val theme: ThemePackage) {
     internal val compiled = theme.baked ?: ThemeCompiler.compile(theme)
     private val nodes = compiled.nodes
     private val index = compiled.index
-    private var runtimeDeadline = Long.MAX_VALUE
-    private var bindings = BindingFrame.empty
-    internal var previousBindings = BindingFrame.empty
-        private set
-
-    internal fun activateBindings() {
-        BindingFrame.current = bindings
-        if (!index.media.isEmpty) ThemeMediaState.current = mediaValues
-    }
     private val eligible = BitSet()
     private val drawable = BitSet()
     private val hits = BitSet()
@@ -110,7 +101,7 @@ class LiveScene(val theme: ThemePackage) {
         nextWallpaperChange = Long.MAX_VALUE
         for (i in backgrounds) {
             val w = nodes[i].widget
-            val rule = if (drawable[i]) w.wallpaper?.match(s, s.themeDark, nav.mode == NavMode.NAVIGATING, nav.mode == NavMode.CRUISE) else null
+            val rule = if (drawable[i]) w.wallpaper?.match(s, s.themeDark, nav.mode == NavMode.NAVIGATING) else null
             val selected = if (rule == null || rule.additionalStyles.isEmpty()) {
                 sequences.remove(w.id)
                 rule?.style
@@ -234,7 +225,7 @@ class LiveScene(val theme: ThemePackage) {
         assistRoadVisible = false
         navigationRoadVisible = false
         navRoadVisible = false
-        navigationVisible = eligible.intersects(index.navigation)
+        navigationVisible = false
         blinking.clear()
         instruments.clear()
         speedVisible = false
@@ -339,28 +330,6 @@ class LiveScene(val theme: ThemePackage) {
                 candidates.and(eligible)
             }
         }
-        // Visibility (including a hidden parent) must also react to an independent data source.
-        previousBindings = bindings
-        val navActive = index.navigation.intersects(eligible)
-        val runtimeActive = index.runtime.intersects(eligible)
-        val runtimeDue = runtimeActive && (repaintAll || runtimeDeadline == Long.MAX_VALUE || now >= runtimeDeadline)
-        val navRefresh = navActive && (repaintAll || nav !== bindings.nav || navDue ||
-            now / 1000 != frameTime / 1000)
-        val mediaRefresh = index.extraMedia.intersects(eligible) && (repaintAll || musicChanged || progressDue)
-        if (!runtimeActive) runtimeDeadline = Long.MAX_VALUE
-        if (runtimeDue || navRefresh || mediaRefresh || repaintAll) {
-            val values = if (runtimeDue) {
-                val wall = System.currentTimeMillis()
-                runtimeDeadline = now + 1000L - wall % 1000L
-                RuntimeBindings.sample(wall)
-            } else if (runtimeActive) bindings.runtime else emptyMap()
-            bindings = BindingFrame(if (navActive) nav else ClusterNavSnapshot.EMPTY, now, newMedia, values)
-            if (runtimeDue) candidates.or(index.runtime)
-            if (navRefresh) candidates.or(index.navigation)
-            if (mediaRefresh) candidates.or(index.extraMedia)
-            candidates.and(eligible)
-        }
-        BindingFrame.current = bindings
         if (changed || !candidates.isEmpty) {
             var rebuild = changed
             var cursor = candidates.nextSetBit(0)
@@ -378,7 +347,6 @@ class LiveScene(val theme: ThemePackage) {
                 }
                 if (shown && old != null && (
                         (old !== s && contentChanged(w, old, s)) ||
-                            (bindings !== previousBindings && dynamicChanged(w)) ||
                             (clockPoll && w.binding.startsWith("media_")) ||
                             (index.media[i] && mediaValues !== previousMediaValues && mediaContentChanged(w))
                     )) {
@@ -440,9 +408,7 @@ class LiveScene(val theme: ThemePackage) {
             progressDue || repaintAll || nextMediaCheck == Long.MAX_VALUE -> now + musicIntervalMs.coerceAtLeast(1L)
             else -> nextMediaCheck
         }
-        nextBlink = min(nextMediaCheck, runtimeDeadline)
-        if (navActive && nav !== ClusterNavSnapshot.EMPTY)
-            nextBlink = min(nextBlink, now + 1000L - now % 1000L)
+        nextBlink = nextMediaCheck
         for (i in blinking) {
             val w = nodes[i].widget
             val phase = now / w.blinkMs
@@ -575,13 +541,6 @@ class LiveScene(val theme: ThemePackage) {
         }
     }
 
-    private fun dynamicChanged(w: ThemeWidget): Boolean {
-        val key = w.binding
-        if (!(key.isNavBinding || key.isRuntimeBinding || key.isExtraMedia)) return false
-        return if (w.type == WidgetType.TEXT && w.precision < 0) previousBindings.text(key) != bindings.text(key)
-            else previousBindings.number(key) != bindings.number(key) || previousBindings.text(key) != bindings.text(key)
-    }
-
     private fun contentChanged(
         w: ThemeWidget,
         a: StandardVehicleState,
@@ -604,8 +563,6 @@ class LiveScene(val theme: ThemePackage) {
             }
         }
         if (w.component != null && !w.component.isMeter) return w.component.changed(a, b)
-        if (a.vehicleFresh != b.vehicleFresh && w.binding.isNotEmpty() && !w.binding.isMediaBinding &&
-            !w.binding.isNavBinding && !w.binding.isRuntimeBinding) return true
         if (w.binding in InstrumentSignals.names) {
             return if (w.type == WidgetType.TEXT) {
                 InstrumentSignals.text(w.binding, a) != InstrumentSignals.text(w.binding, b)
@@ -619,17 +576,16 @@ class LiveScene(val theme: ThemePackage) {
             "speed_kmh" -> w.type == WidgetType.TEXT && a.speedKmh != b.speedKmh
             "power_pct" -> w.type == WidgetType.TEXT && a.powerPct != b.powerPct
             "gear",
-            "gear_strip" -> a.gear != b.gear || a.gearValid != b.gearValid
+            "gear_strip" -> a.gear != b.gear
             "clock" -> a.clockText != b.clockText
             "odo_km",
             "odo_short" -> a.odoKm != b.odoKm
             "trip_km" -> a.tripKm != b.tripKm
             "odo_trip" -> a.odoKm != b.odoKm || a.tripKm != b.tripKm
             "powertrain_mode" -> a.powertrain != b.powertrain || a.driveModeDisplay != b.driveModeDisplay
-            "drive_mode" -> a.driveMode != b.driveMode || a.modelId != b.modelId
+            "drive_mode" -> a.driveMode != b.driveMode || a.powertrain != b.powertrain
             "lamp_primary" -> a.activeLamps != b.activeLamps || a.driveMode != b.driveMode
-            "fault_codes" -> RuntimeSignals.faultCodes(a) != RuntimeSignals.faultCodes(b)
-            "fault_active" -> RuntimeSignals.faultActive(a) != RuntimeSignals.faultActive(b)
+            "fault_codes", "fault_active" -> a.lampWord1 != b.lampWord1 || a.lampWord2 != b.lampWord2
             "soc_range" -> a.soc != b.soc || a.evRangeKm != b.evRangeKm
             else -> Signals.number(w.binding, a) != Signals.number(w.binding, b)
         }

@@ -7,7 +7,7 @@ import org.wulingcluster.theme.InstrumentSignals
 import org.wulingcluster.theme.L31AuroraWingLogic
 
 internal fun ClusterLinkSnapshot.matches(state: StandardVehicleState) =
-    vehicleFresh && state.vehicleFresh != false && deviceInfo.modelId == state.modelId
+    vehicleFresh && deviceInfo.modelId == state.modelId
 
 internal fun StandardVehicleState.driveModeReading(): String {
     val label = L31AuroraWingLogic.formatDriveMode(driveMode, modelId)

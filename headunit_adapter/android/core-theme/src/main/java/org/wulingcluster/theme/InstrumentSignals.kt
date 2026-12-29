@@ -144,71 +144,7 @@ object InstrumentSignals {
 
     private val wheels = listOf("左前", "右前", "左后", "右后")
 
-    private fun Boolean.flag() = if (this) 1 else 0
-    private fun Int.twoDigits() = toString().padStart(2, '0')
-    private fun pair(month: Int?, day: Int?, separator: String): String? =
-        if (month == null || day == null) null else month.twoDigits() + separator + day.twoDigits()
-
-    // u32 不能经 Float 转换，完整字以 8 位十六进制文本提供。
-    private fun Long.hexWord() = "0x" + toString(16).padStart(8, '0').uppercase()
-
     private val measures = listOf(
-        Measure("vehicle_fresh", "实时车况可用") { vehicleFresh?.flag() },
-        Measure("frame_flags", "帧头标志原值") { frameFlags },
-        Measure("power_raw", "原始功率字") { powerRaw },
-        Measure("screen_width", "仪表宽度（像素）") { screenWidth },
-        Measure("screen_height", "仪表高度（像素）") { screenHeight },
-        Measure("allow_disp", "允许投屏") { allowDisp.flag() },
-        Measure("disp_mode", "显示模式码") { dispMode },
-        Measure("anim_done", "启动动画完成") { animDone.flag() },
-        Measure("cur_page", "当前页号（主题中为逻辑页）") { curPage },
-        Measure("theme_dark", "仪表夜间主题") { themeDark.flag() },
-        Measure("page_status_number", "翻页字页号") { pageStatusNumber },
-        Measure("rolling_switch", "翻页提示位") { rollingSwitch?.flag() },
-        Measure("avg_fuel_raw", "平均油耗原值（单位待确认）") { avgFuelRaw },
-        Measure("avg_electric_raw", "平均电耗原值（单位待确认）") { avgElectricRaw },
-        Measure("instrument_month", "仪表月份") { instrumentMonth },
-        Measure("instrument_day", "仪表日") { instrumentDay },
-        Measure("instrument_second", "仪表秒") { instrumentSecond },
-        Measure("mcu_version_major", "MCU 主版本原值") { mcuVersionMajor },
-        Measure("mcu_version_minor", "MCU 次版本原值") { mcuVersionMinor },
-        Measure("gear_valid", "挡位有效") { gearValid.flag() },
-        Measure("powertrain_code", "动力类型原码") { powertrainCode },
-        Measure("hybrid_mode_code", "混动图标原码") { ((lampWord2 ushr 17) and 7L).toInt() },
-        Measure("fuel_indicator_code", "燃油图标原码") { ((lampWord2 ushr 20) and 3L).toInt() },
-        Measure("auto_high_beam_code", "自动远光模式码") { autoHighBeamMode },
-        Measure("hdc_code", "陡坡缓降原始位") { ((lampWord2 ushr 22) and 3L).toInt() },
-        Measure("brake_red_active", "制动系统红灯") { brakeRedActive.flag() },
-        Measure("brake_yellow_active", "制动系统黄灯") { brakeYellowActive.flag() },
-        Measure("unknown_lamp_state", "未定义灯态") { unknownLampState.flag() },
-        Measure("fault_popup_id", "车辆提示编号") { faultPopupId },
-        Measure("adas_popup_id", "驾驶辅助提示编号") { adasPopupId },
-        Measure("car_body_word", "车模门灯原始字") { carBodyWord },
-        Measure("lamp_words_active", "任一原始灯位置位") { (lampWord1 != 0L || lampWord2 != 0L).flag() },
-        Measure("active_lamp_count", "亮起的指示灯数量") { activeLamps.size },
-        Measure("rear_sound_requested", "后方音效请求位") { rearSoundRequested?.flag() },
-        Measure("front_collision_code", "前碰撞预警码") { assist?.frontCollision },
-        Measure("rear_collision_active", "后碰撞预警状态") { assist?.rearCollision?.flag() },
-        Measure("speed_limit_flash", "限速闪烁位") { assist?.speedLimitFlash?.flag() },
-        Measure("acc_state", "ACC 显示状态码") { assist?.accState },
-        Measure("level1_speed", "一级巡航速度显示位") { assist?.level1Speed?.flag() },
-        Measure("raw_set_speed", "设定速度原值") { assist?.rawSetSpeed },
-        Measure("time_gap", "跟车间距原码") { assist?.timeGap },
-        Measure("working_indicator", "巡航工作灯码") { assist?.workingIndicator },
-        Measure("takeover_code", "接管提醒码") { assist?.takeover },
-        Measure("speed_limit_code", "仪表限速原码") { assist?.speedLimitCode },
-        Measure("memory_driving_code", "记忆领航码") { assist?.memoryDriving },
-        Measure("set_speed_style", "巡航速度环样式码") { assist?.setSpeedStyle },
-        Measure("lane_change_code", "变道指示码") { assist?.laneChange },
-        Measure("left_line_type", "左车道线类型码") { assist?.leftLineType },
-        Measure("left_line_color", "左车道线颜色码") { assist?.leftLineColor },
-        Measure("right_line_type", "右车道线类型码") { assist?.rightLineType },
-        Measure("right_line_color", "右车道线颜色码") { assist?.rightLineColor },
-        Measure("traffic_light_code", "仪表信号灯码") { assist?.trafficLight },
-        Measure("target_type", "前方目标类型码") { assist?.targetType },
-        Measure("target_color", "前方目标颜色码") { assist?.targetColor },
-        Measure("lane_departure_code", "车道偏离提示码") { assist?.laneDeparture },
-        Measure("charging_page_code", "下电充电画面原码") { assist?.chargingPage },
         Measure("combined_range", "综合续航") {
             when {
                 evRangeKm < 0 -> null
@@ -221,34 +157,9 @@ object InstrumentSignals {
         Measure("cruise_speed", "巡航设定速度") { assist?.setSpeedKmh },
         Measure("following_gap", "跟车间距档位") { assist?.followingGap },
         Measure("speed_limit", "仪表限速值") { assist?.speedLimitKmh },
-    ).toMutableList().apply {
-        for ((i, title) in wheels.withIndex()) {
-            add(Measure("tire_alert_code_$i", "${title}轮胎原车告警码") { tireAlert.getOrNull(i) })
-            add(Measure("tire_warning_flags_$i", "${title}轮胎综合告警位") {
-                if (i in tireKpa.indices && i in tireAlert.indices) tireWarningFlags(i) else null
-            })
-        }
-        for (part in body) {
-            add(Measure("body_${part.key}_active", "车模 · ${part.title}状态位") { bodyActive(part.mask)?.flag() })
-        }
-    }.associateBy { it.key }
+    ).associateBy { it.key }
 
     private val fields = buildList<Field<StandardVehicleState>> {
-        add(Field<StandardVehicleState>("uptime_ms", "仪表运行毫秒数") { uptimeMs.toString() })
-        add(Field<StandardVehicleState>("frame_sequence", "帧头变化计数") { frameSequence?.toString() })
-        add(Field<StandardVehicleState>("instrument_date", "仪表月日") { pair(instrumentMonth, instrumentDay, "-") })
-        add(Field<StandardVehicleState>("instrument_clock", "仪表时分秒") { instrumentSecond?.let { "$clockText:${it.twoDigits()}" } })
-        add(Field<StandardVehicleState>("mcu_version", "MCU 版本（主.次）") { if (mcuVersionMajor != null && mcuVersionMinor != null) "$mcuVersionMajor.$mcuVersionMinor" else null })
-        add(Field<StandardVehicleState>("active_lamps", "已亮指示灯标识列表") { activeLamps.joinToString(",") })
-        add(Field<StandardVehicleState>("lamp_words", "原始灯字 W1/W2") { RuntimeSignals.lampWords(this) })
-        add(Field<StandardVehicleState>("lamp_word_1", "原始灯字 W1") { lampWord1.hexWord() })
-        add(Field<StandardVehicleState>("lamp_word_2", "原始灯字 W2") { lampWord2.hexWord() })
-        add(Field<StandardVehicleState>("sound_word", "声音请求低字") { soundWord?.hexWord() })
-        add(Field<StandardVehicleState>("sound_word_high", "声音请求高字") { soundWordHigh?.hexWord() })
-        add(Field<StandardVehicleState>("page_status_word", "翻页状态原始字") { pageStatusWord?.hexWord() })
-        add(Field<StandardVehicleState>("adas_word_60", "驾驶辅助原始字 0x60") { assist?.word60?.hexWord() })
-        add(Field<StandardVehicleState>("adas_word_64", "驾驶辅助原始字 0x64") { assist?.word64?.hexWord() })
-        add(Field<StandardVehicleState>("drive_mode_raw", "驾驶模式原字符") { driveMode })
         add(Field<StandardVehicleState>("model_id", "车型标识") { modelId.ifBlank { UNAVAILABLE } })
         add(Field<StandardVehicleState>("sw_version", "仪表软件版本") { swVersion.ifBlank { UNAVAILABLE } })
         add(Field<StandardVehicleState>("powertrain", "动力类型") { powertrain.ifBlank { UNAVAILABLE } })
@@ -286,15 +197,9 @@ object InstrumentSignals {
     val names: Map<String, String> = measures.mapValues { it.value.title } + fields.mapValues { it.value.title }
     val numeric: List<String> = measures.keys.toList()
 
-    // 型号、尺寸和版本为设备属性。旧 SDK 快照没有 fresh 标记，保留其历史行为。
-    private val deviceFields = setOf("vehicle_fresh", "model_id", "sw_version", "screen_width", "screen_height")
-    private fun stale(key: String, s: StandardVehicleState) = s.vehicleFresh == false && key !in deviceFields
-
-    fun number(key: String, s: StandardVehicleState): Float? =
-        if (stale(key, s)) null else measures[key]?.read?.invoke(s)?.toFloat()
+    fun number(key: String, s: StandardVehicleState): Float? = measures[key]?.read?.invoke(s)?.toFloat()
 
     fun text(key: String, s: StandardVehicleState): String? {
-        if (stale(key, s)) return if (key in names) UNAVAILABLE else null
         measures[key]?.let { return it.read(s)?.toString() ?: UNAVAILABLE }
         val field = fields[key] ?: return null
         return field.read(s) ?: UNAVAILABLE
@@ -317,10 +222,6 @@ object InstrumentSignals {
         )
         for ((key, mode) in modes) rule("drive:$key", "驾驶模式 · ${mode.label}") { driveModeDisplay == mode }
 
-        rule("state:vehicle_fresh", "已收到实时车况") { vehicleFresh == true }
-        rule("state:ready", "READY 就绪灯亮") { hasLamp("hv_ready") }
-        rule("state:fault_active", "有已识别故障告警灯") { RuntimeSignals.faultActive(this) > 0f }
-        rule("state:rolling_switch", "翻页提示位置位") { rollingSwitch == true }
         rule("state:hv", "HV 高压指示亮") { hasLamp("hv") }
         rule("state:hv_only", "HV 上电且未就绪") { hasLamp("hv") && !hasLamp("hv_ready") }
         rule("state:hybrid_ev", "混动指示 · EV") { hybridMode == 1 || hybridMode == 3 }
@@ -355,15 +256,6 @@ object InstrumentSignals {
         driver("left_line", "左车道线显示") { isValidLaneLine(leftLineType, leftLineColor) }
         driver("right_line", "右车道线显示") { isValidLaneLine(rightLineType, rightLineColor) }
         driver("front_target", "有前方目标图标") { targetType in 1..7 }
-        for (target in NavFrontTarget.entries) {
-            driver("target_${target.name.lowercase()}", "前方目标 · ${target.label}") { targetType == target.code }
-        }
-        val colors = listOf("gray" to "灰色", "blue" to "蓝色", "yellow" to "黄色", "orange" to "橙色", "red" to "红色")
-        for ((index, color) in colors.withIndex()) {
-            driver("target_${color.first}", "前方目标 · ${color.second}") {
-                targetType in 1..7 && targetType != NavFrontTarget.CONE.code && targetColor == index
-            }
-        }
         driver("memory_driving", "记忆领航图标显示") { memoryDriving in 1..2 }
         driver("traffic_red", "仪表信号灯 · 红") { trafficLight == 1 }
         driver("traffic_yellow", "仪表信号灯 · 黄") { trafficLight == 2 }
@@ -385,19 +277,11 @@ object InstrumentSignals {
 
     val conditions: Map<String, String> = rules.mapValues { it.value.label }
 
-    fun matches(condition: String, s: StandardVehicleState): Boolean =
-        (s.vehicleFresh != false || condition.startsWith("model:")) && rules[condition]?.test?.invoke(s) == true
+    fun matches(condition: String, s: StandardVehicleState): Boolean = rules[condition]?.test?.invoke(s) == true
 
     /** 其余字段由 Input 的 MODE、FUEL、RANGE、TIRES、LAMPS 和 CARD 检测；无需按报文时间重绘。 */
     fun changed(a: StandardVehicleState, b: StandardVehicleState): Boolean =
-        a.vehicleFresh != b.vehicleFresh || a.screenWidth != b.screenWidth || a.screenHeight != b.screenHeight ||
-            a.allowDisp != b.allowDisp || a.dispMode != b.dispMode || a.animDone != b.animDone ||
-            a.avgFuelRaw != b.avgFuelRaw || a.avgElectricRaw != b.avgElectricRaw ||
-            a.pageStatusWord != b.pageStatusWord || a.soundWordHigh != b.soundWordHigh ||
-            a.instrumentMonth != b.instrumentMonth || a.instrumentDay != b.instrumentDay ||
-            a.instrumentSecond != b.instrumentSecond || a.clockText != b.clockText ||
-            a.mcuVersionMajor != b.mcuVersionMajor || a.mcuVersionMinor != b.mcuVersionMinor ||
-            a.carBodyWord != b.carBodyWord || a.driverAssist != b.driverAssist ||
+        a.carBodyWord != b.carBodyWord || a.driverAssist != b.driverAssist ||
             a.soundWord != b.soundWord || a.powertrainCode != b.powertrainCode ||
             a.autoHighBeamMode != b.autoHighBeamMode || a.brakeYellowActive != b.brakeYellowActive ||
             a.gearValid != b.gearValid || a.unknownLampState != b.unknownLampState ||

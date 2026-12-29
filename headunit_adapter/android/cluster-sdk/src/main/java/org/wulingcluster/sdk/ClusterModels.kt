@@ -145,23 +145,7 @@ data class StandardVehicleState(
     val driverAssist: DriverAssistState? = null, // 无有效帧、旧版数据或不支持的车型时为空
     val powertrainCode: Int? = null, // pkt10[1]，仅 1 有混动模式图标
     val soundWord: Long? = null, // pkt10[0x50..0x53] 的声音请求，不代表实际发声或障碍距离
-    val vehicleFresh: Boolean? = null, // null 表示旧快照或模拟数据，false 表示已失联
-    val frameSequence: Long? = null, // 帧头累计变化计数，按 u32 回绕
-    val frameFlags: Int? = null, // 帧头标志
-    val powerRaw: Int? = null, // pkt10[0x20] 原始功率字，保留最高位
-    val avgFuelRaw: Int? = null, // pkt10[0x2C]，未确认单位与无效码
-    val avgElectricRaw: Int? = null, // pkt10[0x2E]，未确认单位与无效码
-    val pageStatusWord: Long? = null, // pkt10[0x40..0x43]，仅诊断，不替代帧头页号
-    val soundWordHigh: Long? = null, // pkt10[0x54..0x57]，未验证各位含义
-    val instrumentMonth: Int? = null, // pkt11[0x06]，未提供年份
-    val instrumentDay: Int? = null, // pkt11[0x07]
-    val instrumentSecond: Int? = null, // pkt11[0x0A]
-    val mcuVersionMinor: Int? = null, // pkt11[0x0C]
-    val mcuVersionMajor: Int? = null, // pkt11[0x0D]
 ) {
-    val rollingSwitch: Boolean? get() = pageStatusWord?.let { it and 0x20L != 0L }
-    val pageStatusNumber: Int? get() = pageStatusWord?.let { ((it ushr 1) and 0x0FL).toInt() }
-
     fun hasLamp(key: String): Boolean = activeLamps.contains(key)
 
     /** 低压、高压和原车 1..7 告警码各占一位。读数小幅变化不算新告警，0 不单独报低压。 */
@@ -242,21 +226,6 @@ data class StandardVehicleState(
         put("hybridMode", hybridMode)
         put("fuelIndicator", fuelIndicator)
         put("soundWord", soundWord ?: JSONObject.NULL)
-        put("vehicleFresh", vehicleFresh ?: JSONObject.NULL)
-        put("frameSequence", frameSequence ?: JSONObject.NULL)
-        put("frameFlags", frameFlags ?: JSONObject.NULL)
-        put("powerRaw", powerRaw ?: JSONObject.NULL)
-        put("avgFuelRaw", avgFuelRaw ?: JSONObject.NULL)
-        put("avgElectricRaw", avgElectricRaw ?: JSONObject.NULL)
-        put("pageStatusWord", pageStatusWord ?: JSONObject.NULL)
-        put("soundWordHigh", soundWordHigh ?: JSONObject.NULL)
-        put("instrumentMonth", instrumentMonth ?: JSONObject.NULL)
-        put("instrumentDay", instrumentDay ?: JSONObject.NULL)
-        put("instrumentSecond", instrumentSecond ?: JSONObject.NULL)
-        put("mcuVersionMinor", mcuVersionMinor ?: JSONObject.NULL)
-        put("mcuVersionMajor", mcuVersionMajor ?: JSONObject.NULL)
-        put("rollingSwitch", rollingSwitch ?: JSONObject.NULL)
-        put("pageStatusNumber", pageStatusNumber ?: JSONObject.NULL)
         put("rearSoundRequested", rearSoundRequested ?: JSONObject.NULL)
         put("faultPopupText", faultPopupText ?: JSONObject.NULL)
         put("adasPopupText", adasPopupText ?: JSONObject.NULL)
@@ -268,12 +237,6 @@ data class StandardVehicleState(
             fun intArr(name: String, def: Int): IntArray {
                 val a = o.optJSONArray(name) ?: return intArrayOf(def, def, def, def)
                 return IntArray(4) { i -> a.optInt(i, def) }
-            }
-            // 缺省与有效零值不同。避免将小数、字符串或越界数字截断为原车码。
-            fun unsigned(key: String, max: Long): Long? {
-                val value = o.opt(key)
-                if (value !is Int && value !is Long) return null
-                return (value as Number).toLong().takeIf { it in 0L..max }
             }
             val lamps = mutableListOf<String>()
             val la = o.optJSONArray("activeLamps")
@@ -323,19 +286,6 @@ data class StandardVehicleState(
                 carBodyWord = o.optInt("carBodyWord", 0).takeIf { it in 0..0xFFFF } ?: 0,
                 powertrainCode = o.optInt("powertrainCode", -1).takeIf { it in 0..255 },
                 soundWord = o.optLong("soundWord", -1L).takeIf { it in 0..0xFFFF_FFFFL },
-                vehicleFresh = o.opt("vehicleFresh") as? Boolean,
-                frameSequence = unsigned("frameSequence", 0xFFFF_FFFFL),
-                frameFlags = unsigned("frameFlags", 255L)?.toInt(),
-                powerRaw = unsigned("powerRaw", 65535L)?.toInt(),
-                avgFuelRaw = unsigned("avgFuelRaw", 65535L)?.toInt(),
-                avgElectricRaw = unsigned("avgElectricRaw", 65535L)?.toInt(),
-                pageStatusWord = unsigned("pageStatusWord", 0xFFFF_FFFFL),
-                soundWordHigh = unsigned("soundWordHigh", 0xFFFF_FFFFL),
-                instrumentMonth = unsigned("instrumentMonth", 255L)?.toInt()?.takeIf { it in 1..12 },
-                instrumentDay = unsigned("instrumentDay", 255L)?.toInt()?.takeIf { it in 1..31 },
-                instrumentSecond = unsigned("instrumentSecond", 255L)?.toInt()?.takeIf { it in 0..59 },
-                mcuVersionMinor = unsigned("mcuVersionMinor", 255L)?.toInt(),
-                mcuVersionMajor = unsigned("mcuVersionMajor", 255L)?.toInt(),
                 driverAssist = if (DriverAssistState.supports(o.optString("modelId", "")))
                     DriverAssistState.fromJson(o.optJSONObject("driverAssist")) else null,
             )

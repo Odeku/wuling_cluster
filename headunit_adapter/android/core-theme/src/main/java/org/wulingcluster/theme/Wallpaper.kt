@@ -11,11 +11,11 @@ data class Wallpaper(val rules: List<WallpaperRule>, val decorations: Boolean = 
         require(rules.dropLast(1).none { it.whenKey == "default" }) { "默认壁纸须置于末尾" }
     }
 
-    internal fun match(state: StandardVehicleState, dark: Boolean, navigating: Boolean, cruising: Boolean = false): WallpaperRule? =
-        rules.firstOrNull { it.matches(state, dark, navigating, cruising) }
+    internal fun match(state: StandardVehicleState, dark: Boolean, navigating: Boolean): WallpaperRule? =
+        rules.firstOrNull { it.matches(state, dark, navigating) }
 
-    fun resolve(state: StandardVehicleState, dark: Boolean, navigating: Boolean, cruising: Boolean = false): WallpaperStyle? =
-        match(state, dark, navigating, cruising)?.style
+    fun resolve(state: StandardVehicleState, dark: Boolean, navigating: Boolean): WallpaperStyle? =
+        match(state, dark, navigating)?.style
 
     internal val styles get() = rules.flatMap { it.styles }
 
@@ -33,7 +33,7 @@ data class Wallpaper(val rules: List<WallpaperRule>, val decorations: Boolean = 
     companion object {
         internal fun fromJson(o: JSONObject): Wallpaper {
             val a = o.getJSONArray("rules")
-            require(a.length() <= 30) { "壁纸规则过多" }
+            require(a.length() <= 27) { "壁纸规则过多" }
             val rules = List(a.length()) { i ->
                 val rule = a.getJSONObject(i)
                 val more = if (rule.has("additionalStyles")) rule.getJSONArray("additionalStyles") else null
@@ -63,18 +63,17 @@ data class WallpaperRule(
     init {
         require(styles.size <= MAX_ITEMS && intervalSeconds in 5..3600) { "壁纸轮播数量或间隔无效" }
         require(whenKey in setOf("default", "day", "night") ||
-            (condition in setOf("parked", "driving", "charging", "navigation", "cruise", "eco", "eco_plus", "normal", "sport") &&
+            (condition in setOf("parked", "driving", "charging", "navigation", "eco", "eco_plus", "normal", "sport") &&
                 (whenKey == condition || light == "day" || light == "night"))) { "未知壁纸条件 $whenKey" }
     }
 
-    internal fun matches(s: StandardVehicleState, dark: Boolean, navigating: Boolean, cruising: Boolean = false): Boolean {
+    internal fun matches(s: StandardVehicleState, dark: Boolean, navigating: Boolean): Boolean {
         if ((dark && light == "day") || (!dark && light == "night")) return false
         return when (condition) {
             "default" -> true
             "night" -> dark
             "day" -> !dark
             "navigation" -> navigating
-            "cruise" -> cruising
             "parked" -> s.gearValid && s.gear == "P" && s.speedKmh == 0
             // D/R 在信号灯前短停时保留行驶壁纸，避免起停频繁重启解码。
             "driving" -> s.speedKmh > 0 || (s.gearValid && (s.gear == "D" || s.gear == "R"))
