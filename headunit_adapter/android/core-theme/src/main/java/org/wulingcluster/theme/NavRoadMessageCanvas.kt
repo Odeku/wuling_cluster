@@ -14,11 +14,18 @@ internal class NavRoadMessageCanvas {
         typeface = Typeface.DEFAULT_BOLD
         textAlign = Paint.Align.CENTER
     }
+    // 描边以字形边缘为中心，随后填字，外侧保留约 1px 的明暗边界。
+    private val outline = Paint(label).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        strokeJoin = Paint.Join.ROUND
+    }
     private val ink = Rect()
     private val first = Line()
     private val second = Line()
     private var compact = false
     private var sideBySide = false
+    private var urgent = false
     private var top = ROAD_TOP
     private var height = 0f
     private var halfWidth = 0f
@@ -51,6 +58,10 @@ internal class NavRoadMessageCanvas {
             else -> state.assistTone
         }
         val three = hasVehicle && hasExtra
+        // 两行、并排或第三条独立告警任一为红色，都保留整组的可读性保护。
+        urgent = tone == RoadMessageTone.URGENT ||
+            (both && state.assistTone == RoadMessageTone.URGENT) ||
+            (three && state.extraTone == RoadMessageTone.URGENT)
         label.textSize = 18f
         val pairWithVehicle = three && label.measureText(text) < label.measureText(state.assist)
         val split = if (both || compact) -1 else text.indexOf('\n')
@@ -125,16 +136,30 @@ internal class NavRoadMessageCanvas {
         }
 
         fun draw(canvas: Canvas, p: M5Tokens, cx: Float, cy: Float) {
-            val saved = if (naturalWidth > width) canvas.save() else -1
+            val saved = if (!urgent || naturalWidth > width) canvas.save() else -1
             try {
-                if (saved >= 0) canvas.scale(width / naturalWidth, 1f, cx, cy)
+                if (!urgent) {
+                    canvas.clipRect(ROAD_LEFT, cy - height * .5f, ROAD_RIGHT, cy + height * .5f)
+                    // 此时仍在整行坐标中。width 已包含联动告警前缀及长句横向压缩。
+                    val radius = width * .5f + 2f
+                    PriorityRegions.mark(canvas, cx - radius, cy - height * .5f, cx + radius, cy + height * .5f)
+                }
+                if (naturalWidth > width) canvas.scale(width / naturalWidth, 1f, cx, cy)
                 label.textSize = size
+                val prefixX = cx - (naturalWidth - prefixWidth + ALERT_GAP) * .5f
+                val textX = cx + prefixWidth * .5f
+                val baseline = cy + offset
+                if (!urgent) {
+                    outline.textSize = size
+                    if (prefixWidth > 0f) canvas.drawText(state.extra, prefixX, baseline, outline)
+                    canvas.drawText(text, textX, baseline, outline)
+                }
                 if (prefixWidth > 0f) {
                     label.color = color(p, state.extraTone)
-                    canvas.drawText(state.extra, cx - (naturalWidth - prefixWidth + ALERT_GAP) * 0.5f, cy + offset, label)
+                    canvas.drawText(state.extra, prefixX, baseline, label)
                 }
                 label.color = color(p, tone)
-                canvas.drawText(text, cx + prefixWidth * 0.5f, cy + offset, label)
+                canvas.drawText(text, textX, baseline, label)
             } finally {
                 if (saved >= 0) canvas.restoreToCount(saved)
             }
@@ -143,13 +168,18 @@ internal class NavRoadMessageCanvas {
 
     fun draw(canvas: Canvas, p: M5Tokens) {
         if (bottom <= ROAD_TOP) return
-        // 实色衬底隔开运动虚线、前照灯光束和字形，处于同一帧的两条提示不轮播。
-        brush.color = p.chip
         val x = NavCarPose.CX
-        canvas.drawRoundRect(x - halfWidth, top, x + halfWidth, bottom, 8f, 8f, brush)
+        if (urgent) {
+            PriorityRegions.mark(canvas, x - halfWidth, top, x + halfWidth, bottom)
+            brush.color = p.chip
+            canvas.drawRoundRect(x - halfWidth, top, x + halfWidth, bottom, 8f, 8f, brush)
+        } else {
+            outline.color = if (p.day) 0xA6FFFFFF.toInt() else 0xA6000000.toInt()
+        }
         val y = top + height * 0.5f
         if (sideBySide) {
             val divider = x + (first.width - second.width) * 0.5f
+            if (!urgent) PriorityRegions.mark(canvas, divider - .5f, y - 7f, divider + .5f, y + 7f)
             brush.color = p.sub
             canvas.drawRect(divider - 0.5f, y - 7f, divider + 0.5f, y + 7f, brush)
             first.draw(canvas, p, x - (second.width + GAP) * 0.5f, y)

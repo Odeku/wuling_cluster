@@ -391,14 +391,14 @@ class LiveScene(val theme: ThemePackage) {
         if (powerAnimated && previousPower != power) dirty.or(index.power)
 
         val oldBayMode = bayMode
-        bayMode = when {
-            !bayVisible -> null
-            prefs.inspectAll45Lamps && L31AuroraWingLogic.hasAlert(s) -> L31RightBayMode.ALERT_S5
-            else -> {
-                val stage = L31AuroraWingLogic.resolveStageMode(s, prefs, true, media)
-                L31AuroraWingLogic.resolveRightBayMode(stage, prefs, media, true)
-            }
+        bayMode = if (!bayVisible) null else {
+            val stage = L31AuroraWingLogic.resolveStageMode(s, prefs, true, media)
+            L31AuroraWingLogic.displayedBay(s, stage, prefs, media, true)
         }
+        // 手动翻离告警后，音乐/行程内容不变时也要及时更新或清除标题旁的警示。
+        val reminderChanged = bayVisible && old != null && old !== s &&
+            (L31AuroraWingLogic.hasAlert(old) != L31AuroraWingLogic.hasAlert(s) ||
+                L31AuroraWingLogic.isCritical(old) != L31AuroraWingLogic.isCritical(s))
         val paletteChanged = visualPrefs.colorTone != prefs.colorTone ||
             visualPrefs.followVehicleDayNight != prefs.followVehicleDayNight ||
             visualPrefs.manualDayMode != prefs.manualDayMode
@@ -417,7 +417,7 @@ class LiveScene(val theme: ThemePackage) {
         }
         if (instruments.isNotEmpty()) {
             updateInstruments(s, now, nav, oldMedia, advanceRoad, navDue, musicChanged, progressDue,
-                paletteChanged, oldBayMode != bayMode)
+                paletteChanged, oldBayMode != bayMode || reminderChanged)
         }
         frameTime = now
         last = s

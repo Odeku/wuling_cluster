@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicReference
 import org.wulingcluster.sdk.DriverAssistState
 import org.wulingcluster.sdk.StandardVehicleState
 
-private const val DEVICE_INFO_SOURCE = "MSG_DEVICE_INFO(0x03)"
+internal const val DEVICE_INFO_SOURCE = "MSG_DEVICE_INFO(0x03)"
 private const val F510S_POWER_ZERO_RAW = 1020
 private const val F510S_POWER_TENTHS_PER_KW = 10
 
@@ -89,7 +89,7 @@ class F510sAdapter(
 
     private var startRequest: Pending? = null
     private var stopRequest: Pending? = null
-    private var gateRequest: Int? = null
+    private var gateRequest: Pending? = null
     private var window: VideoWindow? = null
     @Volatile private var activeSession: Int? = null
 
@@ -102,6 +102,11 @@ class F510sAdapter(
     private var previousPayload: ByteArray? = null
     private var previousSelection: String? = null
     private val pageTracker = InstrumentPageTracker(pageCycleStore)
+    private val returnGesture = ReturnToOemGesture()
+    private val oemPause = OemPagePause()
+    private val controlPages = NativePageBurst()
+    private val vehiclePages = NativePageBurst()
+    private var disallowedUntil = Long.MIN_VALUE
     private val tireTempCache = intArrayOf(25, 25, 25, 25)
 
     // 发送帧率统计
@@ -155,6 +160,9 @@ class F510sAdapter(
 
     @Synchronized
     override fun requestGate(enable: Boolean, playSplash: Boolean) {
+        // 明确操作投屏开关时，之前的五连翻计时不再有效。
+        oemPause.cancel()
+        resetPageBursts()
         desiredGateOn = enable
         if (enable && currentSample() == null) {
             gateRestoreSentThisConn = false
@@ -164,7 +172,7 @@ class F510sAdapter(
         if (!enable) stopSession()
         gateSplashInFlight = true
         val seq = seq10010.getAndIncrement()
-        gateRequest = seq
+        gateRequest = Pending(seq, elapsedMs())
         if (
             !send10010(
                 Xg10Protocol.MSG_SET_GATE,
@@ -196,6 +204,10 @@ class F510sAdapter(
     }
 
     private fun resetControl() {
+        // 临时查看原车期间断线，下次连接仍按原来的上电恢复偏好处理。
+        if (oemPause.active) desiredGateOn = true
+        oemPause.cancel()
+        resetPageBursts()
         videoGate.reset()
         startRequest = null
         stopRequest = null
@@ -251,7 +263,10 @@ class F510sAdapter(
     }
 
     @Synchronized
-    override fun stopSession() {
+    override fun stopSession() = stopSession(keepNativePages = false)
+
+    private fun stopSession(keepNativePages: Boolean) {
+        if (!keepNativePages) resetPageBursts()
         videoGate.reset()
         if (activeSession == null && startRequest == null) return
         activeSession = null
@@ -424,9 +439,14 @@ class F510sAdapter(
         if (linkRef.get().vehicleFresh && telemetry.current(now) == null) {
             invalidateVehicle("车况更新超时")
         }
+        if (oemPause.active) resumeAfterPaging(now)
         expireVideo(now)
         val pending = stopRequest ?: startRequest
-        if (pending != null && now - pending.since > 2500) {
+        // 开关可能伴随欢迎画面，给足时间。持续收到心跳但缺少开关回执时也不能永久卡住。
+        val gate = gateRequest
+        if ((pending != null && now - pending.since > 2500) ||
+            (gate != null && now - gate.since > 5500)
+        ) {
             listener.onProtocolLog("warn", "视频会话 控制指令超时，断开等待重连")
             runCatching { sock10010?.close() }
         }
@@ -435,6 +455,15 @@ class F510sAdapter(
     @Synchronized
     private fun invalidateVehicle(reason: String, disconnect: Boolean = false) {
         val wasFresh = linkRef.get().vehicleFresh
+        if (disconnect) returnGesture.disconnect()
+        if (oemPause.active) {
+            oemPause.cancel()
+            // 旧会话的计时不能跨断线。新连接按原有上电偏好处理。
+            if (gateRequest == null) {
+                desiredGateOn = true
+                gateRestoreSentThisConn = false
+            }
+        }
         telemetry.reset(keepTick = !disconnect)
         stopSession()
         tireTempCache.fill(25)
@@ -569,12 +598,14 @@ class F510sAdapter(
                         Xg10Protocol.MSG_HELLO_TELEMETRY ->
                             Xg10Protocol.parseTelemetry(frame.payload)?.let { t ->
                                 val prev = linkRef.get()
+                                observeNativePaging(t, prev)
                                 if (
                                     seenFirstTelemThisConn &&
                                         !gateSplashInFlight &&
                                         t.animDone &&
                                         t.allowDisp != prev.allowDisp
                                 ) {
+                                    if (t.allowDisp) oemPause.cancel()
                                     desiredGateOn = t.allowDisp
                                 }
                                 // PING also succeeds on an idle cluster. Its HELLO is authoritative
@@ -587,6 +618,7 @@ class F510sAdapter(
                                     if (activeSession != null)
                                         listener.onProtocolLog("warn", "视频会话 仪表已退出显示")
                                     videoGate.reset()
+                                    resetPageBursts()
                                     startRequest = null
                                     activeSession = null
                                     window = null
@@ -678,11 +710,17 @@ class F510sAdapter(
         val ok = error == Xg10Protocol.ERR_OK
         when (request) {
             Xg10Protocol.MSG_SET_GATE -> {
-                if (gateRequest != seq) return
+                if (gateRequest?.seq != seq) return
                 gateRequest = null
                 gateSplashInFlight = false
                 if (ok) updateLink { it.copy(allowDisp = desiredGateOn) }
-                else if (error == Xg10Protocol.ERR_BUSY) gateRestoreSentThisConn = false
+                else {
+                    if (oemPause.active) {
+                        oemPause.cancel()
+                        desiredGateOn = linkRef.get().allowDisp
+                    }
+                    if (error == Xg10Protocol.ERR_BUSY) gateRestoreSentThisConn = false
+                }
             }
             Xg10Protocol.MSG_STOP_SESSION -> {
                 if (stopRequest?.seq != seq) return
@@ -703,6 +741,9 @@ class F510sAdapter(
                     if (baseline == null || !linkRef.get().allowDisp) stopSession()
                     else {
                         latency.start(seq, baseline)
+                        resetPageBursts()
+                        controlPages.observe(baseline.state.curPage, baseline.state.uptimeMs)
+                        vehiclePages.observe(baseline.state.curPage, baseline.state.uptimeMs)
                         updateLink { it.copy(sessionReady = true) }
                     }
                 } else window = null
@@ -726,7 +767,12 @@ class F510sAdapter(
                 if (error == Xg10Protocol.ERR_DECODE_FAIL || error == Xg10Protocol.ERR_BAD_FRAME)
                     updateLink { it.copy(rejectedSession = start) }
                 // A rejected last frame must never leave an older image alive via PING.
-                if (!ok) stopSession()
+                if (!ok) {
+                    // 五页固件可能先拒收最后一帧，再发送关闭投屏的 HELLO。仍立即停止视频。
+                    val waitForHello = error == Xg10Protocol.ERR_DISALLOWED && window?.mode == ClusterOutputMode.FULL_THEME
+                    if (waitForHello) disallowedUntil = now + 500L
+                    stopSession(keepNativePages = waitForHello)
+                }
             }
         }
         if (!ok) listener.onProtocolLog("warn", "指令 $request 返回 err=$error")
@@ -759,6 +805,55 @@ class F510sAdapter(
         }
     }
 
+    private fun resetPageBursts() {
+        disallowedUntil = Long.MIN_VALUE
+        controlPages.reset()
+        vehiclePages.reset()
+    }
+
+    /** 原生五页固件自行关门。只对实际手势安排恢复，绝不把普通关门当成翻页。 */
+    private fun observeNativePaging(t: Xg10Protocol.Telemetry, prev: ClusterLinkSnapshot) {
+        val full = prev.sessionReady && window?.mode == ClusterOutputMode.FULL_THEME
+        if (!t.animDone || (!full && elapsedMs() > disallowedUntil) ||
+            gateSplashInFlight || !seenFirstTelemThisConn || !prev.allowDisp || !prev.vehicleFresh ||
+            !prev.port10011Connected || (prev.deviceInfo.modelId != "F510C" && prev.deviceInfo.modelId != "F510S")
+        ) return
+        controlPages.observe(t.curPage, t.uptimeMs)
+        if (t.allowDisp) return
+        // 关门的 HELLO 可能先于第五个车况报文。仅在此处用它补最后一页。
+        vehiclePages.observe(t.curPage, t.uptimeMs)
+        if (controlPages.matches(t.curPage, t.uptimeMs) || vehiclePages.matches(t.curPage, t.uptimeMs)) {
+            currentSample()?.let { beginOemPause(it) }
+        }
+    }
+
+    private fun beginOemPause(sample: VehicleSample) {
+        oemPause.begin(sample, elapsedMs())
+        listener.onProtocolLog("info", "${sample.state.modelId} 五连翻临时查看原车，停止翻页 5 秒后恢复主题")
+    }
+
+    private fun resumeAfterPaging(now: Long) {
+        val link = linkRef.get()
+        if (!oemPause.due(now) || !link.animDone || !link.vehicleFresh ||
+            !link.port10010Connected || !link.port10011Connected || link.allowDisp || link.sessionReady ||
+            gateSplashInFlight || stopRequest != null || startRequest != null
+        ) return
+        val state = telemetry.current(now)?.state ?: return
+        if (state.modelId != link.deviceInfo.modelId || state.allowDisp || state.dispMode != 0) return
+        // 重新打开许可即可，合成器用当前主题和最新车况建立新会话。
+        requestGate(true, playSplash = false)
+        listener.onProtocolLog("info", "五连翻停留结束，申请恢复主题投屏")
+    }
+
+    private fun fullThemeSession(): Int? {
+        val link = linkRef.get()
+        return activeSession?.takeIf {
+            window?.mode == ClusterOutputMode.FULL_THEME && !gateSplashInFlight &&
+                link.port10010Connected && link.port10011Connected && link.sessionReady &&
+                link.vehicleFresh && link.animDone && link.allowDisp && link.dispMode == 2
+        }
+    }
+
     private fun handleClient10011(sock: Socket, epoch: Int) {
         val remote = sock.remoteSocketAddress.toString()
         sock.soTimeout = 5500
@@ -783,9 +878,18 @@ class F510sAdapter(
                     synchronized(this) {
                         if (epoch != connEpoch10011.get()) return
                         val decoded = decodeVehicleState184(frame.payload)
-                        // OEM windows do not necessarily display vehicle signals.
-                        if (decoded != null && activeSession != null && window?.mode == ClusterOutputMode.FULL_THEME) {
-                            telemetry.current(elapsedMs())?.let { latency.observe(it, received) }
+                        if (decoded != null) telemetry.current(elapsedMs())?.let { sample ->
+                            // OEM windows do not necessarily display vehicle signals.
+                            if (activeSession != null && window?.mode == ClusterOutputMode.FULL_THEME) {
+                                latency.observe(sample, received)
+                                vehiclePages.observe(decoded.curPage, decoded.uptimeMs)
+                            }
+                            oemPause.observe(sample, received)
+                            val session = fullThemeSession()
+                            if (returnGesture.observe(sample, linkRef.get().deviceInfo, session, pageTracker.hasSavedExtendedCycle)) {
+                                requestGate(false, playSplash = false)
+                                if (gateRequest != null) beginOemPause(sample)
+                            }
                         }
                         decoded
                     }

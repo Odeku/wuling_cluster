@@ -94,6 +94,17 @@ data class NavPanelSettings(
         val available = order.filter { it !in disabled && it.isAvailable(hasMedia) }
         return available.nextPage(resolve(preferred, hasMedia), direction)
     }
+
+    /** 告警占用胎压位置，即使用户隐藏了胎压页，也从这个位置往上下找可用页。 */
+    fun nextFromAlert(hasMedia: Boolean, direction: Int): L31SubPanelMode? {
+        val origin = order.indexOf(L31SubPanelMode.TPMS)
+        if (origin < 0 || (direction != 1 && direction != -1)) return null
+        for (step in 1 until order.size) {
+            val panel = order[(origin + direction * step + order.size) % order.size]
+            if (panel !in disabled && panel.isAvailable(hasMedia)) return panel
+        }
+        return null
+    }
 }
 
 data class L31VisualPrefs(
@@ -103,6 +114,8 @@ data class L31VisualPrefs(
     val subPanelMode: L31SubPanelMode = L31SubPanelMode.AUTO,
     val inspectAll45Lamps: Boolean = false,
     val navPanels: NavPanelSettings = NavPanelSettings(),
+    /** 本次投屏中已手动翻离详情的告警。只影响副舱，不持久化，不屏蔽告警本身。 */
+    val manualPanelAlerts: Long = 0L,
 )
 
 data class L31LyricLine(

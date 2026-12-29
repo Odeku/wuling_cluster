@@ -914,6 +914,20 @@ class ThemeCanvasRenderer {
                 if (live == null) textPaint.set(run.paint)
                 canvas.save()
                 if (w.overflow != "legacy") canvas.clipRect(dst)
+                val priorityText = when (w.binding) {
+                    "fault_popup" -> state.faultPopupId > 0
+                    "adas_popup" -> state.adasPopupId > 0
+                    "hv_ready", "hv", "power_state" -> state.hasLamp("hv_ready") || state.hasLamp("hv")
+                    "brake_system", "hdc" -> F510sSafetyOverlayRenderer.isSlotActive(w.binding, state)
+                    "auto_high_beam" -> state.autoHighBeamMode == 2 && state.hasLamp("high_beam")
+                    "fuel_indicator" -> state.fuelIndicator == 2
+                    "cruise_indicator", "speed_ring", "cruise_speed", "takeover", "front_collision",
+                    "rear_collision", "lane_change", "lane_departure", "memory_driving" -> true
+                    else -> w.binding.startsWith("tire_alert_")
+                }
+                if (priorityText) with(run.ink) {
+                    PriorityRegions.mark(canvas, left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+                }
                 canvas.drawText(run.text,run.x,run.y,run.paint)
                 canvas.restore()
             }
@@ -955,6 +969,7 @@ class ThemeCanvasRenderer {
                 val active = state.hasLamp(w.lampKey)
                 val blinkOn = !w.blinksLocally ||
                     ((live?.frameTime ?: SystemClock.elapsedRealtime()) / w.blinkMs) % 2L == 0L
+                if (active && blinkOn) PriorityRegions.mark(canvas, dst.left, dst.top, dst.right, dst.bottom)
                 // 大灯（近光/远光）用内置矢量图标：熄灭态淡色轮廓，点亮态近光绿 / 远光蓝
                 if (w.lampKey == "low_beam" || w.lampKey == "high_beam") {
                     drawBeamIcon(canvas, dst, w.lampKey == "high_beam", active && blinkOn, dark)
@@ -1428,6 +1443,7 @@ class ThemeCanvasRenderer {
         for (item in items) {
             fillPaint.color = item.colorArgb
             val r = RectF(item.left, item.top, item.right, item.bottom)
+            PriorityRegions.mark(canvas, r.left, r.top, r.right, r.bottom)
             val corner = min(4f, r.height() / 3f)
             canvas.drawRoundRect(r, corner, corner, fillPaint)
             textPaint.textSize = if (r.height() < 16f) 9.5f else 11.5f
@@ -1649,6 +1665,8 @@ class ThemeCanvasRenderer {
                 val pts = arrayOf(cx - dx to cy - dy, cx + dx to cy - dy, cx - dx to cy + dy, cx + dx to cy + dy)
                 for (i in 0..3) {
                     val warn = L31AuroraWingLogic.isTireAbnormal(state, i)
+                    if (warn) PriorityRegions.mark(canvas, pts[i].first - 74f, pts[i].second - 29f,
+                        pts[i].first + 74f, pts[i].second + 28f)
                     textPaint.color = if (warn) 0xFFEF4444.toInt() else fg
                     textPaint.textSize = 26f
                     val pressure = state.tireKpa[i].takeIf { it > 0 }?.toString() ?: "—"
@@ -1660,6 +1678,7 @@ class ThemeCanvasRenderer {
             }
             4 -> {
                 val message = InstrumentSignals.text("adas_popup", state).orEmpty()
+                if (state.adasPopupId > 0) PriorityRegions.mark(canvas, dst.left + 16f, cy - 20f, dst.right - 16f, cy + 12f)
                 textPaint.color = if (message.isEmpty()) sub else fg
                 centered(message.ifEmpty { "暂无驾驶辅助提示" }, cy + 6f, 20f)
             }
@@ -1678,6 +1697,7 @@ class ThemeCanvasRenderer {
         if (state.faultPopupId > 0 && dst.width() > 48f) {
             fillPaint.color = 0xE6EF4444.toInt()
             val banner = RectF(dst.left + 16f, dst.bottom - 52f, dst.right - 16f, dst.bottom - 12f)
+            PriorityRegions.mark(canvas, banner.left, banner.top, banner.right, banner.bottom)
             canvas.drawRoundRect(banner, 8f, 8f, fillPaint)
             textPaint.color = Color.WHITE
             centered(InstrumentSignals.text("fault_popup", state).orEmpty(), banner.centerY() + 6f, 16f, banner.width() - 16f)

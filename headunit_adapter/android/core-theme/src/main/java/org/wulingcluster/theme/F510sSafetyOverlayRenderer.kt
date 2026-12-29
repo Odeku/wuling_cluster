@@ -19,6 +19,8 @@ import org.wulingcluster.sdk.StandardVehicleState
  * 安全顶栏与预览座舱图标加载器（由 app 层注入 AssetClusterIconProvider 实现）。
  */
 interface ClusterIconProvider {
+    /** 只有内置单色图按昼夜重新配色，外部图标保留提供方原色。 */
+    val factoryPalette: Boolean get() = false
     fun loadIcon(fileName: String): Bitmap?
 }
 
@@ -86,66 +88,66 @@ object F510sSafetyOverlayRenderer {
     // 完整 45 盏逻辑活跃顶灯静态表（Row 1 共 18 槽 + Row 2 共 27 槽，零重复零截断）
     val F510S_SAFETY_SLOTS: List<SafetyIconSlot> = listOf(
         // ==================== Row 1: 18 槽 (y = 6..46) ====================
-        // 左灯光组（6 槽，36x36，x=122..368，步距 42）
-        SafetyIconSlot("side_marker", "示廓灯", "POS", "ICON_SideMarker.png", COLOR_SEMANTIC_GREEN, 1, 0, 122, 8, 36, 36),
-        SafetyIconSlot("low_beam", "近光灯", "LOW", "ICON_LowBeam.png", COLOR_SEMANTIC_GREEN, 1, 0, 164, 8, 36, 36),
-        SafetyIconSlot("high_beam", "远光灯", "HI", "ICON_HighBeam.png", COLOR_M_BLUE, 1, 0, 206, 8, 36, 36),
-        SafetyIconSlot("front_fog", "前雾灯", "FFG", "ICON_FrontFog.png", COLOR_SEMANTIC_GREEN, 1, 0, 248, 8, 36, 36),
-        SafetyIconSlot("rear_fog", "后雾灯", "RFG", "ICON_RearFog.png", COLOR_SEMANTIC_AMBER, 1, 0, 290, 8, 36, 36),
-        SafetyIconSlot("lam_off", "车道辅助关", "LDW", "ICON_LAMOff.png", COLOR_SEMANTIC_AMBER, 1, 0, 332, 8, 36, 36),
+        // 左灯光组（6 槽，40x40，x=120..370，步距 42）
+        SafetyIconSlot("side_marker", "示廓灯", "POS", "ICON_SideMarker.png", COLOR_SEMANTIC_GREEN, 1, 0, 120, 6, 40, 40),
+        SafetyIconSlot("low_beam", "近光灯", "LOW", "ICON_LowBeam.png", COLOR_SEMANTIC_GREEN, 1, 0, 162, 6, 40, 40),
+        SafetyIconSlot("high_beam", "远光灯", "HI", "ICON_HighBeam.png", COLOR_M_BLUE, 1, 0, 204, 6, 40, 40),
+        SafetyIconSlot("front_fog", "前雾灯", "FFG", "ICON_FrontFog.png", COLOR_SEMANTIC_GREEN, 1, 0, 246, 6, 40, 40),
+        SafetyIconSlot("rear_fog", "后雾灯", "RFG", "ICON_RearFog.png", COLOR_SEMANTIC_AMBER, 1, 0, 288, 6, 40, 40),
+        SafetyIconSlot("lam_off", "车道辅助关", "LDW", "ICON_LAMOff.png", COLOR_SEMANTIC_AMBER, 1, 0, 330, 6, 40, 40),
 
         // 中轴核心区（3 槽：左转向 / READY / 右转向，精密挡位栏在 x=562..792）
-        SafetyIconSlot("turn_left", "左转向灯", "◄", "ICON_TrunLeft.png", COLOR_SEMANTIC_GREEN, 1, 1, 406, 7, 38, 38),
+        SafetyIconSlot("turn_left", "左转向灯", "◄", "ICON_TrunLeft.png", COLOR_SEMANTIC_GREEN, 1, 1, 405, 6, 40, 40),
         SafetyIconSlot("hv_ready", "READY就绪", "READY", "ICON_READY.png", COLOR_SEMANTIC_GREEN, 1, 1, 458, 17, 88, 18),
-        SafetyIconSlot("turn_right", "右转向灯", "►", "ICON_TrunRight.png", COLOR_SEMANTIC_GREEN, 1, 1, 816, 7, 38, 38),
+        SafetyIconSlot("turn_right", "右转向灯", "►", "ICON_TrunRight.png", COLOR_SEMANTIC_GREEN, 1, 1, 815, 6, 40, 40),
 
-        // 右核心安全与制动组（9 槽，36x36，x=874..1254，步距 43）
-        SafetyIconSlot("seat_belt", "主驾安全带", "SB1", "ICON_SeatBelt.png", COLOR_M_RED, 1, 2, 874, 8, 36, 36),
-        SafetyIconSlot("seat_belt2", "副驾安全带", "SB2", "ICON_SeatBelt2.png", COLOR_M_RED, 1, 2, 917, 8, 36, 36),
-        SafetyIconSlot("epb_work", "电子驻车", "(P)", "ICON_EPBWork.png", COLOR_M_RED, 1, 2, 960, 8, 36, 36),
-        SafetyIconSlot("epb_fault", "EPB故障", "EPB", "ICON_EPBFault.png", COLOR_SEMANTIC_AMBER, 1, 2, 1003, 8, 36, 36),
-        SafetyIconSlot("avh_work", "自动驻车", "AVH", "ICON_AVHWork.png", COLOR_SEMANTIC_GREEN, 1, 2, 1046, 8, 36, 36),
-        SafetyIconSlot("avh_fault", "AVH故障", "AV!", "ICON_AVHFault.png", COLOR_M_RED, 1, 2, 1089, 8, 36, 36),
-        SafetyIconSlot("brake_system", "制动系统", "BRK", "ICON_BrakeSystemY.png", COLOR_SEMANTIC_AMBER, 1, 2, 1132, 8, 36, 36),
-        SafetyIconSlot("abs_fault", "ABS故障", "ABS", "ICON_ABS.png", COLOR_SEMANTIC_AMBER, 1, 2, 1175, 8, 36, 36),
-        SafetyIconSlot("airbag", "安全气囊", "ABG", "ICON_AirBag.png", COLOR_M_RED, 1, 2, 1218, 8, 36, 36),
+        // 右核心安全与制动组（9 槽，40x40，x=872..1256，步距 43）
+        SafetyIconSlot("seat_belt", "主驾安全带", "SB1", "ICON_SeatBelt.png", COLOR_M_RED, 1, 2, 872, 6, 40, 40),
+        SafetyIconSlot("seat_belt2", "副驾安全带", "SB2", "ICON_SeatBelt2.png", COLOR_M_RED, 1, 2, 915, 6, 40, 40),
+        SafetyIconSlot("epb_work", "电子驻车", "(P)", "ICON_EPBWork.png", COLOR_M_RED, 1, 2, 958, 6, 40, 40),
+        SafetyIconSlot("epb_fault", "EPB故障", "EPB", "ICON_EPBFault.png", COLOR_SEMANTIC_AMBER, 1, 2, 1001, 6, 40, 40),
+        SafetyIconSlot("avh_work", "自动驻车", "AVH", "ICON_AVHWork.png", COLOR_SEMANTIC_GREEN, 1, 2, 1044, 6, 40, 40),
+        SafetyIconSlot("avh_fault", "AVH故障", "AV!", "ICON_AVHFault.png", COLOR_M_RED, 1, 2, 1087, 6, 40, 40),
+        SafetyIconSlot("brake_system", "制动系统", "BRK", "ICON_BrakeSystemY.png", COLOR_SEMANTIC_AMBER, 1, 2, 1130, 6, 40, 40),
+        SafetyIconSlot("abs_fault", "ABS故障", "ABS", "ICON_ABS.png", COLOR_SEMANTIC_AMBER, 1, 2, 1173, 6, 40, 40),
+        SafetyIconSlot("airbag", "安全气囊", "ABG", "ICON_AirBag.png", COLOR_M_RED, 1, 2, 1216, 6, 40, 40),
 
-        // ==================== Row 2: 27 槽 (y = 56..90, 34x34) ====================
-        // 组 A: 车身门盖防盗（4 槽，x=21..187）
-        SafetyIconSlot("door_open", "车门未关", "DOOR", "ICON_DoorOpen.png", COLOR_M_RED, 2, 1, 21, 56, 34, 34),
-        SafetyIconSlot("hood_open", "前机盖未关", "HOOD", "ICON_HoodOpen.png", COLOR_M_RED, 2, 1, 65, 56, 34, 34),
-        SafetyIconSlot("trunk_open", "尾门未关", "TRNK", "ICON_TrailDoorOpen.png", COLOR_M_RED, 2, 1, 109, 56, 34, 34),
-        SafetyIconSlot("antitheft", "防盗认证", "LOCK", "ICON_Antitheft.png", COLOR_M_RED, 2, 1, 153, 56, 34, 34),
+        // ==================== Row 2: 27 槽 (y = 56..96, 40x40) ====================
+        // 组 A: 车身门盖防盗（4 槽，x=18..190）
+        SafetyIconSlot("door_open", "车门未关", "DOOR", "ICON_DoorOpen.png", COLOR_M_RED, 2, 1, 18, 56, 40, 40),
+        SafetyIconSlot("hood_open", "前机盖未关", "HOOD", "ICON_HoodOpen.png", COLOR_M_RED, 2, 1, 62, 56, 40, 40),
+        SafetyIconSlot("trunk_open", "尾门未关", "TRNK", "ICON_TrailDoorOpen.png", COLOR_M_RED, 2, 1, 106, 56, 40, 40),
+        SafetyIconSlot("antitheft", "防盗认证", "LOCK", "ICON_Antitheft.png", COLOR_M_RED, 2, 1, 150, 56, 40, 40),
 
-        // 组 B: 底盘胎压智驾（6 槽，x=217..471）
-        SafetyIconSlot("tire_pressure", "胎压异常", "TPMS", "ICON_TirePressure.png", COLOR_SEMANTIC_AMBER, 2, 2, 217, 56, 34, 34),
-        SafetyIconSlot("eps_fault", "转向助力故障", "EPS", "ICON_EPSFault.png", COLOR_SEMANTIC_AMBER, 2, 2, 261, 56, 34, 34),
-        SafetyIconSlot("esc_work", "ESC介入", "ESC", "ICON_ESCWork.png", COLOR_SEMANTIC_AMBER, 2, 2, 305, 56, 34, 34),
-        SafetyIconSlot("esc_off", "ESC关闭", "ESCF", "ICON_ESCOff.png", COLOR_SEMANTIC_AMBER, 2, 2, 349, 56, 34, 34),
-        SafetyIconSlot("hdc", "陡坡缓降", "HDC", "ICON_HDC_G.png", COLOR_SEMANTIC_GREEN, 2, 2, 393, 56, 34, 34),
-        SafetyIconSlot("adas_collision", "前碰撞预警", "FCW", "ADAS_Collision.png", COLOR_SEMANTIC_AMBER, 2, 2, 437, 56, 34, 34),
+        // 组 B: 底盘胎压智驾（6 槽，x=214..474）
+        SafetyIconSlot("tire_pressure", "胎压异常", "TPMS", "ICON_TirePressure.png", COLOR_SEMANTIC_AMBER, 2, 2, 214, 56, 40, 40),
+        SafetyIconSlot("eps_fault", "转向助力故障", "EPS", "ICON_EPSFault.png", COLOR_SEMANTIC_AMBER, 2, 2, 258, 56, 40, 40),
+        SafetyIconSlot("esc_work", "ESC介入", "ESC", "ICON_ESCWork.png", COLOR_SEMANTIC_AMBER, 2, 2, 302, 56, 40, 40),
+        SafetyIconSlot("esc_off", "ESC关闭", "ESCF", "ICON_ESCOff.png", COLOR_SEMANTIC_AMBER, 2, 2, 346, 56, 40, 40),
+        SafetyIconSlot("hdc", "陡坡缓降", "HDC", "ICON_HDC_G.png", COLOR_SEMANTIC_GREEN, 2, 2, 390, 56, 40, 40),
+        SafetyIconSlot("adas_collision", "前碰撞预警", "FCW", "ADAS_Collision.png", COLOR_SEMANTIC_AMBER, 2, 2, 434, 56, 40, 40),
 
-        // 组 C: 三电充放电与热安全（10 槽，x=501..931）
-        SafetyIconSlot("power_recycle", "能量回收", "REG", "ICON_PowerRecycle.png", COLOR_SEMANTIC_GREEN, 2, 3, 501, 56, 34, 34),
-        SafetyIconSlot("charging_line", "充电枪已连", "GUN", "ICON_ChargingLine.png", COLOR_M_RED, 2, 3, 545, 56, 34, 34),
-        SafetyIconSlot("charging_status", "充电中", "CHG", "ICON_ChargingStatus.png", COLOR_SEMANTIC_AMBER, 2, 3, 589, 56, 34, 34),
-        SafetyIconSlot("batt_heat", "电池加热", "HEAT", "ICON_BatteryHeat.png", COLOR_SEMANTIC_AMBER, 2, 3, 633, 56, 34, 34),
-        SafetyIconSlot("soc_low", "低电量告警", "LOWB", "ICON_BatteryIsLow.png", COLOR_SEMANTIC_AMBER, 2, 3, 677, 56, 34, 34),
-        SafetyIconSlot("batt_12v_fault", "12V蓄电池故障", "12V", "ICON_Battery12VFault.png", COLOR_M_RED, 2, 3, 721, 56, 34, 34),
-        SafetyIconSlot("thermal_runaway", "电池热失控", "RUNA", "ICON_BatteryThermalRunaway.png", COLOR_M_RED, 2, 3, 765, 56, 34, 34),
-        SafetyIconSlot("vehicle_fault", "整车故障", "SYS", "ICON_VehicleFault.png", COLOR_M_RED, 2, 3, 809, 56, 34, 34),
+        // 组 C: 三电充放电与热安全（10 槽，x=498..934）
+        SafetyIconSlot("power_recycle", "能量回收", "REG", "ICON_PowerRecycle.png", COLOR_SEMANTIC_GREEN, 2, 3, 498, 56, 40, 40),
+        SafetyIconSlot("charging_line", "充电枪已连", "GUN", "ICON_ChargingLine.png", COLOR_M_RED, 2, 3, 542, 56, 40, 40),
+        SafetyIconSlot("charging_status", "充电中", "CHG", "ICON_ChargingStatus.png", COLOR_SEMANTIC_AMBER, 2, 3, 586, 56, 40, 40),
+        SafetyIconSlot("batt_heat", "电池加热", "HEAT", "ICON_BatteryHeat.png", COLOR_SEMANTIC_AMBER, 2, 3, 630, 56, 40, 40),
+        SafetyIconSlot("soc_low", "低电量告警", "LOWB", "ICON_BatteryIsLow.png", COLOR_SEMANTIC_AMBER, 2, 3, 674, 56, 40, 40),
+        SafetyIconSlot("batt_12v_fault", "12V蓄电池故障", "12V", "ICON_Battery12VFault.png", COLOR_M_RED, 2, 3, 718, 56, 40, 40),
+        SafetyIconSlot("thermal_runaway", "电池热失控", "RUNA", "ICON_BatteryThermalRunaway.png", COLOR_M_RED, 2, 3, 762, 56, 40, 40),
+        SafetyIconSlot("vehicle_fault", "整车故障", "SYS", "ICON_VehicleFault.png", COLOR_M_RED, 2, 3, 806, 56, 40, 40),
         // 原厂固件拼写确为 ICON_VehicleInsulatedFalut.png，严禁修改
-        SafetyIconSlot("insulated_fault", "整车绝缘故障", "INS", "ICON_VehicleInsulatedFalut.png", COLOR_M_RED, 2, 3, 853, 56, 34, 34),
-        SafetyIconSlot("power_limit", "动力受限", "LIM", "ICON_DrivingPowerLimit.png", COLOR_SEMANTIC_AMBER, 2, 3, 897, 56, 34, 34),
+        SafetyIconSlot("insulated_fault", "整车绝缘故障", "INS", "ICON_VehicleInsulatedFalut.png", COLOR_M_RED, 2, 3, 850, 56, 40, 40),
+        SafetyIconSlot("power_limit", "动力受限", "LIM", "ICON_DrivingPowerLimit.png", COLOR_SEMANTIC_AMBER, 2, 3, 894, 56, 40, 40),
 
-        // 组 D: 电驱真空与混动引擎（7 槽，x=961..1259）
-        SafetyIconSlot("motor_overheat", "电机过热", "MOT", "ICON_MotorOverHeat.png", COLOR_M_RED, 2, 4, 961, 56, 34, 34),
-        SafetyIconSlot("evp_fault", "电子真空泵", "EVP", "ICON_EVP.png", COLOR_M_RED, 2, 4, 1005, 56, 34, 34),
-        SafetyIconSlot("water_overheat", "冷却液过热", "TEMP", "ICON_WaterTemp.png", COLOR_M_RED, 2, 4, 1049, 56, 34, 34),
-        SafetyIconSlot("trans_mlf", "变速器故障", "TRN", "ICON_ActuatingSystem.png", COLOR_M_RED, 2, 4, 1093, 56, 34, 34),
-        SafetyIconSlot("gpf_warn", "颗粒捕捉器", "GPF", "ICON_GPF.png", COLOR_SEMANTIC_AMBER, 2, 4, 1137, 56, 34, 34),
-        SafetyIconSlot("engine_fault", "发动机故障", "ENG", "ICON_EngineFault.png", COLOR_SEMANTIC_AMBER, 2, 4, 1181, 56, 34, 34),
-        SafetyIconSlot("eng_oil_prs", "机油压力异常", "OIL", "ICON_LubeOilPress.png", COLOR_M_RED, 2, 4, 1225, 56, 34, 34),
+        // 组 D: 电驱真空与混动引擎（7 槽，x=958..1262）
+        SafetyIconSlot("motor_overheat", "电机过热", "MOT", "ICON_MotorOverHeat.png", COLOR_M_RED, 2, 4, 958, 56, 40, 40),
+        SafetyIconSlot("evp_fault", "电子真空泵", "EVP", "ICON_EVP.png", COLOR_M_RED, 2, 4, 1002, 56, 40, 40),
+        SafetyIconSlot("water_overheat", "冷却液过热", "TEMP", "ICON_WaterTemp.png", COLOR_M_RED, 2, 4, 1046, 56, 40, 40),
+        SafetyIconSlot("trans_mlf", "变速器故障", "TRN", "ICON_ActuatingSystem.png", COLOR_M_RED, 2, 4, 1090, 56, 40, 40),
+        SafetyIconSlot("gpf_warn", "颗粒捕捉器", "GPF", "ICON_GPF.png", COLOR_SEMANTIC_AMBER, 2, 4, 1134, 56, 40, 40),
+        SafetyIconSlot("engine_fault", "发动机故障", "ENG", "ICON_EngineFault.png", COLOR_SEMANTIC_AMBER, 2, 4, 1178, 56, 40, 40),
+        SafetyIconSlot("eng_oil_prs", "机油压力异常", "OIL", "ICON_LubeOilPress.png", COLOR_M_RED, 2, 4, 1222, 56, 40, 40),
     )
 
     private val slotByKey: Map<String, SafetyIconSlot> = F510S_SAFETY_SLOTS.associateBy { it.key }
@@ -157,8 +159,8 @@ object F510sSafetyOverlayRenderer {
     /** 仅本机图例在同一个位置上下展示两个原图。实车继续使用 45 个主槽。 */
     internal val localExampleSlots = F510S_SAFETY_SLOTS.flatMap { slot ->
         if (slot.key == "hv_ready") listOf(
-            slot.copy(x = 460, y = 6, width = 84),
-            hvSlot.copy(x = 460, y = 29, width = 84),
+            slot.copy(y = 6),
+            hvSlot.copy(y = 29),
         ) else listOf(slot)
     }
 
@@ -185,13 +187,21 @@ object F510sSafetyOverlayRenderer {
         height: Int,
     ) {
         val bitmap = runCatching { provider?.loadIcon(resolveIconFileName(slot, state)) }.getOrNull()
+        val scratch = scratchLocal.get() ?: RenderScratch()
+        val accent = resolveSemanticColor(slot, state)
+        if (bitmap != null && !bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) {
+            // 独立组件可任意调整大小。直接从原图适配，避免先缩进内框再放大。
+            scratch.icons.lamp(canvas, bitmap, 0, 0, width, height,
+                if (provider?.factoryPalette == true) accent else null, !state.themeDark)
+            return
+        }
         val scale = min(width.toFloat() / slot.width, height.toFloat() / slot.height)
         val saved = canvas.save()
         try {
             canvas.translate((width - slot.width * scale) / 2f, (height - slot.height * scale) / 2f)
             canvas.scale(scale, scale)
             canvas.translate(-slot.x.toFloat(), -slot.y.toFloat())
-            drawSlot(canvas, slot, bitmap, true, resolveSemanticColor(slot, state), scratchLocal.get() ?: RenderScratch())
+            drawSlot(canvas, slot, null, true, accent, scratch, factoryPalette = false)
         } finally {
             canvas.restoreToCount(saved)
         }
@@ -201,14 +211,13 @@ object F510sSafetyOverlayRenderer {
         val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
         val text = Paint(Paint.ANTI_ALIAS_FLAG)
-        val img = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val icons = DashboardIcons()
         val dimImg = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
             // 统一冷灰蚀刻轮廓（RGB 138,146,158 = 0xFF8A929E）：按 PNG 自身 Alpha 渲染，消除蓝/红通道灰度权重过暗不均
             colorFilter = PorterDuffColorFilter(0xFF8A929E.toInt(), PorterDuff.Mode.SRC_IN)
             alpha = 115
         }
         val rect = RectF()
-        val imgDst = RectF()
         val boldTypeface: Typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         val normalTypeface: Typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
     }
@@ -266,7 +275,7 @@ object F510sSafetyOverlayRenderer {
         lookupSlot(key)?.let { resolveSemanticColor(it, state) }
 
     /**
-     * 解析槽位顶部语义条及兜底徽章颜色。
+     * 解析原厂单色灯及缺图徽章使用的状态颜色。
      */
     fun resolveSemanticColor(slot: SafetyIconSlot, state: StandardVehicleState): Int =
         when (slot.key) {
@@ -386,7 +395,7 @@ object F510sSafetyOverlayRenderer {
                 val fileName = resolveIconFileName(slot, state)
                 val accent = resolveSemanticColor(slot, state)
                 val bmp = runCatching { iconProvider?.loadIcon(fileName) }.getOrNull()
-                drawSlot(canvas, slot, bmp, visibleActive, accent, s)
+                drawSlot(canvas, slot, bmp, visibleActive, accent, s, iconProvider?.factoryPalette == true)
             }
 
             // 底部 3px BMW M 三色精密分隔线 (y=98..101) + 1px #262626 细线 (y=101..102)
@@ -483,6 +492,7 @@ object F510sSafetyOverlayRenderer {
         active: Boolean,
         accent: Int,
         s: RenderScratch,
+        factoryPalette: Boolean,
     ) {
         val x = slot.x.toFloat()
         val y = slot.y.toFloat()
@@ -490,16 +500,19 @@ object F510sSafetyOverlayRenderer {
         val h = slot.height.toFloat()
         s.rect.set(x, y, x + w, y + h)
 
-        if (active) {
-            // 点亮态：#1A1A1A 精致底框 + 顶部 2px 语义色高亮条 + 100% 全彩原图
+        // READY / HV 仅有 18px 高，原图需占满槽位，不能在字形上叠边框。
+        val framed = slot.key != "hv_ready" && slot.key != "hv"
+        // 图像本身由 DashboardIcons 标注。旧灯带的外框和缺图徽章另计。
+        if (framed) {
+            PriorityRegions.mark(canvas, x - 1f, y - 1f, x + w + 1f, y + h + 1f)
+        }
+        if (active && framed) {
             s.fill.color = COLOR_ELEVATED
             canvas.drawRoundRect(s.rect, 2f, 2f, s.fill)
             s.stroke.color = 0x55FFFFFF
             s.stroke.strokeWidth = 1f
             canvas.drawRoundRect(s.rect, 2f, 2f, s.stroke)
-            s.fill.color = accent
-            canvas.drawRect(x, y, x + w, y + 2.5f, s.fill)
-        } else {
+        } else if (framed) {
             // 暗底预览态：克制微框，不喧宾夺主
             s.fill.color = 0xFF0E0E12.toInt()
             canvas.drawRoundRect(s.rect, 2f, 2f, s.fill)
@@ -509,19 +522,11 @@ object F510sSafetyOverlayRenderer {
         }
 
         if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
-            val pad = if (slot.key == "hv_ready" || slot.key == "hv") 0f else 3f
-            val innerW = (w - pad * 2f).coerceAtLeast(1f)
-            val innerH = (h - pad * 2f - if (active) 2f else 0f).coerceAtLeast(1f)
-            val scale = min(innerW / bmp.width.toFloat(), innerH / bmp.height.toFloat())
-            val drawW = bmp.width * scale
-            val drawH = bmp.height * scale
-            val topShift = if (active) 1f else 0f
-            val dx = x + (w - drawW) / 2f
-            val dy = y + topShift + (h - topShift - drawH) / 2f
-            s.imgDst.set(dx, dy, dx + drawW, dy + drawH)
-            canvas.drawBitmap(bmp, null, s.imgDst, if (active) s.img else s.dimImg)
+            s.icons.lamp(canvas, bmp, slot.x, slot.y, slot.width, slot.height,
+                if (factoryPalette) accent else null, day = false, dim = if (active) null else s.dimImg)
         } else {
             // PNG 缺失或纯 JVM 兜底：紧凑缩写徽章
+            if (!framed) PriorityRegions.mark(canvas, x, y, x + w, y + h)
             s.text.typeface = s.boldTypeface
             s.text.textAlign = Paint.Align.CENTER
             val baseSize = when {
@@ -940,6 +945,9 @@ object F510sSafetyOverlayRenderer {
         s.text.textSize = 14f
         s.text.color = if (activeLabels.isNotEmpty()) COLOR_TEXT_PRIMARY else COLOR_SEMANTIC_GREEN
         val summary = buildFittedSummary(activeLabels, s.text, maxSummaryW)
+        if (activeLabels.isNotEmpty()) {
+            PriorityRegions.mark(canvas, stripL + 12f, stripB - 29f, stripL + 12f + s.text.measureText(summary), stripB - 9f)
+        }
         canvas.drawText(summary, stripL + 12f, stripB - 13f, s.text)
     }
 
@@ -1141,6 +1149,7 @@ object F510sSafetyOverlayRenderer {
             val alert = state.tireAlert.getOrElse(i) { 0 }
             val isSevere = alert > 0 || (kpa in 1..199)
             val isWarn = !isSevere && (kpa in 200..214 || kpa > 295)
+            if (isSevere || isWarn) PriorityRegions.mark(canvas, x0 - 1f, y0 - 1f, x0 + cellW + 1f, y0 + cellH + 1f)
             val accentColor = when {
                 isSevere -> COLOR_M_RED
                 isWarn -> COLOR_SEMANTIC_AMBER

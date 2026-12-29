@@ -1,0 +1,10 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+// Input is a complete 1280x480 NV21 frame. One nonzero byte per protected
+// 16x16 MCU, row-major (80x30). Only the first *length bytes are valid on
+// success. On failure *length is zero and callers must discard the output.
+bool encodePriorityJpeg(const uint8_t* nv21, int width, int height, const uint8_t* mask,
+                        int quality, uint8_t* dst, size_t capacity, size_t* length);

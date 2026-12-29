@@ -24,6 +24,7 @@ internal class ThemePager(initial: L31VisualPrefs) {
     private var sessionReady = false
     private var pages: ThemePages? = null
     private var lastState: StandardVehicleState? = null
+    private var panelAlerts = 0L
 
     fun bind(theme: ThemePackage, supportedPages: List<Int>): ThemePages {
         val next = ThemePages(theme, supportedPages)
@@ -37,16 +38,17 @@ internal class ThemePager(initial: L31VisualPrefs) {
         val settingsChanged = prefs.navPanels != effective.navPanels
         val navChanged = settingsChanged && pages?.usesNavPanels == true
         if ((selectPanel || navChanged) && pages?.pageKeysControlPanel == true) pending = null
-        effective = if (selectPanel || (navChanged && effective.subPanelMode in prefs.navPanels.disabled)) {
-            prefs
-        } else {
-            prefs.copy(subPanelMode = effective.subPanelMode)
-        }
+        val useSaved = selectPanel || (navChanged && effective.subPanelMode in prefs.navPanels.disabled)
+        effective = prefs.copy(
+            subPanelMode = if (useSaved) prefs.subPanelMode else effective.subPanelMode,
+            manualPanelAlerts = if (selectPanel) panelAlerts else effective.manualPanelAlerts,
+        )
     }
 
     fun reset() {
         pending = null
         lastState = null
+        panelAlerts = 0L
         pages?.reset()
         effective = saved
     }
@@ -94,17 +96,29 @@ internal class ThemePager(initial: L31VisualPrefs) {
             active.observe(state.curPage, turn?.direction)
             return
         }
-        if (turn == null || Wing.hasAlert(state)) return
+        // 告警仅在首次出现、增加或升级时接管。解除只删除对应记录，不改变手动选页。
+        val alerts = Wing.panelAlerts(state)
+        val newAlert = (alerts and panelAlerts.inv()) != 0L
+        panelAlerts = alerts
+        val manual = if (newAlert) 0L else effective.manualPanelAlerts and alerts
+        if (manual != effective.manualPanelAlerts) effective = effective.copy(manualPanelAlerts = manual)
+        if (turn == null || newAlert) return
+
         val hasMedia = Wing.hasValidMedia(music.snapshotMusic())
         val preferred = effective.subPanelMode
-        val next = if (active.usesNavPanels) {
+        val next = if (alerts != 0L && manual == 0L) {
+            // 首按就从屏幕上实际显示的告警页翻走，不从被遮住的原页面起算。
+            val panels = if (active.usesNavPanels) effective.navPanels else WING_PANELS
+            panels.nextFromAlert(hasMedia, turn.direction)
+        } else if (active.usesNavPanels) {
             effective.navPanels.next(preferred, hasMedia, turn.direction)
         } else {
             // 流光翼境无歌时 AUTO/MUSIC 实际显示行程，且不使用导航副舱的排序和隐藏设置。
             val current = if (!hasMedia && preferred != L31SubPanelMode.TPMS) L31SubPanelMode.TRIP else preferred
             WING_PANELS.next(current, hasMedia, turn.direction)
-        } ?: return
-        effective = effective.copy(subPanelMode = next)
+        }
+        if (next == null) return
+        effective = effective.copy(subPanelMode = next, manualPanelAlerts = alerts)
     }
 
     private companion object {

@@ -565,8 +565,11 @@ private fun StudioCanvas(s: StudioState, modifier: Modifier) {
         )
     var size by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     val fit = min((size.width - 34f) / m.width, (size.height - 34f) / m.height).coerceAtLeast(.01f)
-    fun origin(scale: Float) =
-        Offset((size.width - scale * m.width) / 2, (size.height - scale * m.height) / 2) + s.pan
+    fun origin(scale: Float): Offset {
+        val p = Offset((size.width - scale * m.width) / 2, (size.height - scale * m.height) / 2) + s.pan
+        // Share pixel-aligned coordinates between rendering and hit testing at 1:1.
+        return if (abs(scale - 1f) < 1e-6f) Offset(round(p.x), round(p.y)) else p
+    }
     LaunchedEffect(s.locateLamp, s.ids, size) {
         if (size.width == 0 || size.height == 0) return@LaunchedEffect
         val selected = s.current ?: return@LaunchedEffect
@@ -748,7 +751,8 @@ private fun StudioCanvas(s: StudioState, modifier: Modifier) {
             }
         }
         Text(
-            "${m.width} × ${m.height}   ·   ${(fit*s.zoom*100).roundToInt()}%",
+            "${m.width} × ${m.height}   ·   ${(fit*s.zoom*100).roundToInt()}%" +
+                if (1f / fit in .25f..6f && abs(fit * s.zoom - 1f) >= 1e-6f) "   ·   点击 1:1" else "",
             color = BizColors.TextSecondary,
             fontSize = 13.sp,
             modifier =

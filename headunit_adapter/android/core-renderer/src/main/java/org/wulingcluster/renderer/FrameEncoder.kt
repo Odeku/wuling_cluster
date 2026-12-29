@@ -9,6 +9,7 @@ import org.wulingcluster.protocol.ClusterOutputMode
 import org.wulingcluster.protocol.VideoWindow
 import org.wulingcluster.protocol.Xg10Protocol
 import org.wulingcluster.theme.DirtyRects
+import org.wulingcluster.theme.PriorityRegions
 
 /** Worker-owned encoder. One NV21 buffer holds the last complete converted frame. */
 internal class FrameEncoder(private val bitmap: Bitmap) {
@@ -23,6 +24,10 @@ internal class FrameEncoder(private val bitmap: Bitmap) {
         private set
 
     var duplicate = false
+        private set
+
+    /** Positive = Q100 MCU count, zero = no priority request, -1 = frame-size fallback. */
+    var protectedBlocks = 0
         private set
 
     private val metrics = IntArray(3)
@@ -98,6 +103,7 @@ internal class FrameEncoder(private val bitmap: Bitmap) {
                 damage,
                 if (incremental) rectCount else 0,
                 if (track) stripFlags else null,
+                protectColorEdges = window.mode == ClusterOutputMode.FULL_THEME,
             )
         cachedWindow = if (nvCurrent) window else null
         return nvCurrent
@@ -110,12 +116,18 @@ internal class FrameEncoder(private val bitmap: Bitmap) {
         stats: Performance,
         allowRestart: Boolean,
         probe: Boolean,
+        priority: PriorityRegions = PriorityRegions(),
+        maxBytesExclusive: Int = JpegBudgetController.DEFAULT_MAX_BYTES_EXCLUSIVE,
     ): Boolean {
         val start = System.nanoTime()
         restart = false
         duplicate = false
+        protectedBlocks = 0
+        val mask = if (window.mode == ClusterOutputMode.FULL_THEME &&
+            window.x == 0 && window.y == 0 && window.width == 1280 && window.height == 480
+        ) priority.mask else null
         val useRestart =
-            restartAvailable &&
+            mask == null && restartAvailable &&
                 allowRestart &&
                 window.mode == ClusterOutputMode.FULL_THEME &&
                 window.width == 1280 &&
@@ -133,10 +145,22 @@ internal class FrameEncoder(private val bitmap: Bitmap) {
                 !nvCurrent
         restartBase = false
         previousQuality = quality
-        if (jpegMode != 2 && !convert(window, patch)) return false
+        if ((mask != null || jpegMode != 2) && !convert(window, patch)) return false
         val converted = System.nanoTime()
         length = 0
-        if (useRestart || jpegMode == 1 || jpegMode == 2) {
+        if (mask != null) {
+            // All regions must share one JPEG header. Never splice restart segments
+            // from a previous, differently quantized picture into this frame.
+            val output = turbo ?: ByteArray(Xg10Protocol.MAX_JPEG_BYTES).also { turbo = it }
+            length = NativeYuvConverter.encodePriority(nv21, mask, quality, output,
+                minOf(output.size, maxBytesExclusive - 1))
+            if (length > 0) {
+                bytes = output
+                protectedBlocks = priority.count
+            } else protectedBlocks = -1
+            // On overflow keep the ordinary, budget-controlled full-frame path below.
+            // A partial JPEG must never be sent, even for a critical lamp update.
+        } else if (useRestart || jpegMode == 1 || jpegMode == 2) {
             val output = turbo ?: ByteArray(Xg10Protocol.MAX_JPEG_BYTES).also { turbo = it }
             if (useRestart) {
                 length =

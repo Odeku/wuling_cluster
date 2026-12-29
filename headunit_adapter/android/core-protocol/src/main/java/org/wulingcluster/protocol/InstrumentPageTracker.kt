@@ -13,6 +13,10 @@ internal class InstrumentPageTracker(private val store: PageCycleStore? = null) 
     private var saved: List<Int>? = null
     private val history = ArrayList<Int>(2 * PAGE_COUNT)
 
+    // 默认五页只是方向推断的初值。只有已确认的缓存才能作为扩展页证据。
+    val hasSavedExtendedCycle: Boolean
+        get() = saved != null && saved != TargetRegistry.f510cEvPages
+
     /** 仅在建立起点时读取当前车型、动力、软件号对应的缓存。 */
     fun observe(previous: Int?, current: Int, threePages: Boolean, cacheKey: String? = null): Int? {
         if (previous == null) {

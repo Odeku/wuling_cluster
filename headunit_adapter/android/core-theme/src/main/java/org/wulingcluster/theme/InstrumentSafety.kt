@@ -1,9 +1,7 @@
 package org.wulingcluster.theme
 
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.RectF
 import android.graphics.Typeface
 import org.wulingcluster.sdk.DriverAssistState
 import org.wulingcluster.sdk.L31ColorTone
@@ -24,8 +22,8 @@ internal object InstrumentCarPose {
 internal class InstrumentSafety {
     private val brush = Paint(Paint.ANTI_ALIAS_FLAG)
     private val type = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
-    private val image = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val bounds = RectF()
+    private val icons = DashboardIcons()
+    private val targetPainter = NavTargetPainter()
     private val carStyle by lazy { F510sNavVisualStyle() }
     private val carAssets by lazy { F510sNavVectorAssets(carStyle) }
     private val wheels = arrayOf("左前", "右前", "左后", "右后")
@@ -100,26 +98,19 @@ internal class InstrumentSafety {
         drawText(value, x, y - (type.ascent() + type.descent()) * .5f, type)
     }
 
-    private fun Canvas.art(bitmap: Bitmap?, cx: Float, cy: Float, w: Float, h: Float): Boolean {
-        if (bitmap == null || bitmap.isRecycled) return false
-        val scale = minOf(w / bitmap.width, h / bitmap.height) / 2
-        val dx = bitmap.width * scale
-        val dy = bitmap.height * scale
-        bounds.set(cx - dx, cy - dy, cx + dx, cy + dy)
-        drawBitmap(bitmap, null, bounds, image)
-        return true
-    }
-
     private fun Canvas.cruise(s: StandardVehicleState, now: Long) {
         val assist = NavDriverAssist.forVehicle(s) ?: return
         NavDriverAssist.indicatorArtwork(assist, now)?.let {
-            if (!art(it.bitmap, 50f, 30f, 56f, 56f)) {
+            if (!icons.assist(this, it, 50, 30, p.day)) {
+                PriorityRegions.mark(this, 2f, 18f, 98f, 42f)
                 label(InstrumentSignals.text("cruise_indicator", s).orEmpty(), 50f, 30f, 15f, 96f)
             }
         }
         val style = NavDriverAssist.speedArtwork(assist) ?: return
         val speed = assist.setSpeedKmh ?: return
-        art(style.bitmap, 50f, 95f, 62f, 62f)
+        icons.assist(this, style, 50, 95, p.day)
+        PriorityRegions.mark(this, 28f, 77f, 72f, 113f)
+        PriorityRegions.mark(this, 2f, 132f, 98f, 154f)
         label(speed.toString(), 50f, 95f, 25f, 44f, bold = true)
         label("设定 km/h", 50f, 143f, 15f, 96f, p.sub)
     }
@@ -152,6 +143,7 @@ internal class InstrumentSafety {
 
     /** 两路提示同时出现时，分别保留原车文案的两行，未知编号不跨车型查询。 */
     private fun Canvas.popup(cy: Float, title: String, message: String, color: Int) {
+        PriorityRegions.mark(this, 0f, cy - 28f, 520f, cy + 28f)
         box(0f, cy - 28f, 520f, 56f, p.chip, 10f)
         box(0f, cy - 22f, 4f, 44f, color, 2f)
         label(title, 58f, cy, 18f, 88f, color, true)
@@ -170,6 +162,7 @@ internal class InstrumentSafety {
         val critical = L31AuroraWingLogic.isCritical(s)
         val warning = L31AuroraWingLogic.hasAlert(s)
         val title = if (critical) "紧急整车故障" else if (warning) "胎压异常" else "轮胎状态"
+        if (warning || critical) PriorityRegions.mark(this, 14f, 8f, 153f, 35f)
         label(title, 15f, 21f, 18f, 238f, if (critical) p.red else if (warning) p.amber else p.ink,
             true, Paint.Align.LEFT)
         label("kPa / °C", 337f, 21f, 15f, 84f, p.sub, align = Paint.Align.RIGHT)
@@ -185,12 +178,19 @@ internal class InstrumentSafety {
             val temp = s.tireTempC.getOrNull(i)
             val x = if (left) 10f else 224f
             val y = if (i < 2) 44f else 125f
+            if (bad) PriorityRegions.mark(this, if (left) 10f else 203f, y,
+                if (left) 149f else 342f, y + 74f)
             box(x, y, 118f, 74f, if (bad) withAlpha(p.amber, .15f) else p.chip, 10f)
             box(if (left) 138f else 203f, y + 19f, 11f, 35f, if (bad) p.amber else p.sub, 5f)
             label(wheels[i], x + 27f, y + 19f, 15f, 40f, if (bad) p.amber else p.sub)
             label(if (temp == null) "—" else "$temp°C", x + 83f, y + 19f, 15f, 56f, p.sub)
-            label(if (kpa > 0) kpa.toString() else "—", x + 59f, y + 49f, 30f, 88f,
-                if (bad) p.amber else p.ink, true)
+            if (bad) {
+                // 轮位告警同时保留独立符号，避免仅依赖颜色辨识。
+                box(x + 13f, y + 38f, 4f, 13f, p.amber, 2f)
+                drawCircle(x + 15f, y + 57f, 2.5f, brush)
+            }
+            label(if (kpa > 0) kpa.toString() else "—", x + (if (bad) 66f else 59f), y + 49f,
+                30f, if (bad) 80f else 88f, if (bad) p.amber else p.ink, true)
         }
     }
 
@@ -199,6 +199,7 @@ internal class InstrumentSafety {
         val blue = if (p.day) 0xFF1166B5.toInt() else 0xFF65BCFF.toInt()
         fun reading(cx: Float, row: Int, title: String, key: String, tint: Int = p.ink) {
             val y = 14f + row * 48f
+            if (tint != p.sub) PriorityRegions.mark(this, cx - 54f, y + 9f, cx + 54f, y + 31f)
             label(title, cx, y, 13f, 108f, p.sub)
             label(InstrumentSignals.text(key, s).orEmpty(), cx, y + 20f, 16f, 108f, tint, true)
         }
@@ -248,7 +249,8 @@ internal class InstrumentSafety {
         // 与道路和独立前向目标组件共用原车图。下方仍保留文字，缺图或未知码可直接辨认。
         label("前方目标", 200f, 20f, 14f, 110f, p.sub)
         val bitmap = NavFrontTarget.fromCode(a.targetType)?.icon(a.targetColor)?.bitmap
-        art(bitmap, 200f, 49f, 56f, 36f)
+        if (bitmap != null) PriorityRegions.mark(this, 144f, 31f, 256f, 94f)
+        targetPainter.draw(this, bitmap, 200f, 49f, 56f, 36f)
         val targetTint = when (a.targetType) {
             1, 2, 3, 4, 6, 7 -> when (a.targetColor) {
                 1 -> blue
@@ -262,6 +264,7 @@ internal class InstrumentSafety {
         label(InstrumentSignals.targetLabel(a), 200f, 82f, 19f, 112f, targetTint, true)
         val gap = a.followingGap
         if (gap != null) {
+            PriorityRegions.mark(this, 154f, 105f, 246f, 111f)
             repeat(4) { i -> box(154f + 24f * i, 105f, 20f, 6f, if (i < gap) p.ice else p.track) }
         }
         label("跟车间距", 200f, 139f, 14f, 110f, p.sub)
@@ -271,6 +274,7 @@ internal class InstrumentSafety {
     private fun Canvas.powerState(s: StandardVehicleState) {
         box(0f, 0f, 264f, 76f, p.body, 12f)
         val ready = s.hasLamp("hv_ready")
+        if (ready || s.hasLamp("hv")) PriorityRegions.mark(this, 9f, 10f, 151f, 37f)
         val tint = if (ready) p.green else if (s.hasLamp("hv")) p.ice else p.sub
         label(s.driveStatusText(), 80f, 24f, 19f, 142f, tint, true)
         label(s.driveModeDisplay.label, 80f, 53f, 16f, 142f, s.modeAccent(p.sub))
@@ -293,8 +297,9 @@ internal class InstrumentSafety {
                 else -> p.electric
             }
             if (fuel) {
-                val icon = FuelArtwork.resolve(s.fuelIndicator, p.day)?.bitmap
-                art(icon, 32f, top + 24f, 28f, 24f)
+                FuelArtwork.resolve(s.fuelIndicator, p.day)?.bitmap?.let {
+                    icons.fit(this, it, 16, top.toInt() + 12, 32, 25, protect = s.fuelIndicator == 2)
+                }
             } else {
                 box(18f, top + 15f, 26f, 17f, color, 3f)
                 box(20f, top + 17f, 22f, 13f, p.body, 2f)
@@ -330,6 +335,7 @@ internal class InstrumentSafety {
         // 下电页面码与两路充电灯独立，不用 SOC 推算是否充满。
         fun lamp(x: Float, key: String, name: String) {
             val on = s.hasLamp(key)
+            if (on) PriorityRegions.mark(this, x - 6f, 43f, x + 94f, 65f)
             brush.color = if (on) p.green else p.track
             drawCircle(x, 54f, 5f, brush)
             label(name, x + 52f, 54f, 15f, 84f, if (on) p.green else p.sub)

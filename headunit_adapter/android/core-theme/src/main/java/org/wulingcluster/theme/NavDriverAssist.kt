@@ -52,8 +52,8 @@ object NavDriverAssist {
     }
 
     // 主车速读数右侧、中央导航左侧的空白带。固定两行，闪烁时设定值不移动。
-    internal const val LEFT = 315f
-    internal const val RIGHT = 369f
+    internal const val LEFT = 311f
+    internal const val RIGHT = 373f
     internal const val CX = (LEFT + RIGHT) * .5f
     internal const val SIZE = RIGHT - LEFT
     internal const val INDICATOR_Y = 213f

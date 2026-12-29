@@ -43,6 +43,9 @@ data class RenderStats(
     val confirmedHz: Float = 0f,
     val encodes: Int = 0,
     val qualityLimit: Int = 0,
+    val sentQuality: Int = 0,
+    /** Sent frame only. Positive = Q100 blocks, 0 = no protected areas, -1 = budget fallback. */
+    val protectedBlocks: Int = 0,
     val frameLimit: Int = 0,
     val delivery: org.wulingcluster.protocol.DeliveryLatency = org.wulingcluster.protocol.DeliveryLatency(),
 )

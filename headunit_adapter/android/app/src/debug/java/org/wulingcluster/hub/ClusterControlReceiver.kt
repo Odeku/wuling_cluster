@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.util.Log
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.concurrent.atomic.AtomicBoolean
 import org.wulingcluster.hub.nav.NavDemoFixtures
 import org.wulingcluster.hub.nav.NavDemoPreset
 
@@ -87,6 +90,34 @@ class ClusterControlReceiver : BroadcastReceiver() {
                 val msg = "SET_NAV_DEMO ok=true scenario=${preset.name} | $summary"
                 Log.i(TAG, msg)
                 if (isOrderedBroadcast) resultData = msg
+            }
+
+            ACTION_DUMP_SENT_JPEG -> {
+                // Fixed private cache file, no caller-supplied path or demo frame.
+                if (intent.hasExtra(LEGACY_EXTRA_OUT_PATH) || intent.hasExtra(EXTRA_FILE_NAME)) {
+                    if (isOrderedBroadcast) resultData = "DUMP_SENT_JPEG ok=false err=fixed_path_only"
+                    return
+                }
+                if (!dumpingJpeg.compareAndSet(false, true)) {
+                    if (isOrderedBroadcast) resultData = "DUMP_SENT_JPEG ok=false err=busy"
+                    return
+                }
+                val ordered = isOrderedBroadcast
+                val pending = goAsync()
+                Thread({
+                    try {
+                        val result = dumpSentJpeg(appContext)
+                        Log.i(TAG, result)
+                        if (ordered) pending.resultData = result
+                    } catch (e: Exception) {
+                        val msg = "DUMP_SENT_JPEG ok=false err=${e.javaClass.simpleName}"
+                        Log.w(TAG, msg)
+                        if (ordered) pending.resultData = msg
+                    } finally {
+                        dumpingJpeg.set(false)
+                        pending.finish()
+                    }
+                }, "ClusterDumpSentJpeg").start()
             }
 
             ACTION_DUMP_FRAME -> {
@@ -184,6 +215,23 @@ class ClusterControlReceiver : BroadcastReceiver() {
         }
     }
 
+    private fun dumpSentJpeg(context: Context): String {
+        val dir = context.cacheDir.toPath()
+        val target = dir.resolve("cluster_sent.jpg")
+        Files.deleteIfExists(target)
+        val sent = ClusterHubRuntime.compositor.captureLatestDeliveredJpeg()
+            ?: return "DUMP_SENT_JPEG ok=false err=no_active_full_frame"
+        val tmp = Files.createTempFile(dir, "cluster_sent_", ".tmp")
+        try {
+            Files.write(tmp, sent.bytes)
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            Files.deleteIfExists(tmp)
+        }
+        return "DUMP_SENT_JPEG ok=true session=${sent.session} quality=${sent.quality} " +
+            "bytes=${sent.bytes.size} q100Blocks=${sent.protectedBlocks} path=$target"
+    }
+
     private fun activeThemeNavCapability(): Pair<String, Boolean> {
         val activeTheme = ClusterHubRuntime.activeTheme.value
         val themeId = activeTheme?.manifest?.id ?: "-"
@@ -213,11 +261,13 @@ class ClusterControlReceiver : BroadcastReceiver() {
 
     companion object {
         private const val TAG = "ClusterControl"
+        private val dumpingJpeg = AtomicBoolean()
         const val ACTION_STATUS = "org.wulingcluster.hub.ACTION_STATUS"
         const val ACTION_SET_GATE = "org.wulingcluster.hub.ACTION_SET_GATE"
         const val ACTION_SET_PREVIEW_ALL_ICONS = "org.wulingcluster.hub.ACTION_SET_PREVIEW_ALL_ICONS"
         const val ACTION_SET_NAV_DEMO = "org.wulingcluster.hub.ACTION_SET_NAV_DEMO"
         const val ACTION_DUMP_FRAME = "org.wulingcluster.hub.ACTION_DUMP_FRAME"
+        const val ACTION_DUMP_SENT_JPEG = "org.wulingcluster.hub.ACTION_DUMP_SENT_JPEG"
 
         const val EXTRA_ENABLE = "enable"
         const val EXTRA_SPLASH = "splash"

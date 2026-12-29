@@ -197,12 +197,7 @@ class L31AuroraWingRenderer private constructor(private val splitBackdrop: Boole
                 hasNavigation = isNavVectorMode,
                 music = musicState,
             )
-            // S6 控制检修顶栏，不能让检修态遮掉实际故障。
-            val bayMode = if (stageMode == L31StageMode.S6 && L31AuroraWingLogic.hasAlert(state)) {
-                L31RightBayMode.ALERT_S5
-            } else {
-                L31AuroraWingLogic.resolveRightBayMode(stageMode, prefs, musicState, isNavVectorMode)
-            }
+            val bayMode = L31AuroraWingLogic.displayedBay(state, stageMode, prefs, musicState, isNavVectorMode)
 
             musicVisible = stageMode == L31StageMode.S2 || bayMode == L31RightBayMode.MUSIC
             canvas.bodyRegion(regions, L31Regions.centerFor(isNavVectorMode), bundle) {
@@ -227,11 +222,14 @@ class L31AuroraWingRenderer private constructor(private val splitBackdrop: Boole
             canvas.bodyRegion(regions, L31Regions.bay, bundle) {
                 val navMusic = isNavVectorMode && bayMode == L31RightBayMode.MUSIC && musicState != null
                 if (!navMusic) bayLyrics.reset()
+                val warning = L31AuroraWingLogic.hasAlert(state)
                 when (bayMode) {
-                    L31RightBayMode.ALERT_S5 -> drawTires(canvas, state, p.m5, alert = true)
+                    L31RightBayMode.ALERT_S5, L31RightBayMode.TPMS -> drawTires(canvas, state, p.m5, alert = warning)
                     L31RightBayMode.MUSIC -> drawMusicBayLocked(canvas, musicState, elapsedMs, frozen, bundle, navMusic)
-                    L31RightBayMode.TPMS -> drawTires(canvas, state, p.m5, alert = false)
                     L31RightBayMode.TRIP -> drawTripBayLocked(canvas, state, bundle)
+                }
+                if (warning && (bayMode == L31RightBayMode.TRIP || bayMode == L31RightBayMode.MUSIC)) {
+                    drawBayReminder(canvas, p.m5, L31AuroraWingLogic.isCritical(state))
                 }
                 navLyricsScrolling = navMusic && bayLyrics.isScrolling
             }
@@ -393,8 +391,7 @@ class L31AuroraWingRenderer private constructor(private val splitBackdrop: Boole
                     }
                     canvas.shade(12f, ruleY, 1256f, 1f, bundle.topRule)
                 }
-                // 复用 45 个灯位及其图标完整性检查；lampsOnly 时只画活跃灯图标，
-                // 不铺条底、不画未亮槽位、不画图标上方的强调色小横条。
+                // 复用 45 个灯位及其图标完整性检查，lampsOnly 时只画活跃灯图标。
                 drawSafetySlotsLocked(
                     canvas = canvas,
                     state = state,
@@ -461,8 +458,8 @@ class L31AuroraWingRenderer private constructor(private val splitBackdrop: Boole
             }
             if (navVector && p != null && NavDriverAssist.canShowLocalExample(state)) {
                 canvas.clipped(NavDriverAssist.LEFT, 180f, NavDriverAssist.RIGHT, 338f) {
-                    AssistArtwork.CRUISE.bitmap?.let { drawAssistBitmap(canvas, it, NavDriverAssist.INDICATOR_Y) }
-                    AssistArtwork.SET_BLUE.bitmap?.let { drawAssistBitmap(canvas, it, NavDriverAssist.SPEED_Y) }
+                    drawAssistBitmap(canvas, AssistArtwork.CRUISE, NavDriverAssist.INDICATOR_Y, p.day)
+                    drawAssistBitmap(canvas, AssistArtwork.SET_BLUE, NavDriverAssist.SPEED_Y, p.day)
                     canvas.label("--", NavDriverAssist.CX, NavDriverAssist.SPEED_Y + 6f, 23f, p.ink,
                         true, Paint.Align.CENTER)
                     canvas.label("示例", NavDriverAssist.CX, NavDriverAssist.LABEL_BASELINE,
@@ -530,8 +527,8 @@ class L31AuroraWingRenderer private constructor(private val splitBackdrop: Boole
                 slot = slot,
                 bmp = bmp,
                 active = visibleActive || localExample,
+                factoryPalette = iconProvider?.factoryPalette == true,
                 accent = accent,
-                showTopBar = !lampsOnly && visibleActive && topBarMode != L31TopBarMode.NORMAL_56,
                 isDay = isDay,
             )
         }
@@ -561,8 +558,8 @@ class L31AuroraWingRenderer private constructor(private val splitBackdrop: Boole
         slot: SafetyIconSlot,
         bmp: Bitmap?,
         active: Boolean,
+        factoryPalette: Boolean,
         accent: Int,
-        showTopBar: Boolean,
         isDay: Boolean,
     ) {
         val x = slot.x.toFloat()
@@ -570,29 +567,17 @@ class L31AuroraWingRenderer private constructor(private val splitBackdrop: Boole
         val w = slot.width.toFloat()
         val h = slot.height.toFloat()
 
-        if (active && showTopBar) {
-            scratch.fill.shader = null
-            scratch.fill.color = accent
-            canvas.drawRect(x + 2f, y - 4f, x + w - 2f, y - 2f, scratch.fill)
-        }
-
         if (isBitmapUsable(bmp)) {
-            val b = bmp!!
-            val scale = min(w / b.width.toFloat(), h / b.height.toFloat())
-            val dw = b.width * scale
-            val dh = b.height * scale
-            val dx = x + (w - dw) / 2f
-            val dy = y + (h - dh) / 2f
-            scratch.dstRectF.set(dx, dy, dx + dw, dy + dh)
-            val paint = when {
-                active && isDay && (slot.key == "hv_ready" || slot.key == "hv") -> scratch.dayReadyImgPaint
-                active -> scratch.bmpPaint
+            val dim = when {
+                active -> null
                 isDay -> scratch.dimImgDayPaint
                 else -> scratch.dimImgNightPaint
             }
-            canvas.drawBitmap(b, null, scratch.dstRectF, paint)
+            scratch.icons.lamp(canvas, bmp!!, slot.x, slot.y, slot.width, slot.height,
+                if (factoryPalette) accent else null, isDay, dim)
         } else {
             // 视觉兜底徽章（调用方仍会收到 ok=false 并触发安全让位）
+            PriorityRegions.mark(canvas, x, y, x + w, y + h)
             val r = min(5f, h * 0.22f)
             scratch.rectF.set(x + 1f, y + 2f, x + w - 1f, y + h - 2f)
             scratch.fill.shader = null
@@ -788,25 +773,27 @@ class L31AuroraWingRenderer private constructor(private val splitBackdrop: Boole
         if (indicator == null && ring == null) return
         val cx = NavDriverAssist.CX
         canvas.clipped(NavDriverAssist.LEFT, 180f, NavDriverAssist.RIGHT, 338f) {
-            indicator?.bitmap?.let { drawAssistBitmap(canvas, it, NavDriverAssist.INDICATOR_Y) }
+            if (indicator != null) drawAssistBitmap(canvas, indicator, NavDriverAssist.INDICATOR_Y, p.day)
             if (ring != null) {
-                ring.bitmap?.let { drawAssistBitmap(canvas, it, NavDriverAssist.SPEED_Y) }
+                drawAssistBitmap(canvas, ring, NavDriverAssist.SPEED_Y, p.day)
                 // “设定”与数字同时出现，避免将其与实速或地图限速混淆。
                 val speed = assist.setSpeedKmh ?: return@clipped
                 val value = cruiseSpeedLabel(speed.toLong())
                 setTextStyle(scratch.text, 23f, p.ink, true, Paint.Align.CENTER)
                 scratch.text.getTextBounds(value, 0, value.length, scratch.srcRect)
                 val baseline = NavDriverAssist.SPEED_Y - scratch.srcRect.exactCenterY() - 1f
+                PriorityRegions.mark(canvas, cx - 20f, baseline + scratch.srcRect.top,
+                    cx + 20f, baseline + scratch.srcRect.bottom)
+                PriorityRegions.mark(canvas, cx - 16f, NavDriverAssist.LABEL_BASELINE - 16f,
+                    cx + 16f, NavDriverAssist.LABEL_BASELINE + 5f)
                 canvas.label(value, cx, baseline, 23f, p.ink, true, Paint.Align.CENTER, 39f)
                 canvas.label("设定", cx, NavDriverAssist.LABEL_BASELINE, 15f, p.sub, align = Paint.Align.CENTER)
             }
         }
     }
 
-    private fun drawAssistBitmap(canvas: Canvas, bitmap: Bitmap, cy: Float) {
-        val halfHeight = NavDriverAssist.SIZE * .5f * bitmap.height / bitmap.width
-        scratch.dstRectF.set(NavDriverAssist.LEFT, cy - halfHeight, NavDriverAssist.RIGHT, cy + halfHeight)
-        canvas.drawBitmap(bitmap, null, scratch.dstRectF, scratch.bmpPaint)
+    private fun drawAssistBitmap(canvas: Canvas, art: AssistArtwork, cy: Float, day: Boolean) {
+        scratch.icons.assist(canvas, art, NavDriverAssist.CX.toInt(), cy.toInt(), day)
     }
 
     private fun drawPowerRail(canvas: Canvas, state: StandardVehicleState, bundle: PaletteBundle) {
@@ -874,9 +861,9 @@ class L31AuroraWingRenderer private constructor(private val splitBackdrop: Boole
             canvas.label("纯电续航", 1240f, 201f, 16f, p.sub, align = Paint.Align.RIGHT)
             return
         }
-        canvas.edge(937f, 121f, 15f, 11f, 2f, c, 1.6f)
-        canvas.box(952f, 124f, 2.5f, 5f, c, 1f)
-        canvas.box(939.5f, 123.5f, soc / 10f, 6f, c, .8f)
+        canvas.edge(936f, 120f, 20f, 14f, 2f, c, 2f)
+        canvas.box(957f, 124f, 3f, 6f, c, 1f)
+        canvas.box(939f, 123f, soc * .14f, 8f, c, 1f)
         val w = canvas.label(SPEED_TEXT[soc], 966f, 137f, if (soc == 100) 25f else 28f, valueColor, true, maxWidth = 49f)
         canvas.label("%", 969f + w, 136f, 15f, unitColor)
         canvas.energyBar(1032f, 126f, 112f, 6f, soc / 100f, rail, p)
@@ -885,8 +872,7 @@ class L31AuroraWingRenderer private constructor(private val splitBackdrop: Boole
         val fuel = state.fuelRangeKm.coerceAtLeast(0)
         val indicator = state.fuelIndicator
         FuelArtwork.resolve(indicator, p.day)?.bitmap?.let { image ->
-            scratch.dstRectF.set(933f, 152f, 958.6f, 172f)
-            canvas.drawBitmap(image, null, scratch.dstRectF, scratch.bmpPaint)
+            scratch.icons.fit(canvas, image, 931, 149, 32, 25, protect = indicator == 2)
         }
         val lowFuel = FuelGauge.low(state.fuelBars)
         canvas.label("燃油", 966f, 169f, 17f, if (lowFuel) p.red else p.sub)
@@ -1075,6 +1061,7 @@ class L31AuroraWingRenderer private constructor(private val splitBackdrop: Boole
             val left = if (i % 2 == 0) x + 4f else x + w - 13f
             val top = if (i < 2) y + 34f else y + 158f
             val al = L31AuroraWingLogic.isTireAbnormal(state, i)
+            if (al) PriorityRegions.mark(canvas, left - 1f, top - 1f, left + 10f, top + 35f)
             scratch.rectF.set(left, top, left + 9f, top + 34f)
             scratch.fill.shader = null
             scratch.fill.color = if (al) L31AuroraWingPalette.withAlpha(p.warning, 0.48f) else p.carWheel
@@ -1143,6 +1130,11 @@ class L31AuroraWingRenderer private constructor(private val splitBackdrop: Boole
             val top = if (i < 2) 152f else 294f
             val lineX = if (rightAlign) 556f else 700f
             val lineY = if (i < 2) 189f else 313f
+            if (al) {
+                val left = if (rightAlign) edgeX - 88f else lineX
+                val right = if (rightAlign) lineX + 24f else edgeX + 88f
+                PriorityRegions.mark(canvas, left, top, right, top + 73f)
+            }
             scratch.stroke.color = if (al) L31AuroraWingPalette.withAlpha(p.warning, 0.72f) else p.divider
             scratch.stroke.strokeWidth = if (al) 1.2f else 1f
             canvas.drawLine(lineX, lineY, lineX + 24f, lineY, scratch.stroke)
@@ -1273,9 +1265,9 @@ class L31AuroraWingRenderer private constructor(private val splitBackdrop: Boole
                 val cy = y + size * .5f
                 val scale = size / 66f
                 canvas.box(x, y, size.toFloat(), size.toFloat(), p.m5.slot)
-                scratch.stroke.color = alpha(p.m5.sub, .4f)
-                scratch.stroke.strokeWidth = .65f * scale
-                for (r in 26 downTo 8 step 3) canvas.drawCircle(cx, cy, r * scale, scratch.stroke)
+                scratch.stroke.color = alpha(p.m5.sub, .62f)
+                scratch.stroke.strokeWidth = maxOf(1.5f, 1.6f * scale)
+                for (r in 26 downTo 8 step 6) canvas.drawCircle(cx, cy, r * scale, scratch.stroke)
                 scratch.fill.color = p.m5.turn
                 canvas.drawCircle(cx, cy, 5f * scale, scratch.fill)
             }
@@ -1383,21 +1375,37 @@ class L31AuroraWingRenderer private constructor(private val splitBackdrop: Boole
         }
     }
 
+    /** 只占标题右侧，避开行程标题和下方的封面、歌名。手动翻页不清除仍在生效的告警。 */
+    private fun drawBayReminder(canvas: Canvas, p: M5Tokens, critical: Boolean) {
+        val color = if (critical) p.red else p.amber
+        val x = if (critical) 1036f else 1144f
+        PriorityRegions.mark(canvas, x - 13f, 231f, 1240f, 258f)
+        canvas.warning(x, 245f, color, p.day)
+        canvas.label(if (critical) "紧急故障 请靠边停车" else "胎压异常",
+            x + 18f, 252f, 18f, color, true, maxWidth = 1239f - x - 18f)
+    }
+
     private fun Canvas.warning(x: Float, y: Float, color: Int, day: Boolean) {
+        scratch.fill.shader = null
         scratch.miscPath.rewind()
-        scratch.miscPath.moveTo(x, y - 10f)
-        scratch.miscPath.lineTo(x + 10f, y + 8f)
-        scratch.miscPath.lineTo(x - 10f, y + 8f)
+        scratch.miscPath.moveTo(x, y - 12f)
+        scratch.miscPath.lineTo(x + 12f, y + 10f)
+        scratch.miscPath.lineTo(x - 12f, y + 10f)
         scratch.miscPath.close()
         scratch.fill.color = color
         drawPath(scratch.miscPath, scratch.fill)
-        label("!", x, y + 5f, 12f, if (day) Color.WHITE else 0xFF17191C.toInt(), true, Paint.Align.CENTER)
+        // 感叹号分两笔画，避免小字号字体的点与竖线糊成一条。
+        scratch.fill.color = if (day) Color.WHITE else 0xFF17191C.toInt()
+        drawRoundRect(x - 1.5f, y - 5f, x + 1.5f, y + 2f, 1f, 1f, scratch.fill)
+        drawCircle(x, y + 6f, 1.8f, scratch.fill)
     }
 
     private fun drawTires(canvas: Canvas, state: StandardVehicleState, p: M5Tokens, alert: Boolean) {
         if (alert) {
             val critical = L31AuroraWingLogic.isCritical(state)
             val color = if (critical) p.red else p.amber
+            PriorityRegions.mark(canvas, 936f, 230f, if (critical) 1104f else 1060f, 263f)
+            PriorityRegions.mark(canvas, 936f, 418f, 1148f, 440f)
             canvas.box(936f, 230f, 304f, 220f, alpha(color, .075f), 6f)
             canvas.box(936f, 230f, 304f, 2f, color)
             canvas.warning(948f, 249f, color, p.day)
@@ -1413,6 +1421,7 @@ class L31AuroraWingRenderer private constructor(private val splitBackdrop: Boole
             val x = if (i % 2 == 0) 936f else 1098f
             val y = if (alert) 284f + (i / 2) * 66f else 274f + (i / 2) * 88f
             val bad = L31AuroraWingLogic.isTireAbnormal(state, i)
+            if (bad) PriorityRegions.mark(canvas, x, y, x + 142f, y + 60f)
             if (alert) {
                 val fill = if (bad) alpha(p.amber, .14f) else alpha(p.mute, .06f)
                 canvas.box(x + .5f, y + .5f, 141f, 57f, fill, 5f)
@@ -1571,9 +1580,7 @@ class L31AuroraWingRenderer private constructor(private val splitBackdrop: Boole
         val text = Paint(Paint.ANTI_ALIAS_FLAG)
         val metrics = Paint.FontMetrics()
         val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        val dayReadyImgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-            colorFilter = PorterDuffColorFilter(0xFF0D9648.toInt(), PorterDuff.Mode.SRC_IN)
-        }
+        val icons = DashboardIcons()
         val dimImgNightPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
             colorFilter = PorterDuffColorFilter(0xFF8A929E.toInt(), PorterDuff.Mode.SRC_IN)
             alpha = 115
@@ -1587,7 +1594,6 @@ class L31AuroraWingRenderer private constructor(private val splitBackdrop: Boole
 
         val rectF = RectF()
         val fillRectF = RectF()
-        val dstRectF = RectF()
         val srcRect = Rect()
 
         val clipPath = Path()

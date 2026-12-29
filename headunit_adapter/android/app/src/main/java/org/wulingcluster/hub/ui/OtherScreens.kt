@@ -39,6 +39,8 @@ import androidx.compose.ui.unit.sp
 import org.wulingcluster.hub.ClusterHubRuntime
 import org.wulingcluster.protocol.TargetRegistry
 import org.wulingcluster.protocol.Xg10Protocol
+import org.wulingcluster.renderer.ClusterCompositorEngine
+import org.wulingcluster.renderer.JpegBudgetController
 import org.wulingcluster.sdk.VideoChannel
 
 @Composable
@@ -191,7 +193,9 @@ fun SettingsScreen() {
     val logs by ClusterHubRuntime.logs.collectAsState()
     val whitelist by ClusterHubRuntime.whitelistEnabled.collectAsState()
     val targetSelection by ClusterHubRuntime.targetSelection.collectAsState()
+    val auto = ClusterCompositorEngine.AUTO_JPEG_QUALITY
     var quality by remember { mutableIntStateOf(ClusterHubRuntime.compositor.jpegQuality) }
+    var manualQuality by remember { mutableIntStateOf(if (quality == auto) 78 else quality) }
     var targetFps by remember { mutableIntStateOf(ClusterHubRuntime.compositor.targetFps) }
 
     Column(
@@ -249,16 +253,33 @@ fun SettingsScreen() {
                         valueRange = 10f..30f,
                         colors = SliderDefaults.colors(thumbColor = BizColors.Accent, activeTrackColor = BizColors.Accent),
                     )
-                    KeyVal("Baseline JPEG 质量", "$quality")
-                    Slider(
-                        value = quality.toFloat(),
-                        onValueChange = {
-                            quality = it.toInt()
-                            ClusterHubRuntime.compositor.jpegQuality = quality
-                        },
-                        valueRange = 55f..92f,
-                        colors = SliderDefaults.colors(thumbColor = BizColors.Accent, activeTrackColor = BizColors.Accent),
-                    )
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            if (quality == auto) "灯区优先 100 · 其余自动"
+                            else "灯区优先 100 · 其余上限 $quality",
+                            color = BizColors.TextPrimary, fontSize = 13.sp,
+                        )
+                        BizOutlineButton(
+                            text = if (quality == auto) "手动调节" else "恢复自动",
+                            onClick = {
+                                quality = if (quality == auto) manualQuality else auto
+                                ClusterHubRuntime.compositor.jpegQuality = quality
+                            },
+                        )
+                    }
+                    if (quality != auto) {
+                        Slider(
+                            value = quality.toFloat(),
+                            onValueChange = {
+                                manualQuality = it.toInt()
+                                quality = manualQuality
+                                ClusterHubRuntime.compositor.jpegQuality = quality
+                            },
+                            valueRange = 55f..JpegBudgetController.MAX_QUALITY.toFloat(),
+                            colors = SliderDefaults.colors(thumbColor = BizColors.Accent, activeTrackColor = BizColors.Accent),
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -331,7 +352,13 @@ private fun RenderDiagnostics() {
                 "已等 ${confirmed.waitingMs} ms    上帧 ${confirmed.lastBytes} B    " +
                 "超时 ${confirmed.timeouts} 次    拒绝 ${confirmed.rejects} 次\n" +
                 "确认 ${"%.1f".format(java.util.Locale.ROOT, stats.confirmedHz)} fps    " +
-                "普通帧上限 ${stats.frameLimit} fps    质量上限 ${stats.qualityLimit}    本秒编码 ${stats.encodes} 次",
+                "普通帧上限 ${stats.frameLimit} fps    质量上限 ${stats.qualityLimit}    " +
+                "已发基础质量 ${stats.sentQuality.takeIf { it > 0 } ?: "—"}    " +
+                    when {
+                        stats.protectedBlocks > 0 -> "灯区 100（${stats.protectedBlocks} 块）"
+                        stats.protectedBlocks < 0 -> "灯区随整帧降级"
+                        else -> "灯区 —"
+                    } + "    本秒编码 ${stats.encodes} 次",
             color = BizColors.TextPrimary, fontSize = 14.sp,
         )
     }

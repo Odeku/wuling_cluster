@@ -3,9 +3,13 @@ package org.wulingcluster.renderer
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
 import android.os.SystemClock
 import android.view.Surface
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -40,6 +44,7 @@ import org.wulingcluster.theme.NavAssistDisplay
 import org.wulingcluster.theme.NavCarSignals
 import org.wulingcluster.theme.NavDriverAssist
 import org.wulingcluster.theme.NavRoadMessages
+import org.wulingcluster.theme.PriorityRegions
 import org.wulingcluster.theme.SafetyRenderResult
 import org.wulingcluster.theme.ThemeCanvasRenderer
 import org.wulingcluster.theme.ThemeMediaState
@@ -76,6 +81,7 @@ class ClusterCompositorEngine(
     private val latestBitmapLock = Any()
     private var latestBitmap: Bitmap? = null
     private var latestBitmapReady: Boolean = false
+    private val jpegCapture = AtomicReference<CompletableFuture<DeliveredJpegSnapshot?>?>()
 
     private val inputs = AtomicInteger()
     private val trimRequested = AtomicInteger()
@@ -96,10 +102,12 @@ class ClusterCompositorEngine(
             wake()
         }
 
+    /** AUTO_JPEG_QUALITY is resolved to an actual target before budgeting or encoding. */
     @Volatile
-    var jpegQuality: Int = 78
+    var jpegQuality: Int = AUTO_JPEG_QUALITY
         set(value) {
-            field = value.coerceIn(JpegBudgetController.MIN_QUALITY, JpegBudgetController.MAX_QUALITY)
+            field = if (value == AUTO_JPEG_QUALITY) value
+                else value.coerceIn(JpegBudgetController.MIN_QUALITY, JpegBudgetController.MAX_QUALITY)
             wake()
         }
 
@@ -373,6 +381,27 @@ class ClusterCompositorEngine(
             latestBitmap?.takeIf { !it.isRecycled }?.copy(Bitmap.Config.ARGB_8888, false)
         }
 
+    /** Debug receiver calls on a background thread. Only the compositor may read the reusable buffer. */
+    fun captureLatestDeliveredJpeg(): DeliveredJpegSnapshot? {
+        val owner = worker ?: return null
+        if (owner === Thread.currentThread() || mode != ClusterOutputMode.FULL_THEME ||
+            !adapter.currentLink().sessionReady
+        ) return null
+        val request = CompletableFuture<DeliveredJpegSnapshot?>()
+        if (!jpegCapture.compareAndSet(null, request)) return null
+        return try {
+            LockSupport.unpark(owner)
+            request.get(1, TimeUnit.SECONDS)?.takeIf { worker === owner }
+        } catch (_: TimeoutException) {
+            null
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
+        } finally {
+            jpegCapture.compareAndSet(request, null)
+        }
+    }
+
     @Synchronized
     fun start() {
         if (worker != null) return
@@ -545,6 +574,7 @@ class ClusterCompositorEngine(
         val bar: Boolean,
         val prefs: L31VisualPrefs,
         val receipt: VideoReceipt?,
+        val protectedBlocks: Int,
     )
 
     private inner class Worker {
@@ -553,6 +583,7 @@ class ClusterCompositorEngine(
         private inner class Pixels {
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
+            val priority = PriorityRegions()
             var encoder: FrameEncoder? = null
             var complete = true
 
@@ -570,6 +601,17 @@ class ClusterCompositorEngine(
 
         private var pixels: Pixels? = null
         private var idleAt = Long.MAX_VALUE
+
+        private inline fun paintFrame(buffer: Pixels, draw: () -> Unit) {
+            synchronized(latestBitmapLock) {
+                buffer.priority.begin(damage)
+                try {
+                    draw()
+                } finally {
+                    buffer.priority.end()
+                }
+            }
+        }
 
         private fun ensurePixels(): Pixels =
             pixels
@@ -623,6 +665,7 @@ class ClusterCompositorEngine(
 
         private var previousSurface: Surface? = null
         private val previewDst = Rect()
+        private val previewFilter = Paint(Paint.FILTER_BITMAP_FLAG)
         private val damage = DirtyRects(width, height)
         private val renderer = ThemeCanvasRenderer()
         private val stats = Performance(inputs, SystemClock.elapsedRealtime())
@@ -642,7 +685,7 @@ class ClusterCompositorEngine(
         private var lastEvaluated: VehicleSample? = null
         private var earliestFrame = 0L
         private var nextMotion = 0L
-        private val jpegBudgetController = JpegBudgetController(initialBaseQuality = jpegQuality)
+        private val jpegBudgetController = JpegBudgetController()
         private val placeholder = StandardVehicleState()
 
         private var live: LiveScene? = null
@@ -749,7 +792,9 @@ class ClusterCompositorEngine(
                         previousConfirmed = confirmation.total
                         val window = measured.copy(
                             delivery = adapter.latencySnapshot(), confirmation = confirmation,
-                            frameLimit = pacing.fps(targetFps), qualityLimit = pacing.quality(jpegQuality),
+                            frameLimit = pacing.fps(targetFps), qualityLimit = jpegBudgetController.currentBaseQuality(),
+                            sentQuality = deliveredJpeg.lastQuality,
+                            protectedBlocks = deliveredJpeg.protectedBlocks,
                             confirmedHz = confirmed * 1000f / measured.windowMs.coerceAtLeast(1),
                         )
                         stats.loadTier = load.observe(window)
@@ -1082,7 +1127,7 @@ class ClusterCompositorEngine(
                     buffer.encoder?.invalidate(damage)
 
                     // Full-frame themes use the same channel order as incremental themes.
-                    synchronized(latestBitmapLock) {
+                    paintFrame(buffer) {
                         if (regions == L31Regions.ALL) buffer.canvas.drawColor(Color.BLACK)
                         renderer.render(
                             canvas = buffer.canvas,
@@ -1290,7 +1335,7 @@ class ClusterCompositorEngine(
                             }
                             buffer.encoder?.invalidate(damage)
                             if (!damage.full) stats.partial++
-                            synchronized(latestBitmapLock) {
+                            paintFrame(buffer) {
                                 if (scene == null) {
                                     clearVideoBackground(buffer.canvas)
                                     drawn = videoManager.compositeOnto(buffer.canvas, snapshot, damage)
@@ -1519,7 +1564,9 @@ class ClusterCompositorEngine(
                         previewDst.set(0, 0, target.width, target.height)
                         synchronized(latestBitmapLock) {
                             if (buffer.bitmap.isRecycled) return false
-                            target.drawBitmap(buffer.bitmap, null, previewDst, null)
+                            // Filter only the downscaled local copy. A native preview stays pixel-exact.
+                            val nativeSize = target.width == buffer.bitmap.width && target.height == buffer.bitmap.height
+                            target.drawBitmap(buffer.bitmap, null, previewDst, if (nativeSize) null else previewFilter)
                         }
                         // Only the local Surface receives examples. Keep the captured bitmap untouched.
                         if (lampPreview != null) {
@@ -1613,11 +1660,11 @@ class ClusterCompositorEngine(
             }
             when (done.result) {
                 LatestFrameWriter.Result.SENT -> {
-                    ticket.receipt?.let { pacing.confirmed(ticket.session, it.elapsedMs) }
+                    ticket.receipt?.let { pacing.confirmed(ticket.session, it.elapsedMs, done.length, ticket.quality) }
                     val finished = now - ((System.nanoTime() - done.finishedNs).coerceAtLeast(0L) / 1_000_000L)
                     val current = delivery.completeFrame(
                         ticket.revision, latest, ticket.session, ticket.quality, finished,
-                        deliveredJpeg, done.bytes, done.length,
+                        deliveredJpeg, done.bytes, done.length, ticket.protectedBlocks,
                     )
                     if (current) nextRetryAllowedMs = 0L
                 }
@@ -1668,9 +1715,17 @@ class ClusterCompositorEngine(
                 invalidateOutput()
                 return now + 100L // ACK normally wakes us earlier
             }
+            // Validate the live session even on a static frame. Never encode or transmit for a dump.
+            jpegCapture.get()?.let { request ->
+                if (worker === thread && jpegCapture.compareAndSet(request, null)) {
+                    request.complete(if (fullOutput) deliveredJpeg.snapshot(session) else null)
+                }
+            }
             pacing.bind(if (paced) session else null)
             val requestedQuality = jpegQuality
-            val targetQuality = pacing.quality(requestedQuality)
+            val lightweight = paced && drawn.count == 0 && !wallpaper.hasVideo && load.tier == 0 &&
+                jpegBudgetController.currentConsecutiveFailures() == 0
+            val targetQuality = pacing.targetQuality(requestedQuality, lightweight)
             jpegBudgetController.syncBaseQuality(targetQuality)
             val scheduleQuality = jpegBudgetController.currentEffectiveQuality()
             var deliveredQuality = scheduleQuality
@@ -1697,7 +1752,8 @@ class ClusterCompositorEngine(
                         elapsedMsProvider = { (System.nanoTime() - frameStartNs) / 1_000_000L },
                         maxBytesExclusive = maxJpegBytesExclusive,
                         encodeOnce = { q ->
-                            val encoded = encoder.encode(window, q, stats, allowed, probe)
+                            val encoded = encoder.encode(window, q, stats, allowed, probe,
+                                buffer.priority, maxJpegBytesExclusive)
                             if (encoded) {
                                 convertFailed = false
                                 encoder.length
@@ -1719,6 +1775,7 @@ class ClusterCompositorEngine(
                     return nextRetryAllowedMs
                 }
                 deliveredQuality = encodeOutcome.qualityUsed
+                if (encoder.protectedBlocks < 0) jpegBudgetController.priorityOverflow(deliveredQuality)
                 if (!sourceValid(window, active)) {
                     invalidateOutput()
                     return SystemClock.elapsedRealtime() + 100L
@@ -1756,6 +1813,7 @@ class ClusterCompositorEngine(
                         page, encoder.restart, drawn, lastAssetInvalidationSeq, lastSafety, barEnabled,
                         checkNotNull(lastBoundL31Prefs),
                         if (paced) VideoReceipt { LockSupport.unpark(thread) } else null,
+                        encoder.protectedBlocks,
                     )
                     val queue = writer ?: LatestFrameWriter(::writeLatest) { LockSupport.unpark(thread) }
                         .also { writer = it }
@@ -1784,7 +1842,7 @@ class ClusterCompositorEngine(
             if (action == FrameSchedule.Action.FRAME) {
                 val encoder = pixels?.encoder
                 if (window.mode == ClusterOutputMode.FULL_THEME && drawn.jpeg == null && encoder != null && !encoder.restart)
-                    deliveredJpeg.record(session, deliveredQuality, encoder.bytes, encoder.length)
+                    deliveredJpeg.record(session, deliveredQuality, encoder.bytes, encoder.length, encoder.protectedBlocks)
                 else deliveredJpeg.clear()
             }
             delivery.delivered(session, deliveredQuality, SystemClock.elapsedRealtime())
@@ -1837,6 +1895,7 @@ class ClusterCompositorEngine(
     )
 
     companion object {
+        const val AUTO_JPEG_QUALITY = 0
         const val DEFAULT_SHOW_SAFETY_OVERLAY = false
         internal const val MAX_DYNAMIC_FPS = 30
         private const val MIN_DYNAMIC_INTERVAL_MS = 1000L / MAX_DYNAMIC_FPS

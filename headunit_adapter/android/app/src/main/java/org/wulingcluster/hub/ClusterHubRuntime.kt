@@ -67,6 +67,7 @@ class AssetClusterIconProvider(
     private val assets: AssetManager,
     private val dir: String = "f510s_icons",
 ) : ClusterIconProvider {
+    override val factoryPalette: Boolean get() = dir == "f510s_icons"
     private val cache = ConcurrentHashMap<String, Bitmap>()
     private val missing = ConcurrentHashMap.newKeySet<String>()
 
@@ -870,7 +871,8 @@ object ClusterHubRuntime {
                 "转向次数=${a.turnSamples} 转向P95=${a.turnP95Ms}ms 覆盖=${s.delivery.turnMissed} " +
                 "关键次数=${a.criticalSamples} 关键P95=${a.criticalP95Ms}ms " +
                 "在途=${a.outstanding} 等待=${a.waitingMs}ms 帧=${a.lastBytes}B " +
-                "帧率上限=${s.frameLimit} 质量上限=${s.qualityLimit} CPU=${s.cpuPercent.toInt()}% " +
+                "帧率上限=${s.frameLimit} 质量上限=${s.qualityLimit} 已发质量=${s.sentQuality} " +
+                "Q100块=${s.protectedBlocks} CPU=${s.cpuPercent.toInt()}% " +
                 "超时=${a.timeouts} 拒绝=${a.rejects} 失败=${s.delivery.sendFailures}"
             diagnostics.record(summary)
             android.util.Log.i("ClusterDiagnostics", summary)

@@ -345,8 +345,8 @@ internal class F510sNavWidgets(
         )
     }
     private val lamps = intArrayOf(0xFFFF404D.toInt(), 0xFFFFC45A.toInt(), 0xFF36E792.toInt())
-    private val lampGlow = Array(lamps.size) { glowPaint(lamps[it], 0.58f) }
-    private val highlight = glowPaint(0xFFFFFFFF.toInt(), 0.26f)
+    private val lampGlow = Array(lamps.size) { glowPaint(lamps[it], 0.32f) }
+    private val highlight = glowPaint(0xFFFFFFFF.toInt(), 0.16f)
     private val dayTmcGlow = glowPaint(0xFF128458.toInt(), 0.15f)
     private val nightTmcGlow = glowPaint(0xFF38BB8C.toInt(), 0.15f)
     private val limitBounds = Rect()
@@ -472,7 +472,10 @@ internal class F510sNavWidgets(
         try {
             // 以真实字形墨迹而非 advance 或整套字体的升降部居中。
             if (limitBounds.width() > maxWidth) canvas.scale(maxWidth / limitBounds.width(), 1f, cx, cy)
-            canvas.drawText(digits, cx - limitBounds.exactCenterX(), cy - limitBounds.exactCenterY(), paint)
+            // 40px 小牌的数字按整像素落笔，避免笔画边缘多一次亚像素混色。
+            val x = (cx - limitBounds.exactCenterX()).roundToInt().toFloat()
+            val baseline = (cy - limitBounds.exactCenterY()).roundToInt().toFloat()
+            canvas.drawText(digits, x, baseline, paint)
         } finally {
             canvas.restoreToCount(saved)
         }
@@ -504,8 +507,9 @@ internal class F510sNavWidgets(
             canvas.drawCircle(x, cy, Layout.SIGNAL_LAMP_RADIUS, ink(0xFF26323F.toInt()))
             canvas.drawCircle(x, cy, Layout.SIGNAL_LAMP_RADIUS, edge)
             if (i == active) {
-                glow(canvas, x, cy, 13f, 13f, lampGlow[i])
-                canvas.drawCircle(x, cy, 6.7f, ink(lamps[i]))
+                // 灯芯覆盖到 1px 灯圈内缘，外晕不跨出灯柱内框。
+                glow(canvas, x, cy, 10f, 10f, lampGlow[i])
+                canvas.drawCircle(x, cy, Layout.SIGNAL_LAMP_RADIUS - 0.5f, ink(lamps[i]))
                 glow(canvas, x - 1f, cy - 2f, Layout.SIGNAL_HIGHLIGHT_RADIUS, 5f, highlight)
             }
         }

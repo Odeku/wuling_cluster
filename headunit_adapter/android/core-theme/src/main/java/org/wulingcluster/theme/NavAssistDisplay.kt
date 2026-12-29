@@ -3,6 +3,9 @@ package org.wulingcluster.theme
 import org.wulingcluster.sdk.DriverAssistState
 import org.wulingcluster.sdk.StandardVehicleState
 
+/** 原车实线、虚线各有灰蓝黄红四种颜色。道路绘制和自制主题的显示条件共用此判断。 */
+internal fun isValidLaneLine(type: Int, color: Int) = type in 1..2 && color in 0..3
+
 /**
  * 官方导航只比较可见的辅助驾驶信号。各值沿用仪表编码，类型为 0 时颜色归零。
  * 与高德路线、道路动画和转向灯无关，避免用导航路径推断车辆的控制状态。
@@ -61,9 +64,9 @@ data class NavAssistDisplay(
 
             // 13 是明确的记忆领航退出弹窗。无信号时直接清空，不根据颜色变化推断退出。
             val memory = if (state.adasPopupId != 13 && a.memoryDriving in 1..2) a.memoryDriving else 0
-            val showLines = (a.workingIndicator in 3..5 || memory == 2) && !state.hasLamp("lam_off")
-            val left = if (showLines && a.leftLineType in 1..2 && a.leftLineColor in 0..3) a.leftLineType else 0
-            val right = if (showLines && a.rightLineType in 1..2 && a.rightLineColor in 0..3) a.rightLineType else 0
+            // 车道线只表示原车识别结果。左右分别取 pkt10[0x64] 的线型和颜色，辅助开关与领航状态独立显示。
+            val left = if (isValidLaneLine(a.leftLineType, a.leftLineColor)) a.leftLineType else 0
+            val right = if (isValidLaneLine(a.rightLineType, a.rightLineColor)) a.rightLineType else 0
             // 变道和告警都有独立信号。即使车道线不显示也不能丢弃。
             val change = if (a.laneChange in 1..2) a.laneChange else 0
             val departure = if (a.laneDeparture in 1..2) a.laneDeparture else 0

@@ -253,8 +253,8 @@ object InstrumentSignals {
         driver("lane_departure", "车道偏离提醒亮") { laneDeparture in 1..2 }
         driver("lane_left", "变道指示 · 左") { laneChange == 1 }
         driver("lane_right", "变道指示 · 右") { laneChange == 2 }
-        driver("left_line", "左车道线显示") { leftLineType in 1..2 }
-        driver("right_line", "右车道线显示") { rightLineType in 1..2 }
+        driver("left_line", "左车道线显示") { isValidLaneLine(leftLineType, leftLineColor) }
+        driver("right_line", "右车道线显示") { isValidLaneLine(rightLineType, rightLineColor) }
         driver("front_target", "有前方目标图标") { targetType in 1..7 }
         driver("memory_driving", "记忆领航图标显示") { memoryDriving in 1..2 }
         driver("traffic_red", "仪表信号灯 · 红") { trafficLight == 1 }

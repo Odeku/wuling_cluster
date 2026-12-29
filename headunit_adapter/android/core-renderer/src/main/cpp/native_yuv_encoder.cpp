@@ -2,10 +2,37 @@
 #include <android/bitmap.h>
 #include <cstdint>
 #include "nv21.h"
+#include "priority_jpeg.h"
+
+extern "C" JNIEXPORT jint JNICALL
+Java_org_wulingcluster_renderer_NativeYuvConverter_encodePriority(
+    JNIEnv* env, jobject, jbyteArray nv21, jbyteArray mask, jint quality,
+    jbyteArray output, jint capacity) {
+    constexpr int w = 1280, h = 480;
+    uint8_t regions[(w / 16) * (h / 16)];
+    if (!nv21 || !mask || !output || quality < 1 || quality > 100 ||
+        env->GetArrayLength(nv21) != w * h * 3 / 2 ||
+        env->GetArrayLength(mask) != static_cast<jsize>(sizeof(regions)) ||
+        capacity <= 0 || env->GetArrayLength(output) < capacity) return 0;
+    env->GetByteArrayRegion(mask, 0, sizeof(regions), reinterpret_cast<jbyte*>(regions));
+    if (env->ExceptionCheck()) return 0;
+
+    // Don't hold a GC critical section while running a complete DCT/entropy pass.
+    auto* source = env->GetByteArrayElements(nv21, nullptr);
+    if (!source) return 0;
+    auto* dest = env->GetByteArrayElements(output, nullptr);
+    size_t size = 0;
+    const bool ok = dest && encodePriorityJpeg(
+        reinterpret_cast<const uint8_t*>(source), w, h, regions, quality,
+        reinterpret_cast<uint8_t*>(dest), static_cast<size_t>(capacity), &size);
+    if (dest) env->ReleaseByteArrayElements(output, dest, ok ? 0 : JNI_ABORT);
+    env->ReleaseByteArrayElements(nv21, source, JNI_ABORT);
+    return ok && size <= static_cast<size_t>(capacity) ? static_cast<jint>(size) : 0;
+}
 
 /**
  * 零拷贝锁定 Android RGBA_8888 Bitmap 并直接转换矩形区域 (cropX, cropY, cropW, cropH) 为 NV21 (YUV420SP)。
- * 严格按 BT.601 满幅/标准系数生成 Y + 交错 VU 平面，配合系统 native libjpeg-turbo 输出 Baseline SOF0 4:2:0 JPEG。
+ * 使用 BT.601 限幅系数生成 Y 和交错 VU 平面。全屏主题可在混合彩色边缘单独抑制色度外溢。
  */
 extern "C" JNIEXPORT jboolean JNICALL
 Java_org_wulingcluster_renderer_NativeYuvConverter_bitmapRgbaToNv21(
@@ -19,7 +46,8 @@ Java_org_wulingcluster_renderer_NativeYuvConverter_bitmapRgbaToNv21(
     jbyteArray outNv21,
     jintArray damage,
     jint rectCount,
-    jbyteArray stripFlags
+    jbyteArray stripFlags,
+    jboolean protectColorEdges
 ) {
     AndroidBitmapInfo info;
     if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) {
@@ -74,10 +102,12 @@ Java_org_wulingcluster_renderer_NativeYuvConverter_bitmapRgbaToNv21(
 
     const auto* base = reinterpret_cast<const uint8_t*>(pixels);
     const uint32_t stride = info.stride;
-    if (stripFlags)
-        convertNv21<true>(base, stride, cropX, cropY, cropW, cropH, nv21, rects, rectCount, &changes);
-    else
-        convertNv21<false>(base, stride, cropX, cropY, cropW, cropH, nv21, rects, rectCount, nullptr);
+    // Select once per conversion, outside the inner 2x2 loop.
+    const auto convert = stripFlags
+        ? (protectColorEdges ? convertNv21<true, true> : convertNv21<true>)
+        : (protectColorEdges ? convertNv21<false, true> : convertNv21<false>);
+    convert(base, stride, cropX, cropY, cropW, cropH, nv21, rects, rectCount,
+            stripFlags ? &changes : nullptr);
 
     env->ReleasePrimitiveArrayCritical(outNv21, nv21, 0);
     AndroidBitmap_unlockPixels(env, bitmap);

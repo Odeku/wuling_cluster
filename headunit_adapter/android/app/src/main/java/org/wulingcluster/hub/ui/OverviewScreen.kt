@@ -24,9 +24,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.contentDescription
@@ -479,7 +482,7 @@ private fun OverviewScreen(
                 }
             }
             CompactChip(
-                if (fullWidthNavPreview) "退出全宽 1:1" else "全宽 1:1 仪表预览",
+                if (fullWidthNavPreview) "退出全宽" else "全宽仪表预览",
                 selected = fullWidthNavPreview,
             ) {
                 Hub.setFullWidthNavPreview(!fullWidthNavPreview)
@@ -818,17 +821,23 @@ private fun FullWidthNavPreviewContent(
     onDumpPng: () -> Unit,
     onExit: () -> Unit,
 ) {
+    var previewScale by remember(previewWidth, previewHeight) { mutableStateOf("") }
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
+        Modifier.fillMaxSize().padding(vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
             Modifier.weight(1f)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
                 .background(Color.Black)
-                .border(1.dp, BizColors.Border, RoundedCornerShape(14.dp)),
+                .onSizeChanged { bounds ->
+                    previewScale = if (bounds.width >= previewWidth && bounds.height >= previewHeight) {
+                        "原图 1:1"
+                    } else {
+                        "等比缩放"
+                    }
+                },
             contentAlignment = Alignment.Center,
         ) {
             NavPreview.Content {
@@ -837,11 +846,13 @@ private fun FullWidthNavPreviewContent(
                 } else if (waitingExternalVideo) {
                     Title("等待外部视频，收到新画面后自动恢复")
                 } else {
-                    LivePreview(previewWidth, previewHeight, fullResolution = true)
+                    key(previewWidth, previewHeight) {
+                        LivePreview(previewWidth, previewHeight, fullResolution = true)
+                    }
                 }
             }
         }
-        BizCard(Modifier.fillMaxWidth()) {
+        BizCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -851,6 +862,9 @@ private fun FullWidthNavPreviewContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (!linkVehicleBlocked && !waitingExternalVideo && previewScale.isNotEmpty()) {
+                        Text(previewScale, color = BizColors.Accent, fontSize = 13.sp)
+                    }
                     FullWidthNavSummary()
                 }
                 Row(
@@ -983,6 +997,10 @@ internal fun previewBufferSize(
     width: Int, height: Int, viewWidth: Int, viewHeight: Int, fullResolution: Boolean,
 ): Pair<Int, Int> {
     if (fullResolution) return width to height
+    // aspectRatio() already rounded the View to whole pixels. Avoid a second resize (801×300 → 800×300 → 801×300).
+    if (viewWidth in 1..width && viewHeight in 1..height &&
+        (viewWidth / (width.toFloat() / height)).roundToInt() == viewHeight
+    ) return viewWidth to viewHeight
     val scale = minOf(1.0, viewWidth.toDouble() / width, viewHeight.toDouble() / height)
     return (width * scale).roundToInt().coerceAtLeast(1) to (height * scale).roundToInt().coerceAtLeast(1)
 }
@@ -993,8 +1011,9 @@ private fun LivePreview(width: Int, height: Int, fullResolution: Boolean) {
     val nativeHeight = height
     AndroidView(
         modifier =
-            Modifier.aspectRatio(width.toFloat() / height)
-                .clip(RoundedCornerShape(18.dp))
+            with(LocalDensity.current) {
+                Modifier.sizeIn(maxWidth = width.toDp(), maxHeight = height.toDp())
+            }.aspectRatio(width.toFloat() / height)
                 .semantics { contentDescription = "车机合成预览" },
         factory = { context ->
             TextureView(context).apply {
@@ -1088,13 +1107,21 @@ internal fun ThemeImage(
                                 showAllIconsPreview = false
                             }.preview(Canvas(bmp), pkg, previewState, sampleVideo = sampleVideo,
                                 elapsedMs = now, navSnapshot = if (pkg.usesNavigationWidgets) ComponentSamples.nav(now) else null)
+                            // The library reuses this static bitmap at much smaller thumbnail sizes.
+                            if (!studioDemo) bmp.setHasMipMap(true)
                             bmp
                         }
                         .getOrNull()
                 }
         }
     Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
-        image?.let { Image(it.asImageBitmap(), pkg.manifest.name, Modifier.fillMaxSize()) }
+        image?.let {
+            Image(
+                it.asImageBitmap(), pkg.manifest.name, Modifier.fillMaxSize(),
+                contentScale = ContentScale.Inside,
+                filterQuality = FilterQuality.Medium,
+            )
+        }
     }
 }
 
@@ -1189,7 +1216,6 @@ private fun ThemeLibrary(back: () -> Unit, open: (ThemePackage, Boolean) -> Unit
                             sample,
                             Modifier.fillMaxWidth()
                                 .aspectRatio(8f / 3)
-                                .clip(RoundedCornerShape(10.dp))
                                 .clickable { chosen = pkg },
                         )
                         Title(m.name)

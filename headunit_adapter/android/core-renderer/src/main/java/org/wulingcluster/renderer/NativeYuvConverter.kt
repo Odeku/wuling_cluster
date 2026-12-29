@@ -12,6 +12,15 @@ object NativeYuvConverter {
      */
     external fun jpegMode(): Int
 
+    /** Baseline 4:2:0, Q100 for nonzero MCUs and the scheduled quality elsewhere. */
+    external fun encodePriority(
+        nv21: ByteArray,
+        mask: ByteArray,
+        quality: Int,
+        output: ByteArray,
+        capacity: Int,
+    ): Int
+
     /** metrics receives the candidate count, recompressed count and identical JPEG flag. */
     external fun encodeRestart(
         nv21: ByteArray,
@@ -44,5 +53,6 @@ object NativeYuvConverter {
         damage: IntArray? = null,
         rectCount: Int = 0,
         stripFlags: ByteArray? = null,
+        protectColorEdges: Boolean = false,
     ): Boolean
 }

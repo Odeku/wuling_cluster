@@ -46,9 +46,9 @@ internal class FrameSchedule {
      * newer frame is pending. Only the latest submission can satisfy pending work. */
     fun completeFrame(
         ticket: Long, latest: Boolean, session: Int, quality: Int, now: Long,
-        baseline: DeliveredJpeg, bytes: ByteArray, length: Int,
+        baseline: DeliveredJpeg, bytes: ByteArray, length: Int, protectedBlocks: Int = 0,
     ): Boolean {
-        baseline.record(session, quality, bytes, length)
+        baseline.record(session, quality, bytes, length, protectedBlocks)
         if (!latest || ticket != revision) return false
         delivered(session, quality, now)
         return true

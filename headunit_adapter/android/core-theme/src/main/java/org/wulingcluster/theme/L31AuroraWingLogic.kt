@@ -217,7 +217,7 @@ object L31AuroraWingLogic {
     val BAY_LYRIC_BASELINES_Y = floatArrayOf(383f, 426f)
     val S2_LYRIC_BASELINES_Y = floatArrayOf(313f, 348f, 381f)
 
-    private val CRITICAL_FAULT_KEYS = setOf(
+    private val CRITICAL_FAULT_KEYS = listOf(
         "thermal_runaway",
         "vehicle_fault",
         "insulated_fault",
@@ -248,6 +248,24 @@ object L31AuroraWingLogic {
 
     fun hasAlert(state: StandardVehicleState): Boolean =
         isCritical(state) || state.hasLamp("tire_pressure") || (0..3).any { isTireAbnormal(state, it) }
+
+    /** 低位为红制动、胎压总灯及各关键灯；从第 16 位开始每轮 9 位。仅用于识别新增告警。 */
+    fun panelAlerts(state: StandardVehicleState): Long {
+        var flags = if (state.brakeRedActive) 1L else 0L
+        if (state.hasLamp("tire_pressure")) flags = flags or 2L
+        for (i in CRITICAL_FAULT_KEYS.indices) {
+            if (state.hasLamp(CRITICAL_FAULT_KEYS[i])) flags = flags or (4L shl i)
+        }
+        for (wheel in 0..3) {
+            flags = flags or (state.tireWarningFlags(wheel).toLong() shl (16 + 9 * wheel))
+        }
+        return flags
+    }
+
+    /** 渲染与车况可能跨帧。即使仍拿到上帧的手动选页，也不能略过刚出现的故障。 */
+    private fun showAlertDetails(state: StandardVehicleState, prefs: L31VisualPrefs): Boolean =
+        if (prefs.manualPanelAlerts == 0L) hasAlert(state)
+        else (panelAlerts(state) and prefs.manualPanelAlerts.inv()) != 0L
 
     /** 判定媒体快照是否处于有效可呈现态（播放中或暂停中）。 */
     fun hasValidMedia(music: L31MusicRenderState?): Boolean {
@@ -280,7 +298,7 @@ object L31AuroraWingLogic {
         music: L31MusicRenderState?,
     ): L31StageMode {
         if (prefs.inspectAll45Lamps) return L31StageMode.S6
-        if (hasAlert(state)) {
+        if (showAlertDetails(state, prefs)) {
             return if (hasNavigation) L31StageMode.S5_NAV else L31StageMode.S5_FULL
         }
         val mediaValid = hasValidMedia(music)
@@ -300,7 +318,15 @@ object L31AuroraWingLogic {
             L31SubPanelMode.AUTO, L31SubPanelMode.TPMS -> L31RightBayMode.TPMS
         }
 
-    /** 根据舞台态与用户副舱偏好解析右翼下半区内容（S5 解除后纯函数自动恢复原副舱）。 */
+    /** 检修只改变顶栏，副舱仍按同一规则处理真实告警与手动选页。 */
+    internal fun displayedBay(
+        state: StandardVehicleState, stage: L31StageMode, prefs: L31VisualPrefs,
+        music: L31MusicRenderState?, hasNavigation: Boolean,
+    ): L31RightBayMode =
+        if (stage == L31StageMode.S6 && showAlertDetails(state, prefs)) L31RightBayMode.ALERT_S5
+        else resolveRightBayMode(stage, prefs, music, hasNavigation)
+
+    /** 根据舞台态与用户副舱偏好解析右翼下半区内容。 */
     fun resolveRightBayMode(
         stageMode: L31StageMode,
         prefs: L31VisualPrefs,
@@ -333,7 +359,7 @@ object L31AuroraWingLogic {
     ): Long {
         if (music == null || !hasValidMedia(music)) return Long.MIN_VALUE
         val stage = resolveStageMode(state, prefs, nav, music)
-        return if (stage == L31StageMode.S2 || resolveRightBayMode(stage, prefs, music, nav) == L31RightBayMode.MUSIC)
+        return if (stage == L31StageMode.S2 || displayedBay(state, stage, prefs, music, nav) == L31RightBayMode.MUSIC)
             music.stateVersion else Long.MIN_VALUE
     }
 

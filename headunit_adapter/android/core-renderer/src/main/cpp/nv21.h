@@ -15,6 +15,24 @@ struct StripChanges {
     uint8_t flags[count]{};
 };
 
+// NV21 shares one chroma sample across a 2x2 cell. At an isolated colored stroke
+// on a neutral background, attenuate that shared color without touching any Y.
+static inline int edgeLoss(int a, int b, int c, int d) {
+    const int lo = std::min(std::min(a, b), std::min(c, d));
+    const int hi = std::max(std::max(a, b), std::max(c, d));
+    if (lo > 24 || hi < 64) return 0;
+    const int avg = (a + b + c + d + 2) >> 2;
+    return std::clamp(2 * (hi + lo + 32 - 2 * avg), 0, 128);
+}
+
+static inline int colorSpan(int r, int g, int b) {
+    return std::max(std::max(r, g), b) - std::min(std::min(r, g), b);
+}
+
+static inline uint8_t blendNeutral(uint8_t c, int loss) {
+    return static_cast<uint8_t>((c * (256 - loss) + 128 * loss + 128) >> 8);
+}
+
 #if defined(__aarch64__)
 #include <arm_neon.h>
 
@@ -36,7 +54,29 @@ static inline uint8x8_t average2x2(uint8x16_t a, uint8x16_t b) {
     return vrshrn_n_u16(vpadalq_u8(vpaddlq_u8(a), b), 2);
 }
 
-template<bool compare>
+static inline uint8x16_t colorSpan16(const uint8x16x4_t& src) {
+    const auto high = vmaxq_u8(vmaxq_u8(src.val[0], src.val[1]), src.val[2]);
+    const auto low = vminq_u8(vminq_u8(src.val[0], src.val[1]), src.val[2]);
+    return vsubq_u8(high, low);
+}
+
+static inline uint8x8_t edgeLoss8(uint8x16_t a, uint8x16_t b) {
+    const auto low = vminq_u8(a, b);
+    const auto high = vmaxq_u8(a, b);
+    const auto lo = vpmin_u8(vget_low_u8(low), vget_high_u8(low));
+    const auto hi = vpmax_u8(vget_low_u8(high), vget_high_u8(high));
+    const auto mixed = vand_u8(vcle_u8(lo, vdup_n_u8(24)), vcge_u8(hi, vdup_n_u8(64)));
+    const auto sum = vaddq_u16(vaddl_u8(hi, lo), vdupq_n_u16(32));
+    const auto half = vqsubq_u16(sum, vshll_n_u8(average2x2(a, b), 1));
+    return vand_u8(mixed, vshl_n_u8(vmin_u8(vqmovn_u16(half), vdup_n_u8(64)), 1));
+}
+
+static inline uint8x8_t blendNeutral8(uint8x8_t c, uint8x8_t loss) {
+    const auto scaled = vmlsl_u8(vshlq_n_u16(vmovl_u8(c), 8), c, loss);
+    return vraddhn_u16(scaled, vshll_n_u8(loss, 7));
+}
+
+template<bool compare, bool protectColorEdges>
 static inline bool convert16(const uint8_t* top, const uint8_t* bottom,
                              uint8_t* y0, uint8_t* y1, uint8_t* vu) {
     const uint8x16x4_t a = vld4q_u8(top);
@@ -54,9 +94,14 @@ static inline bool convert16(const uint8_t* top, const uint8_t* bottom,
     uint16x8_t u = vmlal_u8(bias, blue, vdup_n_u8(112));
     u = vmlsl_u8(u, green, vdup_n_u8(74));
     u = vmlsl_u8(u, red, vdup_n_u8(38));
-    const uint8x8x2_t chroma = {{vrshrn_n_u16(v, 8), vrshrn_n_u16(u, 8)}};
-    const auto packed = vcombine_u8(vzip1_u8(chroma.val[0], chroma.val[1]),
-                                    vzip2_u8(chroma.val[0], chroma.val[1]));
+    auto cr = vrshrn_n_u16(v, 8);
+    auto cb = vrshrn_n_u16(u, 8);
+    if constexpr (protectColorEdges) {
+        const auto loss = edgeLoss8(colorSpan16(a), colorSpan16(b));
+        cr = blendNeutral8(cr, loss);
+        cb = blendNeutral8(cb, loss);
+    }
+    const auto packed = vcombine_u8(vzip1_u8(cr, cb), vzip2_u8(cr, cb));
     if constexpr (compare) {
         const auto diff = vorrq_u8(veorq_u8(vld1q_u8(y0), first), veorq_u8(vld1q_u8(y1), second));
         if (vmaxvq_u8(vorrq_u8(diff, veorq_u8(vld1q_u8(vu), packed))) == 0) return false;
@@ -74,7 +119,7 @@ static inline uint8_t clamp_u8(int v) {
 
 // One pass over the dirty pixels. The encoder and the system fallback share this
 // exact NV21 buffer. Rectangles are validated and aligned to chroma pairs by JNI.
-template<bool track>
+template<bool track, bool protectColorEdges = false>
 inline void convertNv21(const uint8_t* base, int stride, int cropX, int cropY,
                         int cropW, int cropH, uint8_t* nv21, const int32_t* rects,
                         int rectCount, StripChanges* changes) {
@@ -102,7 +147,7 @@ inline void convertNv21(const uint8_t* base, int stride, int cropX, int cropY,
                 if constexpr (track) {
                     if (*flag != 2) {
                         while (i + 16 <= endX) {
-                            const bool changed = convert16<true>(row0 + i * 4, row1 + i * 4,
+                            const bool changed = convert16<true, protectColorEdges>(row0 + i * 4, row1 + i * 4,
                                     yOut0 + i, yOut1 + i, vuOut + i);
                             i += 16;
                             if (changed) { *flag = 2; break; }
@@ -110,7 +155,8 @@ inline void convertNv21(const uint8_t* base, int stride, int cropX, int cropY,
                     }
                 }
                 for (; i + 16 <= endX; i += 16)
-                    convert16<false>(row0 + i * 4, row1 + i * 4, yOut0 + i, yOut1 + i, vuOut + i);
+                    convert16<false, protectColorEdges>(row0 + i * 4, row1 + i * 4,
+                                                       yOut0 + i, yOut1 + i, vuOut + i);
 #endif
                 for (; i < endX; i += 2) {
                     const uint8_t* p00 = row0 + i * 4;
@@ -130,8 +176,15 @@ inline void convertNv21(const uint8_t* base, int stride, int cropX, int cropY,
                     const int bAvg = (b00 + b01 + b10 + b11 + 2) >> 2;
                     const int v = ((112 * rAvg - 94 * gAvg - 18 * bAvg + 128) >> 8) + 128;
                     const int u = ((-38 * rAvg - 74 * gAvg + 112 * bAvg + 128) >> 8) + 128;
-                    const auto cr = clamp_u8(v);
-                    const auto cb = clamp_u8(u);
+                    auto cr = clamp_u8(v);
+                    auto cb = clamp_u8(u);
+                    if constexpr (protectColorEdges) {
+                        const int loss = edgeLoss(
+                            colorSpan(r00, g00, b00), colorSpan(r01, g01, b01),
+                            colorSpan(r10, g10, b10), colorSpan(r11, g11, b11));
+                        cr = blendNeutral(cr, loss);
+                        cb = blendNeutral(cb, loss);
+                    }
                     if constexpr (track) {
                         if (*flag != 2 && (a != yOut0[i] || b != yOut0[i+1] ||
                             c != yOut1[i] || d != yOut1[i+1] || cr != vuOut[i] || cb != vuOut[i+1]))

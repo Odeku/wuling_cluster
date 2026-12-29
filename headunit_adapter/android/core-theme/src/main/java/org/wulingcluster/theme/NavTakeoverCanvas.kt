@@ -22,23 +22,23 @@ internal class NavTakeoverCanvas {
         }
         val x = cx - 6f
         val y = cy
+        PriorityRegions.mark(canvas, cx - 31f, y - 25f, cx + 31f, y + 25f)
         brush.style = Paint.Style.FILL
         brush.color = p.chip
         canvas.drawRoundRect(cx - 29f, y - 23f, cx + 29f, y + 23f, 12f, 12f, brush)
         brush.color = color
         brush.style = Paint.Style.STROKE
+        // 整数中心配 4px 线宽，外框和轮辐都对齐像素，闪烁仍只作用在外框。
+        brush.strokeWidth = 4f
         if (urgent && NavAssistDisplay.blinkPhaseOn(elapsedMs)) {
-            brush.strokeWidth = 3f
             canvas.drawRoundRect(cx - 29f, y - 23f, cx + 29f, y + 23f, 12f, 12f, brush)
         }
-        brush.strokeWidth = 3.2f
         canvas.drawCircle(x, y, 15f, brush)
         canvas.drawLine(x - 14f, y - 2f, x + 14f, y - 2f, brush)
         canvas.drawLine(x, y, x, y + 14f, brush)
-        brush.strokeWidth = 4f
         canvas.drawLine(cx + 18f, y - 10f, cx + 18f, y + 2f, brush)
         brush.style = Paint.Style.FILL
         canvas.drawCircle(x, y, 5f, brush)
-        canvas.drawCircle(cx + 18f, y + 10f, 2.4f, brush)
+        canvas.drawCircle(cx + 18f, y + 10f, 3f, brush)
     }
 }

@@ -6,7 +6,7 @@ import org.wulingcluster.protocol.Xg10Protocol
  * 有时间预算的 JPEG 质量自适应控制器（纯 JVM 实现，无 Android 依赖）。
  *
  * 规则：
- * - 每帧按当前有效质量 [effectiveQuality]（初始/上限为目标质量，钳位 50..92）编码一次；
+ * - 每帧按当前有效质量 [effectiveQuality]（初始/上限为目标质量，钳位 50..95）编码一次；
  * - 支持按帧传入可选严格独占字节上限 [maxBytesExclusive]（默认 [DEFAULT_MAX_BYTES_EXCLUSIVE] 即 `<= 393_216`，
  *   导航矢量主题可传 `384_000` 保证严格 `< 384_000`）；
  * - 若首编结果达到或超出上限，仅当本帧已耗时 < [retryBudgetMs]（默认 28ms）且仍可降质时，
@@ -57,6 +57,13 @@ class JpegBudgetController(
     fun currentEffectiveQuality(): Int = effectiveQuality
 
     fun currentSafeStreak(): Int = safeStreak
+
+    /** A conventional fallback can fit even when the mixed-quality frame did not.
+     * Keep that valid frame, then make room for the lamps on the next update. */
+    internal fun priorityOverflow(qualityUsed: Int) {
+        effectiveQuality = minOf(effectiveQuality, (qualityUsed - dropStep).coerceAtLeast(minQuality))
+        safeStreak = 0
+    }
 
     fun currentConsecutiveFailures(): Int = consecutiveFailures
 
@@ -423,7 +430,7 @@ class JpegBudgetController(
 
     companion object {
         const val MIN_QUALITY = 50
-        const val MAX_QUALITY = 92
+        const val MAX_QUALITY = 95
         const val MIN_VALID_JPEG_BYTES = 16
         const val DEFAULT_MAX_BYTES_EXCLUSIVE = Xg10Protocol.MAX_JPEG_BYTES + 1
         const val DEFAULT_RETRY_BUDGET_MS = 28L

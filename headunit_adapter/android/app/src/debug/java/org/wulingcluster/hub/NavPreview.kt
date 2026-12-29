@@ -225,7 +225,7 @@ internal object NavPreview {
                     bitmap.asImageBitmap(),
                     "本地演示仪表预览",
                     Modifier.aspectRatio(aspectRatio),
-                    contentScale = ContentScale.Fit,
+                    contentScale = ContentScale.Inside,
                 )
             } else {
                 Text(

@@ -12,6 +12,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import org.wulingcluster.sdk.StandardVehicleState
 
@@ -210,7 +211,7 @@ private class GroundMark {
     }
 
     /** turnShapes：先按未投影的点集包围盒归一化，再做 72 单位画布上的光学补偿。 */
-    fun turn(out: Path, code: String, small: Boolean, sharp: Boolean = false) {
+    fun turn(out: Path, code: String, small: Boolean, sharp: Boolean = false, grid: Float = 0f) {
         val uTurn = code == "U"
         val source = if (uTurn) "S" else code
         count = 0
@@ -238,9 +239,11 @@ private class GroundMark {
         val dx = when (code) { "R" -> 4f; "U" -> -2f; else -> 0f }
         val dy = when (code) { "R", "U" -> 2.5f; "B" -> 1.5f; else -> 0f }
         val scale = 96f / 72f * if (small && code == "R") 1.12f else 1f
+        // 在目标像素网格上取整，再还原到 96 单位母版。斜转向保留原始斜率。
+        fun coordinate(v: Float) = if (grid > 0f) (v * grid / 96f).roundToInt() * 96f / grid else v
         for (i in 0 until count step 2) {
-            val x = 48f + (xy[i] + dx) * scale
-            val y = 48f + (xy[i + 1] + dy) * scale
+            val x = coordinate(48f + (xy[i] + dx) * scale)
+            val y = coordinate(48f + (xy[i + 1] + dy) * scale)
             if (i == 0) out.moveTo(x, y) else out.lineTo(x, y)
         }
         out.close()
@@ -341,6 +344,7 @@ class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
         val branch = Path()
         val branchFill = Path()
         val solid = Path()
+        var alternateSolid: Path? = null
     }
 
     private val turnMaster = GroundMark()
@@ -357,19 +361,26 @@ class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
             structuralBranch = glyph == NavTurnGlyph.PARKING || glyph == NavTurnGlyph.DESTINATION ||
                 glyph == NavTurnGlyph.TOLL_STATION,
         )
+        // 只有长直边的方向图需要第二套像素对齐轮廓。两种尺寸均在构造时生成。
+        fun orthogonal(code: String) {
+            turnMaster.turn(turn.solid, code, small, grid = if (small) 32f else 72f)
+            turn.alternateSolid = Path().also {
+                turnMaster.turn(it, code, small, grid = if (small) 24f else 68f)
+            }
+        }
         val path = turn.track
         val length = if (small) 29f else headLength
         val wing = if (small) 21f else headWing
         val end = if (small) 79f else 82f
         val diag = 0.70710677f
         when (glyph) {
-            NavTurnGlyph.STRAIGHT -> turnMaster.turn(turn.solid, "S", small)
-            NavTurnGlyph.LEFT, NavTurnGlyph.RIGHT -> turnMaster.turn(turn.solid, "R", small)
+            NavTurnGlyph.STRAIGHT -> orthogonal("S")
+            NavTurnGlyph.LEFT, NavTurnGlyph.RIGHT -> orthogonal("R")
             NavTurnGlyph.SLIGHT_LEFT, NavTurnGlyph.SLIGHT_RIGHT,
             NavTurnGlyph.KEEP_LEFT, NavTurnGlyph.KEEP_RIGHT,
             NavTurnGlyph.EXIT_LEFT, NavTurnGlyph.EXIT_RIGHT -> turnMaster.turn(turn.solid, "B", small)
             NavTurnGlyph.SHARP_LEFT, NavTurnGlyph.SHARP_RIGHT -> turnMaster.turn(turn.solid, "B", small, sharp = true)
-            NavTurnGlyph.U_TURN_LEFT, NavTurnGlyph.U_TURN_RIGHT -> turnMaster.turn(turn.solid, "U", small)
+            NavTurnGlyph.U_TURN_LEFT, NavTurnGlyph.U_TURN_RIGHT -> orthogonal("U")
             NavTurnGlyph.ROUNDABOUT -> {
                 val r = if (small) 27f else 25f
                 turn.branch.addCircle(43f, 50f, r, Path.Direction.CW)
@@ -630,6 +641,7 @@ class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
         turn.branch.transform(matrix)
         turn.branchFill.transform(matrix)
         turn.solid.transform(matrix)
+        turn.alternateSolid?.transform(matrix)
     }
 
     /** 传入图框中心及边长；主转向 72/68，随后 32，灯向 24 共用同一母版。 */
@@ -694,7 +706,8 @@ class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
         if (!turn.track.isEmpty) {
             canvas.drawPath(turn.track, pen(primaryColor, if (small) 13f else 9f * unitsPerPx))
         }
-        if (!turn.solid.isEmpty) canvas.drawPath(turn.solid, ink(primaryColor))
+        val solid = if (size == 24f || size == 68f) turn.alternateSolid ?: turn.solid else turn.solid
+        if (!solid.isEmpty) canvas.drawPath(solid, ink(primaryColor))
     }
 
     /** 兼容旧入口。30426 只参与上游可信度校验，不从折线推断方向或叠画路网。 */
@@ -998,23 +1011,27 @@ class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
         }
     }
 
-    // 原型 eventIcon 的所有坐标均相对图标中心，不在帧内解析路径。
+    // 24px 事件图标的横竖线按 2px 实线对齐像素边界。环内直接留空，避免叠画不透明底色。
     private val intervalIcon = Path().apply {
-        moveTo(-8f, 8f); lineTo(-8f, -5f); lineTo(8f, -5f); lineTo(8f, 8f)
-        moveTo(-5f, 1f); lineTo(5f, 1f)
-        moveTo(-3f, -1f); lineTo(-5f, 1f); lineTo(-3f, 3f)
-        moveTo(3f, -1f); lineTo(5f, 1f); lineTo(3f, 3f)
+        addCircle(-8f, -6f, 3f, Path.Direction.CW)
+        addCircle(8f, -6f, 3f, Path.Direction.CW)
+        moveTo(-5f, -6f); lineTo(5f, -6f)
+        moveTo(-8f, -3f); lineTo(-8f, 9f)
+        moveTo(8f, -3f); lineTo(8f, 9f)
+        moveTo(-5f, 3f); lineTo(5f, 3f)
+        moveTo(-2f, 0f); lineTo(-5f, 3f); lineTo(-2f, 6f)
+        moveTo(2f, 0f); lineTo(5f, 3f); lineTo(2f, 6f)
     }
     private val busIcon = Path().apply {
-        rect.set(-8f, -8f, 8f, 6f)
+        rect.set(-9f, -9f, 9f, 7f)
         addRoundRect(rect, 3f, 3f, Path.Direction.CW)
-        moveTo(-8f, 0f); lineTo(8f, 0f)
-        moveTo(-5f, 6f); lineTo(-5f, 8f)
-        moveTo(5f, 6f); lineTo(5f, 8f)
+        moveTo(-9f, -1f); lineTo(9f, -1f)
+        moveTo(-5f, 7f); lineTo(-5f, 9f)
+        moveTo(5f, 7f); lineTo(5f, 9f)
     }
     private val cameraIcon = Path().apply {
-        moveTo(-10f, -4f); lineTo(-5f, -4f); lineTo(-3f, -7f); lineTo(3f, -7f)
-        lineTo(5f, -4f); lineTo(10f, -4f); lineTo(10f, 6f); lineTo(-10f, 6f); close()
+        moveTo(-10f, -5f); lineTo(-5f, -5f); lineTo(-3f, -8f); lineTo(3f, -8f)
+        lineTo(5f, -5f); lineTo(10f, -5f); lineTo(10f, 8f); lineTo(-10f, 8f); close()
     }
     private val safetyTriangle = Path().apply {
         moveTo(0f, -11f); lineTo(12f, 10f); lineTo(-12f, 10f); close()
@@ -1023,13 +1040,23 @@ class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
         moveTo(0f, -10f); lineTo(11f, 9f); lineTo(-11f, 9f); close()
     }
     private val safetyBend = Path().apply {
-        moveTo(-2f, 6f); lineTo(-2f, 2f); quadTo(-2f, 0f, 1f, 0f); lineTo(4f, 0f)
-        moveTo(2f, -2f); lineTo(4f, 0f); lineTo(2f, 2f)
+        moveTo(-3f, 6f); lineTo(-3f, 3f); quadTo(-3f, 1f, -1f, 1f); lineTo(3f, 1f)
+        moveTo(1f, -1f); lineTo(3f, 1f); lineTo(1f, 3f)
+    }
+    private val safetyExclamation = Path().apply {
+        addRect(-1f, -3f, 1f, 3f, Path.Direction.CW)
+        addRect(-1f, 5f, 1f, 7f, Path.Direction.CW)
     }
     private val serviceIcon = Path().apply {
         moveTo(-9f, -2f); lineTo(0f, -8f); lineTo(9f, -2f)
         moveTo(-7f, -3f); lineTo(-7f, 7f); lineTo(7f, 7f); lineTo(7f, -3f)
         moveTo(-2f, 7f); lineTo(-2f, 0f); lineTo(2f, 0f); lineTo(2f, 7f)
+    }
+    private val parkingIcon = Path().apply {
+        rect.set(-8f, -8f, 8f, 8f)
+        addRoundRect(rect, 3f, 3f, Path.Direction.CW)
+        moveTo(-3f, 4f); lineTo(-3f, -4f); lineTo(1f, -4f)
+        cubicTo(5f, -4f, 5f, 1f, 1f, 1f); lineTo(-3f, 1f)
     }
     private val exitIcon = Path().apply {
         moveTo(-2f, -6f); lineTo(-7f, -6f); lineTo(-7f, 6f); lineTo(-2f, 6f)
@@ -1039,45 +1066,31 @@ class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
 
     fun drawCameraIcon(canvas: Canvas, kind: NavCameraKind, cx: Float, cy: Float, size: Float, color: Int) {
         canvas.inSymbol(cx, cy, size, 24f) {
+            val line = pen(color, 2f)
             when (kind) {
-                NavCameraKind.INTERVAL -> {
-                    canvas.drawPath(intervalIcon, pen(color, 1.8f))
-                    val chip = ink(style.p.m5.chip)
-                    canvas.drawCircle(-8f, -5f, 2.4f, chip)
-                    canvas.drawCircle(8f, -5f, 2.4f, chip)
-                    canvas.drawCircle(-8f, -5f, 2.4f, pen(color, 1.6f))
-                    canvas.drawCircle(8f, -5f, 2.4f, stroke)
-                }
+                NavCameraKind.INTERVAL -> canvas.drawPath(intervalIcon, line)
                 NavCameraKind.BUS_LANE -> {
-                    canvas.drawPath(busIcon, pen(color, 2f))
-                    canvas.drawCircle(-5f, 3f, 1.2f, ink(color))
-                    canvas.drawCircle(5f, 3f, 1.2f, fill)
+                    canvas.drawPath(busIcon, line)
+                    canvas.drawCircle(-5f, 3f, 1.5f, ink(color))
+                    canvas.drawCircle(5f, 3f, 1.5f, fill)
                 }
                 NavCameraKind.RED_LIGHT -> {
-                    rect.set(-9f, -9f, -2f, 9f)
-                    canvas.drawRoundRect(rect, 2f, 2f, pen(color, 1.7f))
-                    canvas.drawCircle(-5.5f, -5f, 1.25f, ink(color))
-                    canvas.drawCircle(-5.5f, 0f, 1.25f, fill)
-                    canvas.drawCircle(-5.5f, 5f, 1.25f, fill)
-                    rect.set(1f, -3f, 10f, 5f)
-                    canvas.drawRoundRect(rect, 1f, 1f, pen(color, 1.5f))
-                    canvas.drawCircle(5.5f, 1f, 2f, stroke)
-                    canvas.drawRect(3f, -5f, 7f, -3f, fill)
+                    rect.set(-10f, -10f, -2f, 10f)
+                    canvas.drawRoundRect(rect, 2f, 2f, line)
+                    canvas.drawCircle(-6f, -6f, 1.5f, ink(color))
+                    canvas.drawCircle(-6f, 0f, 1.5f, fill)
+                    canvas.drawCircle(-6f, 6f, 1.5f, fill)
+                    rect.set(1f, -4f, 11f, 6f)
+                    canvas.drawRoundRect(rect, 1f, 1f, line)
+                    canvas.drawCircle(6f, 1f, 2f, line)
+                    canvas.drawRect(4f, -7f, 8f, -4f, fill)
                 }
                 else -> {
-                    canvas.drawPath(cameraIcon, pen(color, 1.9f))
-                    canvas.drawCircle(0f, 1f, 3.1f, pen(color, 1.8f))
+                    canvas.drawPath(cameraIcon, line)
+                    canvas.drawCircle(0f, 1f, 4f, line)
                 }
             }
         }
-    }
-
-    private val symbolBounds = android.graphics.Rect()
-    private fun drawSymbolText(canvas: Canvas, value: String, centerY: Float, color: Int) {
-        text.color = color
-        text.textSize = 13f
-        text.getTextBounds(value, 0, value.length, symbolBounds)
-        canvas.drawText(value, 0f, centerY - symbolBounds.exactCenterY(), text)
     }
 
     @Suppress("UNUSED_PARAMETER")
@@ -1085,10 +1098,10 @@ class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
         val outline = 0xFF17191C.toInt()
         canvas.inSymbol(cx, cy, size, 24f) {
             canvas.drawPath(safetyTriangle, ink(0xFFFFD34E.toInt()))
-            canvas.drawPath(safetyBorder, pen(outline, 1.8f))
+            canvas.drawPath(safetyBorder, pen(outline, 2f))
             when (resolveSafetyKind(facilityType)) {
-                NavSafetyKind.BEND, NavSafetyKind.SERIES_BEND -> canvas.drawPath(safetyBend, pen(outline, 2.3f))
-                else -> drawSymbolText(canvas, "!", 3f, outline)
+                NavSafetyKind.BEND, NavSafetyKind.SERIES_BEND -> canvas.drawPath(safetyBend, pen(outline, 2f))
+                else -> canvas.drawPath(safetyExclamation, ink(outline))
             }
         }
     }
@@ -1096,13 +1109,8 @@ class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
     /** 使用协议分类而非演示页枚举序号；仅确认的停车区绘 P，其余使用中性服务设施。 */
     fun drawServiceIcon(canvas: Canvas, sapaType: Int, cx: Float, cy: Float, size: Float, color: Int) {
         canvas.inSymbol(cx, cy, size, 20f) {
-            if (resolveServiceKind(sapaType) == NavServiceKind.PARKING) {
-                rect.set(-8f, -8f, 8f, 8f)
-                canvas.drawRoundRect(rect, 3f, 3f, pen(color, 1.6f))
-                drawSymbolText(canvas, "P", 0f, color)
-            } else {
-                canvas.drawPath(serviceIcon, pen(color, 1.8f))
-            }
+            val icon = if (resolveServiceKind(sapaType) == NavServiceKind.PARKING) parkingIcon else serviceIcon
+            canvas.drawPath(icon, pen(color, 2f))
         }
     }
 
@@ -1130,7 +1138,7 @@ class F510sNavVectorAssets(private val style: F510sNavVisualStyle) {
 
     fun drawExit(canvas: Canvas, cx: Float, cy: Float, size: Float, color: Int) {
         canvas.inSymbol(cx, cy, size, 16f) {
-            canvas.drawPath(exitIcon, pen(color, 1.8f))
+            canvas.drawPath(exitIcon, pen(color, 2f))
         }
     }
 
