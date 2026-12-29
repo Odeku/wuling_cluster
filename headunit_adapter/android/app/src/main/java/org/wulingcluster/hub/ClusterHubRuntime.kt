@@ -20,6 +20,7 @@ import org.wulingcluster.theme.NavDirectionDiagnostics
 import org.wulingcluster.hub.music.online.OnlineMusicDataSource
 import org.wulingcluster.hub.music.online.OnlineMusicStatus
 import org.wulingcluster.hub.nav.AmapNavBridgeClient
+import org.wulingcluster.hub.nav.AmapProtocolVersion
 import org.wulingcluster.protocol.ClusterLinkSnapshot
 import org.wulingcluster.protocol.ClusterOutputMode
 import org.wulingcluster.protocol.ExternalVideoTcpServer
@@ -241,9 +242,13 @@ object ClusterHubRuntime {
     )
     val allowedPackages: StateFlow<Set<String>> = _allowedPackages.asStateFlow()
 
-    // 多固件车型档案（auto / F510S / F510C / ICV224_XG10）
+    // 多固件车型档案（auto / F510S / F510C / F410S / ICV224_XG10）
     private val _targetSelection = MutableStateFlow(TargetRegistry.AUTO)
     val targetSelection: StateFlow<String> = _targetSelection.asStateFlow()
+
+    // 高德车机版协议模式（auto / 9.1 / 9.5）
+    private val _amapProtocolMode = MutableStateFlow(AmapProtocolVersion.AUTO.id)
+    val amapProtocolMode: StateFlow<String> = _amapProtocolMode.asStateFlow()
 
     @Synchronized
     fun init(context: Context, device: PlatformAdapter = AndroidHeadUnit(context.applicationContext)) {
@@ -263,6 +268,7 @@ object ClusterHubRuntime {
         themeRepo = ThemeRepository(appContext, device.profile)
         platform = device
         _targetSelection.value = platform.targetSelection
+        _amapProtocolMode.value = AmapProtocolVersion.fromId(platform.amapProtocolMode).id
         val profile = platform.profile
 
         videoManager = ExternalVideoManager(profile.width, profile.height,
@@ -354,6 +360,7 @@ object ClusterHubRuntime {
             onLog = { level, msg ->
                 addLog(level, msg)
             },
+            initialProtocolVersion = AmapProtocolVersion.fromId(_amapProtocolMode.value),
         )
 
         compositor = ClusterCompositorEngine(profile.width, profile.height,
@@ -526,6 +533,25 @@ object ClusterHubRuntime {
         val label = TargetRegistry.byId(normalized)?.displayName ?: "自动识别（多固件）"
         addLog("ok", "车型档案切换：$label")
     }
+
+    /** 切换高德车机版协议版本（auto / 9.1 / 9.5），持久化并立即热更新导航客户端。 */
+    @Synchronized
+    fun setAmapProtocolMode(modeId: String) {
+        val mode = AmapProtocolVersion.fromId(modeId)
+        platform.selectAmapProtocolMode(mode.id)
+        _amapProtocolMode.value = mode.id
+        if (initialized) {
+            navBridgeClient.setProtocolVersionMode(mode)
+        }
+    }
+
+    fun amapVersionHint(): String =
+        if (initialized) {
+            val installed = navBridgeClient.detectedVersionName().ifBlank { "未检测到" }
+            "本机高德：$installed · 当前查询 versionName=${navBridgeClient.activeQueryVersionName()}"
+        } else {
+            "默认自动识别（9.1 / 9.5 双通道兼容）"
+        }
 
     fun exportThemeToExternal(themeId: String, staticCompatible: Boolean = false): File {
         val exportDir = appContext.getExternalFilesDir("exports") ?: File(appContext.filesDir, "exports")

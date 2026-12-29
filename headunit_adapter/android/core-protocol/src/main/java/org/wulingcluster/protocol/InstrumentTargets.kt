@@ -28,6 +28,13 @@ enum class InstrumentTarget(
         capsHint = "0xFF（V226 别人实车验证版）；旧候选 0x67/0x43 仅基础视频",
         notes = "星光 F510C：别人 V226(ic_V2.26) 实车验证基线，支持 10010+10011",
     ),
+    F410S(
+        id = "F410S",
+        displayName = "宝骏云海 F410S",
+        swTokens = listOf("F410S", "410S"),
+        capsHint = "0xFF（实车底包 410S00600HA0140002）",
+        notes = "宝骏云海 F410S（HV10410S）：10010+10011 双端口，实车确认 5 页循环",
+    ),
     ICV224_XG10(
         id = "ICV224_XG10",
         displayName = "五菱 ic_V2.24 XG10 候选",
@@ -78,7 +85,7 @@ object TargetRegistry {
         val conflict: Boolean = false,
     )
 
-    /** 仅按 pkt11 软件号识别；多个 token 时按枚举顺序（F510S→F510C→ICV224）。 */
+    /** 仅按 pkt11 软件号识别；多个 token 时按枚举顺序（F510S→F510C→F410S→ICV224）。 */
     fun detectBySw(swVersion: String): InstrumentTarget? {
         val sw = swVersion.trim().uppercase()
         if (sw.isEmpty()) return null
