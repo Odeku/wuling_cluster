@@ -21,7 +21,42 @@ import org.wulingcluster.sdk.NavConnectionState
 import kotlin.random.Random
 
 /**
- * 高德车机版 9.5 双通道接入客户端（AIDL JsonProtocolService + 标准广播）：
+ * 高德车机版协议版本选项（同时兼容 9.1 与 9.5 双通道）：
+ * - AUTO：按车机已安装的 `com.autonavi.amapauto` 版本自动选择（如 `9.1.0.600087` → `9.1.0`）；
+ * - V9_1 / V9_5：手动锁定查询报文中的 `versionName`。
+ */
+enum class AmapProtocolVersion(val id: String, val label: String) {
+    AUTO("auto", "自动识别"),
+    V9_1("9.1", "高德 9.1"),
+    V9_5("9.5", "高德 9.5");
+
+    companion object {
+        fun fromId(id: String?): AmapProtocolVersion =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: AUTO
+
+        internal fun resolveQueryVersionName(
+            mode: AmapProtocolVersion,
+            installedVersion: String?,
+        ): String = when (mode) {
+            V9_1 -> "9.1.0"
+            V9_5 -> "9.5.0"
+            AUTO -> {
+                val v = installedVersion?.trim().orEmpty()
+                when {
+                    v.startsWith("9.1") -> "9.1.0"
+                    v.startsWith("9.5") -> "9.5.0"
+                    else -> {
+                        val m = Regex("""^(\d+)\.(\d+)""").find(v)
+                        if (m != null) "${m.groupValues[1]}.${m.groupValues[2]}.0" else "9.5.0"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 高德车机版 9.1 / 9.5 双通道接入客户端（AIDL JsonProtocolService + 标准广播）：
  * - 独立 `lf_amap_nav_io` 线程执行 bindService/transact/unlinkToDeath；
  * - 独立 `lf_amap_nav_reducer` 线程单写运行 AmapNavStateReducer 与定时过期调度；
  * - connectionEpoch 隔离旧回调并对死亡/断连去重，重连指数退避 1/2/4/8/16/30s ±15% 抖动；
@@ -31,11 +66,15 @@ class AmapNavBridgeClient(
     context: Context,
     private val onSnapshotChanged: (ClusterNavSnapshot) -> Unit,
     private val onLog: (level: String, message: String) -> Unit = { _, _ -> },
+    initialProtocolVersion: AmapProtocolVersion = AmapProtocolVersion.AUTO,
 ) : ClusterNavDataSource {
 
     private val appContext = context.applicationContext
     private val author = appContext.packageName
     private val connLock = Any()
+
+    @Volatile private var protocolVersionMode: AmapProtocolVersion = initialProtocolVersion
+    @Volatile private var installedAmapVersion: String = detectInstalledVersion()
 
     @Volatile private var pump: NavReducerPump? = null
     internal val timings = NavTiming()
@@ -65,6 +104,28 @@ class AmapNavBridgeClient(
     }
 
     override fun snapshot(): ClusterNavSnapshot = cachedSnapshot
+
+    fun detectedVersionName(): String = installedAmapVersion
+
+    fun activeQueryVersionName(): String =
+        AmapProtocolVersion.resolveQueryVersionName(protocolVersionMode, installedAmapVersion)
+
+    fun setProtocolVersionMode(mode: AmapProtocolVersion) {
+        protocolVersionMode = mode
+        installedAmapVersion = detectInstalledVersion()
+        val active = activeQueryVersionName()
+        onLog(
+            "info",
+            "高德协议版本已切换为：${mode.label}（本机版本=${installedAmapVersion.ifBlank { "未检测到" }}，查询 versionName=$active）",
+        )
+        lastManualSyncElapsedMs = 0L
+        requestInitialSync()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun detectInstalledVersion(): String = runCatching {
+        appContext.packageManager.getPackageInfo(AMAP_PACKAGE, 0).versionName.orEmpty()
+    }.getOrDefault("")
 
     fun start() {
         val io: Handler
@@ -107,7 +168,8 @@ class AmapNavBridgeClient(
             registerBroadcastReceiverOnIo(session)
             attemptBindOnIo()
         }
-        onLog("info", "高德 9.5 双通道导航客户端已启动")
+        installedAmapVersion = detectInstalledVersion()
+        onLog("info", "高德双通道导航客户端已启动（模式=${protocolVersionMode.label}，本机=${installedAmapVersion.ifBlank { "未检测到" }}，查询=${activeQueryVersionName()}）")
     }
 
     fun stop() {
@@ -171,7 +233,7 @@ class AmapNavBridgeClient(
         oldIoThread?.quitSafely()
 
         oldReducerThread?.quitSafely()
-        onLog("info", "高德 9.5 双通道导航客户端已停止")
+        onLog("info", "高德双通道导航客户端已停止")
     }
 
     /** 主动触发一次轻查询；若未处于 READY 则立即复位退避并尝试重连。 */
@@ -417,7 +479,7 @@ class AmapNavBridgeClient(
         }
 
         postConnectionState(epoch, NavConnectionState.READY, aidlBound = true, lastError = "", bumpSourceEpoch = true)
-        onLog("ok", "高德 9.5 JsonProtocolService 注册成功 (epoch=$epoch)")
+        onLog("ok", "高德 JsonProtocolService 注册成功 (epoch=$epoch, query=${activeQueryVersionName()})")
 
         if (shouldAutoQuery) {
             sendInitialQueriesOnIo(binder, epoch)
@@ -450,7 +512,7 @@ class AmapNavBridgeClient(
         needResponse: Boolean,
         dataJson: String,
     ): String =
-        """{"protocolId":$protocolId,"versionName":"9.5.0","requestCode":"$requestCode","clientPackageName":"$author","needResponse":$needResponse,"data":$dataJson}"""
+        """{"protocolId":$protocolId,"versionName":"${activeQueryVersionName()}","requestCode":"$requestCode","clientPackageName":"$author","needResponse":$needResponse,"data":$dataJson}"""
 
     private fun transactSendRequest(binder: IBinder, author: String, json: String) {
         val data = Parcel.obtain()

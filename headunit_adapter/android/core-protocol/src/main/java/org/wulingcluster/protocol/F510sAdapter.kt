@@ -312,7 +312,9 @@ class F510sAdapter(
     ): Boolean = sendFrame(session, sample, jpegBytes, wantAck, length, restart, null)
 
     override fun supportsFrameConfirmation(sample: VehicleSample): Boolean =
-        sample.state.modelId == "F510C" || sample.state.modelId == "F510S"
+        sample.state.modelId == "F510C" ||
+            sample.state.modelId == "F510S" ||
+            sample.state.modelId == "F410S"
 
     override fun sendConfirmedFrame(
         session: Int, sample: VehicleSample, jpegBytes: ByteArray, length: Int,

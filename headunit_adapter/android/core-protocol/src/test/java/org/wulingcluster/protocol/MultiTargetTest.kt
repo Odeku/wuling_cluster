@@ -8,6 +8,8 @@ class MultiTargetTest {
         assertEquals(InstrumentTarget.F510S, TargetRegistry.detectBySw("F510S-SIM-V1"))
         assertEquals(InstrumentTarget.F510C, TargetRegistry.detectBySw("F510C-V226"))
         assertEquals(InstrumentTarget.F510C, TargetRegistry.detectBySw("510C00600HA0520006"))
+        assertEquals(InstrumentTarget.F410S, TargetRegistry.detectBySw("F410S-SIM-V1"))
+        assertEquals(InstrumentTarget.F410S, TargetRegistry.detectBySw("410S00600HA0140002"))
         assertEquals(InstrumentTarget.ICV224_XG10, TargetRegistry.detectBySw("ic_V2.24"))
         assertNull(TargetRegistry.detectBySw(""))
         assertNull(TargetRegistry.detectBySw("SOME-UNKNOWN"))
@@ -48,5 +50,15 @@ class MultiTargetTest {
             assertTrue(t.swTokens.isNotEmpty())
         }
         assertEquals(TargetRegistry.byId("f510c"), InstrumentTarget.F510C)
+        assertEquals(TargetRegistry.byId("f410s"), InstrumentTarget.F410S)
+    }
+
+    @Test fun f410sMatchesManualAndConflictsWithOtherModels() {
+        val ok = TargetRegistry.resolve("410S00600HA0140002", InstrumentTarget.F410S.id)
+        assertEquals(InstrumentTarget.F410S, ok.target)
+        assertFalse(ok.conflict)
+        val conflict = TargetRegistry.resolve("410S00600HA0140002", InstrumentTarget.F510S.id)
+        assertEquals(InstrumentTarget.F410S, conflict.target)
+        assertTrue(conflict.conflict)
     }
 }

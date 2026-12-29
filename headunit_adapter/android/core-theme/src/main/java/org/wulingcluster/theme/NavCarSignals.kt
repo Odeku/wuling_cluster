@@ -29,7 +29,7 @@ object NavCarSignals {
         LOW_BEAM or HIGH_BEAM or TURN_LEFT or TURN_RIGHT or POSITION or REAR_FOG or BRAKE or REVERSE
 
     fun visibleWord(modelId: String?, raw: Int): Int = when (modelId) {
-        "F510C", "F510S" -> raw and MASK
+        "F510C", "F510S", "F410S" -> raw and MASK
         else -> 0
     }
 }

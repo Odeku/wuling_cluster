@@ -82,7 +82,8 @@ data class DriverAssistState(
     }
 
     companion object {
-        fun supports(modelId: String) = modelId == "F510C" || modelId == "F510S"
+        fun supports(modelId: String) =
+            modelId == "F510C" || modelId == "F510S" || modelId == "F410S"
 
         // 只从原始整数恢复，旧快照、截断值或非法负数不能成为有效巡航状态。
         internal fun fromJson(obj: JSONObject?): DriverAssistState? {

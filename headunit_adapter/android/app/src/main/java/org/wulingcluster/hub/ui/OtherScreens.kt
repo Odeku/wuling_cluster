@@ -232,7 +232,25 @@ fun SettingsScreen() {
                     }
                     val activeTarget = TargetRegistry.byId(targetSelection)
                     Text(
-                        "当前档案：" + (activeTarget?.let { "${it.displayName} · ${it.notes} · caps ${it.capsHint}" } ?: "自动识别（按 pkt11 软件号切换 F510S/F510C/ICV224）"),
+                        "当前档案：" + (activeTarget?.let { "${it.displayName} · ${it.notes} · caps ${it.capsHint}" } ?: "自动识别（按 pkt11 软件号切换 F510S/F510C/F410S/ICV224）"),
+                        color = BizColors.TextSecondary,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    val amapMode by ClusterHubRuntime.amapProtocolMode.collectAsState()
+                    Text("高德协议版本（9.1 / 9.5 兼容）", color = BizColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        org.wulingcluster.hub.nav.AmapProtocolVersion.entries.forEach { v ->
+                            BizOutlineButton(
+                                text = v.label,
+                                active = amapMode == v.id,
+                                onClick = { ClusterHubRuntime.setAmapProtocolMode(v.id) },
+                            )
+                        }
+                    }
+                    Text(
+                        ClusterHubRuntime.amapVersionHint(),
                         color = BizColors.TextSecondary,
                         fontSize = 11.sp,
                         lineHeight = 16.sp,

@@ -14,6 +14,10 @@ interface PlatformAdapter {
     val targetSelection: String get() = TargetRegistry.AUTO
     fun selectTarget(id: String) {}
 
+    /** 高德车机版协议模式：auto / 9.1 / 9.5。 */
+    val amapProtocolMode: String get() = "auto"
+    fun selectAmapProtocolMode(mode: String) {}
+
     fun connect(listener: VehicleAdapterListener): VehicleAdapter
 
     fun folders(kind: String): List<File>
@@ -37,6 +41,17 @@ class AndroidHeadUnit(private val context: Context) : PlatformAdapter {
 
     override fun selectTarget(id: String) {
         targetSelection = id
+    }
+
+    override var amapProtocolMode: String
+        get() = prefs.getString("amap_protocol_version", "auto") ?: "auto"
+        set(value) {
+            val normalized = org.wulingcluster.hub.nav.AmapProtocolVersion.fromId(value).id
+            prefs.edit().putString("amap_protocol_version", normalized).apply()
+        }
+
+    override fun selectAmapProtocolMode(mode: String) {
+        amapProtocolMode = mode
     }
 
     // 主题页列表与原车实际翻页顺序独立，方向盘的分页顺序由协议层识别。
