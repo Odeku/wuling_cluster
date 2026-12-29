@@ -44,6 +44,7 @@
 | --- | --- | --- | --- | --- | --- |
 | 五菱星光 S | `F510S` | `V1.05` | `V1.16`（含 L1 显存截屏；另提供 `V1.15`） | [vehicles/f510s_starlight_s/prebuilt/](vehicles/f510s_starlight_s/prebuilt/) | 已实车验证 |
 | 五菱星光 | `F510C` | `V2.25` | `ic_V2.26` | [vehicles/f510c_starlight/prebuilt/](vehicles/f510c_starlight/prebuilt/) | 已实车验证 |
+| 宝骏云海 | `F410S` | `V1.09` | `V1.10`（含 L1 显存截屏） | [vehicles/f410s_yunhai/prebuilt/](vehicles/f410s_yunhai/prebuilt/) | 已实车验证 |
 
 ---
 
@@ -56,6 +57,7 @@
 3. **核对并获取固件包**：根据车型下载或取出对应的预编译升级包：
    - 星光 S（`F510S`）：`vehicles/f510s_starlight_s/prebuilt/F510S_vid10010_v116.zip`
    - 星光（`F510C`）：`vehicles/f510c_starlight/prebuilt/F510C_vid10010_ic_V2.26.zip`
+   - 宝骏云海（`F410S`）：`vehicles/f410s_yunhai/prebuilt/F410S_vid10010_v110.zip`
 
 ### 2. 刷入仪表固件
 
@@ -89,6 +91,7 @@ adb install -r WulingClusterHub.apk
 ```text
 wuling_cluster/
 ├── vehicles/                      # 车型仪表固件源码、预编译刷机包与回归测试
+│   ├── f410s_yunhai/              # 宝骏云海（F410S）V1.10 固件构建工程、预编译包与 Unicorn 仿真
 │   ├── f510c_starlight/           # 五菱星光（F510C）ic_V2.26 预编译包
 │   └── f510s_starlight_s/         # 五菱星光 S（F510S）V1.16 固件构建工程与 Unicorn 仿真
 ├── headunit_adapter/              # 车机端适配工程
