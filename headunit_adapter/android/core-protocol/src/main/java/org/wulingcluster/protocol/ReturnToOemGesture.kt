@@ -1,7 +1,7 @@
 package org.wulingcluster.protocol
 
 /**
- * 只补三页 F510C 的返回手势。普通分页仍由 InstrumentPageTracker 负责。
+ * 只补三页 F510C 的双向切换。普通分页仍由 InstrumentPageTracker 负责。
  * 0→1→2→0→1→2（或反向）已包含三页回绕，不能等普通分页学习满两圈再开始计数。
  * 与 VehicleFreshness 一样，由适配器锁保护。
  */
@@ -17,8 +17,12 @@ internal class ReturnToOemGesture {
     private var firedAtMs: Long? = null
 
     fun disconnect() {
-        previous = null
         extended = false
+        resetSequence()
+    }
+
+    fun resetSequence() {
+        previous = null
         count = 0
     }
 
@@ -28,18 +32,22 @@ internal class ReturnToOemGesture {
         info: AdapterDeviceInfo,
         fullSession: Int?,
         savedExtendedCycle: Boolean,
+        fromOem: Boolean = false,
     ): Boolean {
         val state = sample.state
         val page = state.curPage
         // 原车界面或启动阶段看到的扩展页也有效，不能在短暂超时、换档案或切主题后遗忘。
         if (savedExtendedCycle || page in 3..15) extended = true
-        if (extended || fullSession == null || fullSession == firedSession ||
-            !state.allowDisp || !state.animDone || state.dispMode != 2 || page !in 0..2 ||
+        val eligible = if (fromOem) {
+            fullSession == null && !state.allowDisp && state.dispMode == 0
+        } else {
+            fullSession != null && fullSession != firedSession && state.animDone && state.allowDisp && state.dispMode == 2
+        }
+        if (extended || !eligible || page !in 0..2 ||
             state.modelId != "F510C" || info.modelId != state.modelId ||
             (state.powertrainCode != 0 && state.powertrainCode != 1)
         ) {
-            previous = null
-            count = 0
+            resetSequence()
             return false
         }
 
@@ -75,7 +83,7 @@ internal class ReturnToOemGesture {
         if (count < ticks.size || ((state.uptimeMs - ticks[0]) and 0xffffffffL) > WINDOW_MS) return false
         firedSession = fullSession
         firedAtMs = sample.receivedAtMs
-        count = 0
+        resetSequence()
         return true
     }
 

@@ -14,6 +14,16 @@ internal class ProjectionPreferences(context: Context) {
         prefs.edit().putBoolean("restore_projection", enabled).putBoolean("restore_splash", splash).apply()
     }
 
+    val pagingAutoResume get() = prefs.getBoolean("paging_auto_resume", false)
+    val pagingGestureResume get() = prefs.getBoolean("paging_gesture_resume", true)
+
+    fun setPagingRecovery(autoResume: Boolean, gestureResume: Boolean) {
+        prefs.edit()
+            .putBoolean("paging_auto_resume", autoResume)
+            .putBoolean("paging_gesture_resume", gestureResume)
+            .apply()
+    }
+
     var outputMode: ClusterOutputMode
         get() {
             val saved = prefs.getString("output_mode", null)

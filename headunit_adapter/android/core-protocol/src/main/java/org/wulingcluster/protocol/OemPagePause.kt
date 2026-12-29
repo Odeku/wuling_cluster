@@ -1,22 +1,66 @@
 package org.wulingcluster.protocol
 
-/** 五连翻只临时查看原车页。计时使用主机单调时钟，重复上报相同页码不能延长停留。 */
-internal class OemPagePause {
+/** 仅记录本次上电的停留意愿，不能把断线当成新一次上电。 */
+data class OemHold(val instrument: String, val hostMs: Long, val instrumentMs: Long)
+
+interface OemHoldStore {
+    var hold: OemHold?
+}
+
+/** 只有长期停留的选择能跨进程，计时和按键计数均不跨连接。 */
+internal class OemPagePause(private val store: OemHoldStore? = null) {
     private var lastPage = -1
     private var resumeAt = Long.MAX_VALUE
     private var start: VehicleSample? = null
+    private var hold = store?.hold
     val active get() = start != null
+    val pendingHold get() = !active && hold != null
 
-    fun begin(sample: VehicleSample, now: Long) {
+    private fun save(value: OemHold?) {
+        if (hold == value) return
+        hold = value
+        store?.hold = value
+    }
+
+    private fun identity(sample: VehicleSample) = with(sample.state) { "$modelId/$powertrainCode/$swVersion" }
+
+    fun begin(sample: VehicleSample, now: Long, stay: Boolean = false) {
+        save(if (stay) OemHold(identity(sample), sample.receivedAtMs, sample.state.uptimeMs) else null)
         start = sample
         lastPage = -1
         resumeAt = Long.MAX_VALUE
         observe(sample, now)
     }
 
+    fun detach(resumeTimerOnReconnect: Boolean = false) {
+        // 已开启计时时，短断线后可以重新计时，但不能直接按上电设置抢回屏幕。
+        if (hold == null && resumeTimerOnReconnect) {
+            start?.let { hold = OemHold(identity(it), it.receivedAtMs, it.state.uptimeMs) }
+        }
+        start = null
+    }
+
+    fun reattach(sample: VehicleSample, now: Long, stay: Boolean): Boolean {
+        val saved = hold ?: return false
+        val elapsed = sample.receivedAtMs - saved.hostMs
+        // 车机与仪表的开机时间不必相同。比较经过的时长，允许仪表 32 位计数回绕。
+        val ticks = (sample.state.uptimeMs - saved.instrumentMs) and 0xffffffffL
+        if (identity(sample) != saved.instrument || elapsed < 0 || kotlin.math.abs(ticks - elapsed) > 10_000L) {
+            cancel()
+            return false
+        }
+        begin(sample, now, stay)
+        return true
+    }
+
     fun observe(sample: VehicleSample, now: Long) {
         val first = start ?: return
         val s = sample.state
+        if (sample.generation != first.generation && hold != null) {
+            // 车况超时后的首帧可能比看门狗先到。
+            reattach(sample, now, stay = true)
+            return
+        }
         if (sample.generation != first.generation || s.modelId != first.state.modelId ||
             s.swVersion != first.state.swVersion || s.powertrainCode != first.state.powertrainCode
         ) {
@@ -34,6 +78,7 @@ internal class OemPagePause {
 
     fun cancel() {
         start = null
+        save(null)
     }
 
     companion object {

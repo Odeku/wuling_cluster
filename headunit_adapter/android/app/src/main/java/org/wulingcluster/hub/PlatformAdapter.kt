@@ -3,6 +3,7 @@ package org.wulingcluster.hub
 import android.content.Context
 import android.os.Environment
 import android.os.storage.StorageManager
+import android.provider.Settings
 import java.io.File
 import org.wulingcluster.protocol.*
 import org.wulingcluster.theme.TargetProfile
@@ -77,6 +78,31 @@ class AndroidHeadUnit(private val context: Context) : PlatformAdapter {
                 override fun write(key: String, value: String) {
                     prefs.edit().putString(key, value).apply()
                 }
+            },
+            oemHoldStore = object : OemHoldStore {
+                // Android 和仪表一起重启时，两个相对时钟之差可能完全不变。
+                private val boot = try {
+                    Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
+                } catch (_: SecurityException) {
+                    -1
+                }
+
+                override var hold: OemHold?
+                    get() {
+                        if (prefs.getInt("oem_hold_boot", -1) != boot) return null
+                        val id = prefs.getString("oem_hold_instrument", null) ?: return null
+                        return OemHold(id, prefs.getLong("oem_hold_host_ms", -1), prefs.getLong("oem_hold_tick", -1))
+                    }
+                    set(value) {
+                        if (value == null) {
+                            prefs.edit().remove("oem_hold_boot").remove("oem_hold_instrument").remove("oem_hold_host_ms")
+                                .remove("oem_hold_tick").apply()
+                        } else {
+                            prefs.edit().putInt("oem_hold_boot", boot).putString("oem_hold_instrument", value.instrument)
+                                .putLong("oem_hold_host_ms", value.hostMs)
+                                .putLong("oem_hold_tick", value.instrumentMs).apply()
+                        }
+                    }
             },
         )
 

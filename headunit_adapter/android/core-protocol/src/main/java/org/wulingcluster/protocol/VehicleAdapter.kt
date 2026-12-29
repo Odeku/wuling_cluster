@@ -79,6 +79,8 @@ data class VehicleSample(
 }
 
 interface VehicleAdapter : ClusterDriver {
+    fun setPagingRecovery(autoResume: Boolean, gestureResume: Boolean) {}
+
     fun currentSample(): VehicleSample?
 
     fun latencySnapshot(): DeliveryLatency = DeliveryLatency()

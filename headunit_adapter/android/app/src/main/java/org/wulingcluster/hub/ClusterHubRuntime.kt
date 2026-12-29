@@ -205,6 +205,12 @@ object ClusterHubRuntime {
     private val _restoreSplash = MutableStateFlow(true)
     val restoreSplash: StateFlow<Boolean> = _restoreSplash.asStateFlow()
 
+    private val _pagingAutoResume = MutableStateFlow(false)
+    val pagingAutoResume = _pagingAutoResume.asStateFlow()
+
+    private val _pagingGestureResume = MutableStateFlow(true)
+    val pagingGestureResume = _pagingGestureResume.asStateFlow()
+
     private val _widgetsAboveVideo = MutableStateFlow(true)
     val widgetsAboveVideo = _widgetsAboveVideo.asStateFlow()
 
@@ -258,6 +264,8 @@ object ClusterHubRuntime {
         projectionPrefs = ProjectionPreferences(appContext)
         _persistEnabled.value = projectionPrefs.restoreProjection
         _restoreSplash.value = projectionPrefs.restoreSplash
+        _pagingAutoResume.value = projectionPrefs.pagingAutoResume
+        _pagingGestureResume.value = projectionPrefs.pagingGestureResume
         _outputMode.value = projectionPrefs.outputMode
         diagnostics = ClusterDiagnostics(appContext.filesDir)
         diagnostics.restore { entries ->
@@ -419,6 +427,7 @@ object ClusterHubRuntime {
         if (!initialized || started) return
         started = true
         adapter.setPersistEnabled(_persistEnabled.value, _restoreSplash.value)
+        adapter.setPagingRecovery(_pagingAutoResume.value, _pagingGestureResume.value)
         adapter.start()
         onlineMusicClient.start()
         reconcileNavBridge("start_services")
@@ -592,6 +601,17 @@ object ClusterHubRuntime {
         _persistEnabled.value = enabled
         _restoreSplash.value = splash
         adapter.setPersistEnabled(enabled, splash)
+    }
+
+    fun setPagingRecovery(
+        autoResume: Boolean = _pagingAutoResume.value,
+        gestureResume: Boolean = _pagingGestureResume.value,
+    ) {
+        if (!initialized) return
+        projectionPrefs.setPagingRecovery(autoResume, gestureResume)
+        _pagingAutoResume.value = autoResume
+        _pagingGestureResume.value = gestureResume
+        adapter.setPagingRecovery(autoResume, gestureResume)
     }
 
     fun setWidgetsAboveVideo(enabled: Boolean) {

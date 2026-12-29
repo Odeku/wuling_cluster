@@ -46,6 +46,7 @@ class F510sAdapter(
     /** 多固件车型档案：TargetRegistry.AUTO 或具体 InstrumentTarget.id（F510S/F510C/ICV224_XG10）。 */
     private val targetSelection: () -> String = { TargetRegistry.AUTO },
     pageCycleStore: PageCycleStore? = null,
+    oemHoldStore: OemHoldStore? = null,
 ) : VehicleAdapter {
 
     private val running = AtomicBoolean(false)
@@ -103,7 +104,9 @@ class F510sAdapter(
     private var previousSelection: String? = null
     private val pageTracker = InstrumentPageTracker(pageCycleStore)
     private val returnGesture = ReturnToOemGesture()
-    private val oemPause = OemPagePause()
+    private val oemPause = OemPagePause(oemHoldStore)
+    private var autoResumeAfterPaging = false
+    private var gestureResume = true
     private val controlPages = NativePageBurst()
     private val vehiclePages = NativePageBurst()
     private var disallowedUntil = Long.MIN_VALUE
@@ -159,9 +162,27 @@ class F510sAdapter(
     }
 
     @Synchronized
+    override fun setPagingRecovery(autoResume: Boolean, gestureResume: Boolean) {
+        if (this.gestureResume != gestureResume) {
+            this.gestureResume = gestureResume
+            returnGesture.resetSequence()
+            seedOemPage()
+        }
+        if (autoResumeAfterPaging == autoResume) return
+        autoResumeAfterPaging = autoResume
+        // 停在原车页时打开计时，从设置生效时重新给足 5 秒。
+        if (oemPause.active) currentSample()?.let { oemPause.begin(it, elapsedMs(), stay = !autoResume) }
+    }
+
+    @Synchronized
     override fun requestGate(enable: Boolean, playSplash: Boolean) {
         // 明确操作投屏开关时，之前的五连翻计时不再有效。
         oemPause.cancel()
+        sendGateRequest(enable, playSplash)
+    }
+
+    private fun sendGateRequest(enable: Boolean, playSplash: Boolean) {
+        returnGesture.resetSequence()
         resetPageBursts()
         desiredGateOn = enable
         if (enable && currentSample() == null) {
@@ -188,6 +209,18 @@ class F510sAdapter(
     @Synchronized
     private fun restoreGateIfNeeded() {
         val link = linkRef.get()
+        if (oemPause.pendingHold) {
+            if (!link.port10010Connected || !link.animDone || !link.vehicleFresh) return
+            val sample = currentSample() ?: return
+            if (oemPause.reattach(sample, elapsedMs(), stay = !autoResumeAfterPaging)) {
+                if (link.allowDisp && gestureResume) oemPause.cancel()
+                else {
+                    desiredGateOn = false
+                    if (link.allowDisp && !gateSplashInFlight) sendGateRequest(false, false)
+                }
+            }
+        }
+        if (oemPause.active) return
         if (
             link.port10010Connected &&
                 link.animDone &&
@@ -204,9 +237,9 @@ class F510sAdapter(
     }
 
     private fun resetControl() {
-        // 临时查看原车期间断线，下次连接仍按原来的上电恢复偏好处理。
         if (oemPause.active) desiredGateOn = true
-        oemPause.cancel()
+        oemPause.detach(resumeTimerOnReconnect = persistGateEnabled)
+        returnGesture.resetSequence()
         resetPageBursts()
         videoGate.reset()
         startRequest = null
@@ -223,7 +256,8 @@ class F510sAdapter(
     override fun prepareSession(window: VideoWindow, sample: VehicleSample): Int? {
         val link = linkRef.get()
         if (
-            !link.port10010Connected ||
+            oemPause.active || oemPause.pendingHold ||
+                !link.port10010Connected ||
                 !link.allowDisp ||
                 !link.animDone ||
                 gateSplashInFlight ||
@@ -441,7 +475,7 @@ class F510sAdapter(
         if (linkRef.get().vehicleFresh && telemetry.current(now) == null) {
             invalidateVehicle("车况更新超时")
         }
-        if (oemPause.active) resumeAfterPaging(now)
+        if (autoResumeAfterPaging && oemPause.active) resumeAfterPaging(now)
         expireVideo(now)
         val pending = stopRequest ?: startRequest
         // 开关可能伴随欢迎画面，给足时间。持续收到心跳但缺少开关回执时也不能永久卡住。
@@ -459,8 +493,8 @@ class F510sAdapter(
         val wasFresh = linkRef.get().vehicleFresh
         if (disconnect) returnGesture.disconnect()
         if (oemPause.active) {
-            oemPause.cancel()
-            // 旧会话的计时不能跨断线。新连接按原有上电偏好处理。
+            oemPause.detach(resumeTimerOnReconnect = persistGateEnabled)
+            // 新连接先核对原车停留记录，再决定是否按上电偏好恢复。
             if (gateRequest == null) {
                 desiredGateOn = true
                 gateRestoreSentThisConn = false
@@ -598,8 +632,9 @@ class F510sAdapter(
                     if (connEpoch10010.get() != epoch) return
                     when (frame.msgType) {
                         Xg10Protocol.MSG_HELLO_TELEMETRY ->
-                            Xg10Protocol.parseTelemetry(frame.payload)?.let { t ->
+                            Xg10Protocol.parseTelemetry(frame.payload)?.let { reported ->
                                 val prev = linkRef.get()
+                                val t = filterNativeResume(reported, prev)
                                 observeNativePaging(t, prev)
                                 if (
                                     seenFirstTelemThisConn &&
@@ -607,7 +642,7 @@ class F510sAdapter(
                                         t.animDone &&
                                         t.allowDisp != prev.allowDisp
                                 ) {
-                                    if (t.allowDisp) oemPause.cancel()
+                                    if (t.allowDisp && !oemPause.pendingHold) oemPause.cancel()
                                     desiredGateOn = t.allowDisp
                                 }
                                 // PING also succeeds on an idle cluster. Its HELLO is authoritative
@@ -643,6 +678,7 @@ class F510sAdapter(
                                     )
                                 }
                                 restoreGateIfNeeded()
+                                if (!prev.animDone && t.animDone) seedOemPage()
                             }
                         Xg10Protocol.MSG_DEVICE_INFO -> {
                             // 可选扩展包：UTF-8 JSON
@@ -715,8 +751,10 @@ class F510sAdapter(
                 if (gateRequest?.seq != seq) return
                 gateRequest = null
                 gateSplashInFlight = false
-                if (ok) updateLink { it.copy(allowDisp = desiredGateOn) }
-                else {
+                if (ok) {
+                    updateLink { it.copy(allowDisp = desiredGateOn) }
+                    if (!desiredGateOn) seedOemPage()
+                } else {
                     if (oemPause.active) {
                         oemPause.cancel()
                         desiredGateOn = linkRef.get().allowDisp
@@ -728,6 +766,7 @@ class F510sAdapter(
                 if (stopRequest?.seq != seq) return
                 stopRequest = null
                 if (!ok) runCatching { sock10010?.close() }
+                else seedOemPage()
             }
             Xg10Protocol.MSG_START_SESSION -> {
                 if (startRequest?.seq != seq) return
@@ -813,12 +852,25 @@ class F510sAdapter(
         vehiclePages.reset()
     }
 
+    private fun supportsNativePaging(model: String) =
+        model == "F510S" || model == "F510C" || model == "F410S"
+
+    /** 五页固件自行切换许可。禁用反向手势时不向合成器放行这一帧，也不取消原有计时。 */
+    private fun filterNativeResume(t: Xg10Protocol.Telemetry, prev: ClusterLinkSnapshot): Xg10Protocol.Telemetry {
+        if (!t.allowDisp || prev.allowDisp || !seenFirstTelemThisConn || !t.animDone ||
+            gestureResume || !supportsNativePaging(prev.deviceInfo.modelId) || oemPause.pendingHold ||
+            (desiredGateOn && (gateSplashInFlight || persistGateEnabled))
+        ) return t
+        if (!gateSplashInFlight) sendGateRequest(false, false)
+        return t.copy(allowDisp = false)
+    }
+
     /** 原生五页固件自行关门。只对实际手势安排恢复，绝不把普通关门当成翻页。 */
     private fun observeNativePaging(t: Xg10Protocol.Telemetry, prev: ClusterLinkSnapshot) {
         val full = prev.sessionReady && window?.mode == ClusterOutputMode.FULL_THEME
         if (!t.animDone || (!full && elapsedMs() > disallowedUntil) ||
             gateSplashInFlight || !seenFirstTelemThisConn || !prev.allowDisp || !prev.vehicleFresh ||
-            !prev.port10011Connected || (prev.deviceInfo.modelId != "F510C" && prev.deviceInfo.modelId != "F510S")
+            !prev.port10011Connected || !supportsNativePaging(prev.deviceInfo.modelId)
         ) return
         controlPages.observe(t.curPage, t.uptimeMs)
         if (t.allowDisp) return
@@ -830,8 +882,9 @@ class F510sAdapter(
     }
 
     private fun beginOemPause(sample: VehicleSample) {
-        oemPause.begin(sample, elapsedMs())
-        listener.onProtocolLog("info", "${sample.state.modelId} 五连翻临时查看原车，停止翻页 5 秒后恢复主题")
+        oemPause.begin(sample, elapsedMs(), stay = !autoResumeAfterPaging)
+        val message = if (autoResumeAfterPaging) "停止翻页 5 秒后恢复主题" else "保持原车界面"
+        listener.onProtocolLog("info", "${sample.state.modelId} 五连翻返回原车，$message")
     }
 
     private fun resumeAfterPaging(now: Long) {
@@ -847,12 +900,32 @@ class F510sAdapter(
         listener.onProtocolLog("info", "五连翻停留结束，申请恢复主题投屏")
     }
 
-    private fun fullThemeSession(): Int? {
+    // 原车车况可能先于关闭回执。以已知页码为起点，避免第一下只被当作基线。
+    private fun seedOemPage() {
+        if (!gestureResume || linkRef.get().allowDisp || gateSplashInFlight || stopRequest != null) return
+        val sample = currentSample() ?: return
+        if (sample.state.allowDisp || sample.state.dispMode != 0) return
+        returnGesture.resetSequence()
+        observeThreePageGesture(sample)
+    }
+
+    private fun observeThreePageGesture(sample: VehicleSample) {
         val link = linkRef.get()
-        return activeSession?.takeIf {
+        val session = activeSession?.takeIf {
             window?.mode == ClusterOutputMode.FULL_THEME && !gateSplashInFlight &&
                 link.port10010Connected && link.port10011Connected && link.sessionReady &&
                 link.vehicleFresh && link.animDone && link.allowDisp && link.dispMode == 2
+        }
+        val fromOem = gestureResume && !link.allowDisp && !link.sessionReady && link.animDone &&
+            link.port10010Connected && link.port10011Connected && link.vehicleFresh &&
+            !gateSplashInFlight && startRequest == null && stopRequest == null
+        if (!returnGesture.observe(sample, link.deviceInfo, session, pageTracker.hasSavedExtendedCycle, fromOem)) return
+        if (fromOem) {
+            requestGate(true, playSplash = false)
+            listener.onProtocolLog("info", "原车界面五连翻，申请恢复主题投屏")
+        } else {
+            requestGate(false, playSplash = false)
+            if (gateRequest != null) beginOemPause(sample)
         }
     }
 
@@ -887,11 +960,7 @@ class F510sAdapter(
                                 vehiclePages.observe(decoded.curPage, decoded.uptimeMs)
                             }
                             oemPause.observe(sample, received)
-                            val session = fullThemeSession()
-                            if (returnGesture.observe(sample, linkRef.get().deviceInfo, session, pageTracker.hasSavedExtendedCycle)) {
-                                requestGate(false, playSplash = false)
-                                if (gateRequest != null) beginOemPause(sample)
-                            }
+                            observeThreePageGesture(sample)
                         }
                         decoded
                     }

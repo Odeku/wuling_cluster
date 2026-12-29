@@ -1291,6 +1291,8 @@ private fun SettingsHub(back: () -> Unit, top: Int, onTop: (Int) -> Unit) {
     val startOnBoot by Hub.startOnBoot.collectWhileStarted()
     val persist by Hub.persistEnabled.collectWhileStarted()
     val splash by Hub.restoreSplash.collectWhileStarted()
+    val autoResume by Hub.pagingAutoResume.collectWhileStarted()
+    val gestureResume by Hub.pagingGestureResume.collectWhileStarted()
     val safetyOverlay by Hub.safetyOverlay.collectWhileStarted()
     val aboveNormal by Hub.widgetsAboveVideo.collectWhileStarted()
     Column {
@@ -1314,6 +1316,24 @@ private fun SettingsHub(back: () -> Unit, top: Int, onTop: (Int) -> Unit) {
                     Text("车机开机后在后台启动仪表服务，不打开主界面。", color = BizColors.TextSecondary)
                     Toggle("上电恢复投屏", persist) { Hub.setPersistence(it, splash) }
                     Toggle("恢复时显示欢迎画面", splash) { Hub.setPersistence(persist, it) }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("五连翻返回原车后", color = BizColors.TextPrimary, fontWeight = FontWeight.SemiBold)
+                        Toggle("停止翻页 5 秒后自动恢复投屏", autoResume) {
+                            Hub.setPagingRecovery(autoResume = it)
+                        }
+                        Toggle("在原车界面五连翻恢复投屏", gestureResume) {
+                            Hub.setPagingRecovery(gestureResume = it)
+                        }
+                        Text(
+                            when {
+                                autoResume && gestureResume -> "翻页会重新计时。等 1 秒后，2.5 秒内同向翻 5 次可提前恢复。"
+                                autoResume -> "翻页会重新计时，五连翻也不会提前恢复投屏。"
+                                gestureResume -> "保持原车界面。等 1 秒后，2.5 秒内同向翻 5 次可恢复投屏。"
+                                else -> "保持原车界面。要恢复投屏，请在首页点「开启投屏」。"
+                            },
+                            color = BizColors.TextSecondary,
+                        )
+                    }
                     Toggle("车速和告警显示在普通视频上方", aboveNormal, Hub::setWidgetsAboveVideo)
                     Text("顶层视频可覆盖车速、告警和 45 灯顶栏。", color = BizColors.TextSecondary)
                     Toggle("传统/V2 主题叠加 45 灯安全顶栏（新内置主题自带顶栏）", safetyOverlay) {
