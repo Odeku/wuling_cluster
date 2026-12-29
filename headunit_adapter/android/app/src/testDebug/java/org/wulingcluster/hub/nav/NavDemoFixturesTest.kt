@@ -43,7 +43,7 @@ class NavDemoFixturesTest {
         // v4 新增及升级预设关键内容校验
         val city = NavDemoFixtures.buildSnapshot(NavDemoPreset.CITY_NAV, now)
         assertTrue((city.trafficLight?.items?.size ?: 0) >= 2)
-        assertEquals(1, city.camera?.cameraType)
+        assertEquals(2, city.camera?.cameraType)
 
         val highway = NavDemoFixtures.buildSnapshot(NavDemoPreset.HIGHWAY_NAV, now)
         assertTrue(highway.camera!!.isIntervalSpeedCamera())
