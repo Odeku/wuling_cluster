@@ -43,7 +43,7 @@
 | 车型 | 平台代号 | 仪表原厂底包 | 推荐刷入固件 | 固件包路径 | 实车状态 |
 | --- | --- | --- | --- | --- | --- |
 | 五菱星光 S | `F510S` | `V1.05` | `V1.16`（含 L1 显存截屏；另提供 `V1.15`） | [vehicles/f510s_starlight_s/prebuilt/](vehicles/f510s_starlight_s/prebuilt/) | 已实车验证 |
-| 五菱星光 | `F510C` | `V2.25` | `ic_V2.26` | [vehicles/f510c_starlight/prebuilt/](vehicles/f510c_starlight/prebuilt/) | 已实车验证 |
+| 五菱星光 | `F510C` | `V2.05` | `ic_V2.26` | [vehicles/f510c_starlight/prebuilt/](vehicles/f510c_starlight/prebuilt/) | 已实车验证 |
 | 宝骏云海 | `F410S` | `V1.09` | `V1.10`（含 L1 显存截屏） | [vehicles/f410s_yunhai/prebuilt/](vehicles/f410s_yunhai/prebuilt/) | 已实车验证 |
 
 ---

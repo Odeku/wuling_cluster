@@ -1,7 +1,7 @@
 package org.wulingcluster.sdk
 
 /** 原厂 pkt10[0x44] 车辆提示和 [0x46] 辅助驾驶提示。0 表示无提示。
- * F510C 2.25 与 F510S 1.05 表中相同编号可有不同文案，超界时不得跨车型查找。
+ * F510C 2.05 与 F510S 1.05 表中相同编号可有不同文案，超界时不得跨车型查找。
  */
 internal object InstrumentPopups {
     private val faultS = arrayOf(

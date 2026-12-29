@@ -1063,7 +1063,7 @@ class F510sAdapter(
             listener.onPageKeyEvent(previousPage, curPage, direction)
         }
 
-        // F510C 2.25/2.26 未证实 HDC 位定义，保留 lampWord2 原值。
+        // F510C 2.05/2.26 未证实 HDC 位定义，保留 lampWord2 原值。
         val hdcState = if (device.modelId == "F510C") 0 else ((word2 ushr 22) and 3).toInt()
         val assist = if (DriverAssistState.supports(device.modelId)) {
             DriverAssistState(
