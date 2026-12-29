@@ -87,6 +87,7 @@ class TopicFilter(private val mask: Int, maxHz: Int) {
     }
 
     private fun changed(a: StandardVehicleState, b: StandardVehicleState): Boolean {
+        if (a.vehicleFresh != b.vehicleFresh) return true
         if (mask and (ClusterTopics.DRIVING or ClusterTopics.LAMPS) != 0 &&
             (a.driverAssist != b.driverAssist || a.modelId != b.modelId)) return true
         if (
@@ -98,7 +99,10 @@ class TopicFilter(private val mask: Int, maxHz: Int) {
                     a.powertrain != b.powertrain ||
                     a.powertrainCode != b.powertrainCode ||
                     a.hybridMode != b.hybridMode || a.fuelIndicator != b.fuelIndicator ||
-                    a.powerKw != b.powerKw ||
+                    a.powerKw != b.powerKw || a.powerRaw != b.powerRaw ||
+                    a.avgFuelRaw != b.avgFuelRaw || a.avgElectricRaw != b.avgElectricRaw ||
+                    a.instrumentMonth != b.instrumentMonth || a.instrumentDay != b.instrumentDay ||
+                    a.instrumentSecond != b.instrumentSecond ||
                     a.powerPct != b.powerPct ||
                     a.soc != b.soc ||
                     a.evRangeKm != b.evRangeKm ||
@@ -115,7 +119,7 @@ class TopicFilter(private val mask: Int, maxHz: Int) {
                 (a.lampWord1 != b.lampWord1 ||
                     a.lampWord2 != b.lampWord2 ||
                     a.carBodyWord != b.carBodyWord ||
-                    a.soundWord != b.soundWord ||
+                    a.soundWord != b.soundWord || a.soundWordHigh != b.soundWordHigh ||
                     a.activeLamps != b.activeLamps ||
                     a.autoHighBeamMode != b.autoHighBeamMode ||
                     a.adasCollisionState != b.adasCollisionState ||
@@ -131,7 +135,8 @@ class TopicFilter(private val mask: Int, maxHz: Int) {
         )
             return true
         return mask and ClusterTopics.CLUSTER_EVENTS != 0 &&
-            (a.curPage != b.curPage ||
+            (a.curPage != b.curPage || a.pageStatusWord != b.pageStatusWord ||
+                a.mcuVersionMajor != b.mcuVersionMajor || a.mcuVersionMinor != b.mcuVersionMinor ||
                 a.allowDisp != b.allowDisp ||
                 a.dispMode != b.dispMode ||
                 a.themeDark != b.themeDark ||

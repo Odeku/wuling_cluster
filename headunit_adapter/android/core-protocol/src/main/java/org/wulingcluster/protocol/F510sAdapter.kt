@@ -976,14 +976,15 @@ class F510sAdapter(
         }
     }
 
-    private fun decodeVehicleState184(payload: ByteArray): StandardVehicleState? {
+    internal fun decodeVehicleState184(payload: ByteArray): StandardVehicleState? {
+        if (payload.size != 184) return null
         val bb = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
         val uptimeMs = bb.int.toLong() and 0xFFFFFFFFL
-        bb.int // seqChanges
+        val frameSequence = bb.int.toLong() and 0xFFFF_FFFFL
         val allowDisp = (bb.get().toInt() and 0xFF) != 0
         val curPage = bb.get().toInt() and 0xFF
         val dispMode = bb.get().toInt() and 0xFF
-        bb.get() // flags
+        val frameFlags = bb.get().toInt() and 0xFF
         val pkt10Len = bb.short.toInt() and 0xFFFF
         val pkt11Len = bb.short.toInt() and 0xFFFF
         if (pkt10Len != 112 || pkt11Len != 56 || payload.size != 16 + pkt10Len + pkt11Len)
@@ -1008,7 +1009,10 @@ class F510sAdapter(
                 old.dispMode == dispMode &&
                 (16 until payload.size).all { payload[it] == previous[it] }
         ) {
-            val current = old.copy(uptimeMs = uptimeMs, animDone = curLink.animDone)
+            val current = old.copy(
+                uptimeMs = uptimeMs, animDone = curLink.animDone,
+                frameSequence = frameSequence, frameFlags = frameFlags,
+            )
             telemetry.publish(current, elapsedMs())
             return current
         }
@@ -1025,7 +1029,8 @@ class F510sAdapter(
         val odoKm = p10.getInt(0x14).toLong() and 0xFFFFFFFFL
         val tripKm = (p10.getInt(0x18).toLong() and 0xFFFFFFFFL) / 10.0
         val speedKmh = p10.getShort(0x1C).toInt() and 0xFFFF
-        val powerKw = decodeF510sPowerKw(p10.getShort(0x20).toInt())
+        val powerRaw = p10.getShort(0x20).toInt() and 0xFFFF
+        val powerKw = decodeF510sPowerKw(powerRaw)
         val evRangeKm = p10.getShort(0x26).toInt() and 0xFFFF
         val soc = (p10.get(0x2A).toInt() and 0xFF).coerceIn(0, 100)
         val fuelRangeKm = p10.getShort(0x38).toInt() and 0xFFFF
@@ -1070,6 +1075,15 @@ class F510sAdapter(
 
         val hour = p11.get(0x08).toInt() and 0xFF
         val minute = p11.get(0x09).toInt() and 0xFF
+        val month = p11.get(0x06).toInt().takeIf { it in 1..12 }
+        val lastDay = when (month) {
+            null -> 0
+            2 -> 29 // 只有月日，无年份
+            4, 6, 9, 11 -> 30
+            else -> 31
+        }
+        val day = p11.get(0x07).toInt().takeIf { it in 1..lastDay }
+        val second = p11.get(0x0A).toInt().takeIf { hour in 0..23 && minute in 0..59 && it in 0..59 }
         val clockOffset = 16 + pkt10Len + 0x08
         val clockText =
             if (
@@ -1169,6 +1183,19 @@ class F510sAdapter(
                 adasPopupId = adasPopupId,
                 driverAssist = assist,
                 powertrainCode = powertrainCode,
+                vehicleFresh = true,
+                frameSequence = frameSequence,
+                frameFlags = frameFlags,
+                powerRaw = powerRaw,
+                avgFuelRaw = p10.getShort(0x2C).toInt() and 0xFFFF,
+                avgElectricRaw = p10.getShort(0x2E).toInt() and 0xFFFF,
+                pageStatusWord = p10.getInt(0x40).toLong() and 0xFFFF_FFFFL,
+                soundWordHigh = p10.getInt(0x54).toLong() and 0xFFFF_FFFFL,
+                instrumentMonth = month,
+                instrumentDay = day,
+                instrumentSecond = second,
+                mcuVersionMinor = p11.get(0x0C).toInt() and 0xFF,
+                mcuVersionMajor = p11.get(0x0D).toInt() and 0xFF,
                 soundWord = if (assist != null) p10.getInt(0x50).toLong() and 0xFFFF_FFFFL else null,
                 tireKpa = tireKpa,
                 tireTempC = tireTempCache.copyOf(),

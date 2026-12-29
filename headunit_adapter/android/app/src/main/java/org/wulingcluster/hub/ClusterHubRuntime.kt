@@ -151,6 +151,7 @@ object ClusterHubRuntime {
 
     @Volatile private var initialized = false
     @Volatile private var started = false
+    internal val serviceRunning get() = started
     @Volatile internal var navPreviewActive = false
         private set
     @Volatile private var navBridgeStarted = false
@@ -165,7 +166,7 @@ object ClusterHubRuntime {
     val link: StateFlow<ClusterLinkSnapshot> = _link.asStateFlow()
 
     private val vehicleLock = Any()
-    private val _vehicle = MutableStateFlow(StandardVehicleState())
+    private val _vehicle = MutableStateFlow(StandardVehicleState(vehicleFresh = false))
     val vehicle: StateFlow<StandardVehicleState> = _vehicle.asStateFlow()
 
     private val _themes = MutableStateFlow<List<ThemePackage>>(emptyList())
@@ -417,6 +418,7 @@ object ClusterHubRuntime {
         val active = loadActiveTheme()
         refreshThemes()
         applyTheme(active)
+        bindThemeRuntime(appContext)
         initialized = true
         reconcileNavBridge("init")
         addLog("ok", "Wuling Cluster Hub 初始化完成，当前主题: ${active.manifest.name}")

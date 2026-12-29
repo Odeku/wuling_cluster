@@ -29,6 +29,10 @@ private data class ComponentChoice(
         ClusterComponent.NAV_BAY -> "官方导航 翻页 分页 副屏 歌词 胎压 音乐 行程"
         ClusterComponent.NAV_TOP_BAR -> "官方导航 原车 45灯 灯带 指示灯 状态栏"
         ClusterComponent.NAVIGATION -> "高德 中央 路线 导航全景 车模 智驾 车道"
+        ClusterComponent.NAV_LIGHT -> "高德 巡航 多方向 红绿灯 倒计时 红灯 绿灯 黄灯"
+        ClusterComponent.NAV_EVENTS -> "电子眼 区间测速 违法抓拍 违章 安全设施"
+        ClusterComponent.NAV_ROAD -> "高德 巡航 道路 路名"
+        ClusterComponent.NAV_LANES -> "高德 车道 引导"
         ClusterComponent.NAV_SERVICE -> "收费站 服务区"
         ClusterComponent.ASSIST_ROAD -> "官方导航 智驾 ADAS ACC 车道 变道 前方目标 路面 记忆领航"
         ClusterComponent.FRONT_TARGET -> "智驾 ADAS 前车 非机动车 骑行者 自行车 行人 锥桶 小车 大车 货车 客车"
@@ -37,7 +41,7 @@ private data class ComponentChoice(
         ClusterComponent.REAR_WARNING -> "智驾 ADAS 后车 后方碰撞 告警"
         ClusterComponent.LANE_DEPARTURE -> "智驾 ADAS 偏离预警"
         ClusterComponent.LANE_CHANGE -> "智驾 ADAS 换道 左变道 右变道"
-        ClusterComponent.CAR -> "F510C F510S 自定义车模 车模换肤 车门 车灯 刹车 转向 远光 近光 雾灯"
+        ClusterComponent.CAR -> "F510C F510S F410S 宝骏 云海 星光 自定义车模 车模换肤 车门 车灯 刹车 转向 远光 近光 雾灯"
         ClusterComponent.POWER_STATE -> "READY HV 经济+ 运动 模式"
         ClusterComponent.ENERGY -> "能源 SOC"
         ClusterComponent.CRUISE -> "定速 ACC"
@@ -101,15 +105,20 @@ internal fun ComponentChooser(
 @Composable
 internal fun VehicleExamples(s: StudioState) {
     Bar {
-        for (model in listOf("F510S", "F510C")) {
+        for (model in ComponentSamples.models) {
             CompactChip(model, selected = s.vehicleModel == model) {
                 s.vehicleModel = model
-                if (model == "F510C") {
+                if (model != "F510S") {
                     if (s.driving == "P") s.driving = "N"
                     s.lamps = s.lamps - "hdc"
                 }
             }
         }
+    }
+    if (s.vehicleModel == "F410S") {
+        Text("宝骏云海使用通用矢量车模示意，支持 5 个门位和 8 个灯位联动。")
+    }
+    Bar {
         for ((mode, label) in mapOf("N" to "标准", "E" to "经济", "e" to "经济+", "S" to "运动", "P" to "个性化")) {
             if (mode != "P" || s.vehicleModel == "F510S") {
                 CompactChip(label, selected = s.driving == mode) { s.driving = mode }
@@ -117,13 +126,21 @@ internal fun VehicleExamples(s: StudioState) {
         }
     }
     Bar {
-        listOf("自选", "巡航", "告警", "充电", "智驾", "接管与预警").forEachIndexed { i, label ->
+        listOf("自选", "车辆巡航", "告警", "充电", "智驾", "接管与预警").forEachIndexed { i, label ->
             CompactChip(label, selected = s.scenario == i) { s.scenario = i }
         }
         CompactChip("HV 高压上电", selected = "hv" in s.lamps) {
             s.lamps = if ("hv" in s.lamps) s.lamps - "hv" else s.lamps + "hv"
         }
         CompactChip("关闭车门和车灯") { s.bodyWord = 0 }
+    }
+    Bar {
+        NavigationPreview.entries.forEach { scene ->
+            CompactChip(scene.label, selected = s.navPreview == scene) { s.navPreview = scene }
+        }
+        CompactChip(if (s.previewMusic) "有音乐" else "无音乐", selected = s.previewMusic) {
+            s.previewMusic = !s.previewMusic
+        }
     }
     if (s.scenario == ComponentSamples.ASSIST || s.scenario == ComponentSamples.ASSIST_WARNING) {
         val preview = s.assistPreview

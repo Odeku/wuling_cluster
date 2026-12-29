@@ -4,6 +4,10 @@ import org.wulingcluster.protocol.Xg10Protocol
 import org.wulingcluster.sdk.*
 import org.wulingcluster.theme.NavCarSignals
 
+internal enum class NavigationPreview(val label: String) {
+    NAVIGATION("路线导航"), CRUISE("道路巡航"), INTERVAL("区间测速"), EXPIRED("提醒过期"), IDLE("无导航")
+}
+
 internal enum class PreviewWarning(val label: String) {
     ALL("全部预警"), TAKEOVER("接管"), REAR("后碰撞"), DEPARTURE("车道偏离")
 }
@@ -18,14 +22,37 @@ internal data class AssistPreview(
 /** 仅供主题编辑器预览，独立于实车数据源及主题文件。 */
 internal object ComponentSamples {
     // 静态画布固定在闪烁亮相，避免进入编辑器时碰巧看不到变道指示。
+    val models = listOf("F510S", "F510C", "F410S")
     const val PREVIEW_TIME_MS = 60_000L
     const val ASSIST = 4
     const val ASSIST_WARNING = 5
     private val lampBits = (Xg10Protocol.F510S_LAMP_TABLE + Xg10Protocol.HV_LAMP).associateBy { it.key }
 
-    fun nav(now: Long): ClusterNavSnapshot {
+    fun nav(now: Long, preview: NavigationPreview = NavigationPreview.NAVIGATION): ClusterNavSnapshot {
+        if (preview == NavigationPreview.IDLE) return ClusterNavSnapshot.EMPTY
         val expiry = now + 60_000L
         val source = NavChannelSource.DEMO
+        if (preview == NavigationPreview.CRUISE || preview == NavigationPreview.EXPIRED) {
+            val deadline = if (preview == NavigationPreview.EXPIRED) now else expiry
+            return ClusterNavSnapshot(
+                mode = NavMode.CRUISE, isDemo = true, isSimulation = true, visibleVersion = 2,
+                guide = NavGuideData(curRoadName = "沿江南路", limitedSpeed = 60,
+                    updatedAtElapsedMs = now, expiresAtElapsedMs = expiry, source = source),
+                trafficLight = NavTrafficLightData(
+                    dir = 2, status = 2, greenLastSec = 18, anchorElapsedMs = now,
+                    items = listOf(
+                        NavTrafficLightItem(dir = 1, status = 1, redCountDownSec = 26),
+                        NavTrafficLightItem(dir = 2, status = 2, greenLastSec = 18),
+                        NavTrafficLightItem(dir = 3, status = 3),
+                        NavTrafficLightItem(dir = 4, status = 1, redCountDownSec = 120, waitRound = 2),
+                    ), expiresAtElapsedMs = deadline, source = source,
+                ),
+                camera = NavCameraAlertData(active = true, cameraType = 3, distanceMeters = 160,
+                    cameraName = "人行道拍照", breakRuleSubTypes = listOf(15), updatedAtElapsedMs = now,
+                    expiresAtElapsedMs = deadline, source = source),
+            )
+        }
+        val interval = preview == NavigationPreview.INTERVAL
         return ClusterNavSnapshot(
             mode = NavMode.NAVIGATING, isDemo = true, isSimulation = true,
             sourceEpoch = 1, routeEpoch = 1, visibleVersion = 1,
@@ -49,12 +76,14 @@ internal object ComponentSamples {
                 anchorElapsedMs = now, expiresAtElapsedMs = expiry, source = source,
             ),
             camera = NavCameraAlertData(
-                active = true, cameraType = 0, distanceMeters = 160, limitSpeed = 80,
+                active = true, cameraType = if (interval) 8 else 0, distanceMeters = 160, limitSpeed = 80,
+                averageSpeed = if (interval) 68 else 0, intervalDistance = if (interval) 2000 else 0,
                 updatedAtElapsedMs = now, expiresAtElapsedMs = expiry, source = source,
             ),
             tmc = NavTmcData(
                 enabled = true, totalDistance = 20_000, remainDistance = 12_600, finishDistance = 7400,
-                items = listOf(NavTmcItem(1, 8600), NavTmcItem(2, 2600), NavTmcItem(3, 1400), NavTmcItem(1, 7400)),
+                items = listOf(NavTmcItem(1, 8600, .43f), NavTmcItem(2, 2600, .13f),
+                    NavTmcItem(3, 1400, .07f), NavTmcItem(1, 7400, .37f)),
                 updatedAtElapsedMs = now, expiresAtElapsedMs = expiry, source = source,
             ),
         )
@@ -65,7 +94,8 @@ internal object ComponentSamples {
             snapshot = L31MusicSnapshot(
                 title = "曲目名称示例", artist = "歌手名称示例", hasTrack = true,
                 playbackState = L31MusicSnapshot.PLAYBACK_PAUSED,
-                positionMs = 90_000L, durationMs = 225_000L,
+                positionMs = 90_000L, durationMs = 225_000L, bridgeAvailable = true,
+                sourcePkg = "local.preview", lyricsRevision = 1L,
             ),
             lyrics = listOf(
                 L31LyricLine(80_000L, "上一行歌词示例"),
@@ -131,7 +161,15 @@ internal object ComponentSamples {
                 2 -> word2 = word2 or (1L shl lamp.bit)
             }
         }
+        val kw = if (charging) 0 else base.powerKw
         return base.copy(
+            vehicleFresh = true, allowDisp = true, dispMode = 2, animDone = true,
+            uptimeMs = PREVIEW_TIME_MS, frameSequence = 1200L, frameFlags = 0,
+            powerRaw = (1020 + 10 * kw).coerceIn(0, 0x7FFF),
+            avgFuelRaw = if (hybrid) 52 else null, avgElectricRaw = 143,
+            pageStatusWord = base.curPage.toLong() shl 1, soundWord = 0L, soundWordHigh = 0L,
+            instrumentMonth = 12, instrumentDay = 28, instrumentSecond = 4,
+            mcuVersionMajor = 1, mcuVersionMinor = 2, swVersion = "DEMO-" + model,
             modelId = model, driveMode = mode, powertrainCode = if (hybrid) 1 else 0,
             fuelRangeKm = if (hybrid) base.fuelRangeKm else 0,
             fuelBars = when {
@@ -142,7 +180,7 @@ internal object ComponentSamples {
             carBodyWord = NavCarSignals.visibleWord(model, bodyWord),
             gear = if (charging) "P" else base.gear,
             speedKmh = if (charging) 0 else base.speedKmh,
-            powerKw = if (charging) 0 else base.powerKw,
+            powerKw = kw,
             powerPct = if (charging) 0 else base.powerPct,
             activeLamps = lamps, hdcState = hdc, brakeYellowActive = yellowBrake,
             lampWord1 = word1, lampWord2 = word2,

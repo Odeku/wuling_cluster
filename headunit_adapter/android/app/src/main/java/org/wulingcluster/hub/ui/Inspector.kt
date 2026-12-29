@@ -147,7 +147,9 @@ internal fun Num(
 internal fun Pick(name: String, key: String, values: Map<String, String>, change: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     if (open)
-        Choices(name, values.values.toList(), { open = false }) {
+        Choices(name, if (values.size > 30) values.map { (id, label) ->
+            if (id.isEmpty()) label else "$label  ·  " + Signals.wire(id)
+        } else values.values.toList(), { open = false }) {
             change(values.keys.elementAt(it))
         }
     Action("$name   ·   ${values[key] ?: key}  ▾", modifier = Modifier.fillMaxWidth()) {
@@ -269,30 +271,29 @@ private fun Conditions(s: StudioState, n: ThemeWidget) {
     Pick("分页", n.pageFilter.toString(), mapOf("-1" to "全部") + pages) { v ->
         s.edit { it.copy(pageFilter = v.toInt()) }
     }
-    val conditions =
-        mapOf(
-            "" to "始终显示",
-            "night" to "夜间",
-            "day" to "日间",
-            "powertrain:EV" to "纯电车型",
-            "powertrain:PHEV" to "插混车型",
-        ) +
-            listOf("P", "R", "N", "D").associate { "gear:$it" to "${it} 挡" } +
-            profile.lamps.mapKeys { "on:${it.key}" }.mapValues { "亮 · ${it.value}" } +
-            profile.lamps.mapKeys { "off:${it.key}" }.mapValues { "灭 · ${it.value}" } +
-            InstrumentSignals.conditions +
-            mapOf("lt:battery.soc:20" to "数值低于阈值", "gt:vehicle.speed:80" to "数值高于阈值")
+    val conditions = remember(profile.lamps, n.condition) {
+        val lamps = profile.lamps + ("hv" to "HV 高压指示")
+        val op = n.condition.substringBefore(':')
+        val fixed = Signals.conditions + lamps.mapKeys { "on:" + it.key }.mapValues { "亮 · " + it.value } +
+            lamps.mapKeys { "off:" + it.key }.mapValues { "灭 · " + it.value }
+        val numeric = if (op in Signals.comparisons) n.condition.substringAfter(':') else "battery.soc:20"
+        val source = if (op in Signals.presence) n.condition.substringAfter(':') else numeric.substringBefore(':')
+        fixed + Signals.comparisons.mapKeys { it.key + ":" + numeric }.mapValues { "数值" + it.value + "阈值" } +
+            Signals.presence.mapKeys { it.key + ":" + source }
+    }
     Pick("条件", n.condition, conditions) { v -> s.edit { it.copy(condition = v) } }
-    if (n.condition.startsWith("lt:") || n.condition.startsWith("gt:")) {
-        val c = n.condition.split(":")
-        if (c.size == 3) {
-            Pick("信号", Signals.legacy(c[1]), Signals.names.filterKeys { it in Signals.numeric }) { v
-                ->
-                s.edit { it.copy(condition = "${c[0]}:${Signals.wire(v)}:${c[2]}") }
-            }
-            Num("阈值", c[2].toFloatOrNull() ?: 0f, Modifier.fillMaxWidth()) { v ->
-                s.edit { it.copy(condition = "${c[0]}:${c[1]}:$v") }
-            }
+    val c = n.condition.split(":")
+    if (c.size == 3 && c[0] in Signals.comparisons) {
+        val numbers = remember { Signals.names.filterKeys { it in Signals.numeric } }
+        Pick("信号", Signals.legacy(c[1]), numbers) { v ->
+            s.edit { it.copy(condition = listOf(c[0], Signals.wire(v), c[2]).joinToString(":")) }
+        }
+        Num("阈值", c[2].toFloatOrNull() ?: 0f, Modifier.fillMaxWidth()) { v ->
+            if (v.isFinite()) s.edit { it.copy(condition = listOf(c[0], c[1], v).joinToString(":")) }
+        }
+    } else if (c.size == 2 && c[0] in Signals.presence) {
+        Pick("信号", Signals.legacy(c[1]), Signals.names) { v ->
+            s.edit { it.copy(condition = c[0] + ":" + Signals.wire(v)) }
         }
     }
 }

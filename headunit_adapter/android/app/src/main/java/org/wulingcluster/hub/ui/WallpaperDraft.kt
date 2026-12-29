@@ -19,7 +19,7 @@ internal val wallpaperConditions = buildMap {
     put("day", "白天")
     put("night", "夜间")
     val states = mapOf(
-        "parked" to "驻车", "driving" to "行驶", "charging" to "充电", "navigation" to "导航",
+        "parked" to "驻车", "driving" to "行驶", "charging" to "充电", "navigation" to "导航", "cruise" to "高德巡航",
         "eco" to "经济", "eco_plus" to "经济+", "normal" to "标准", "sport" to "运动",
     )
     putAll(states)
@@ -31,7 +31,7 @@ internal val wallpaperConditions = buildMap {
 
 // A parked car can also be charging, and driving applies to every drive mode.
 // Keep existing manual ordering when inserting a scene. Only an explicit reset reorders old rules.
-private val priority = listOf("charging", "navigation", "parked", "eco", "eco_plus", "normal", "sport",
+private val priority = listOf("charging", "navigation", "cruise", "parked", "eco", "eco_plus", "normal", "sport",
     "driving", "day", "night", "default")
 private fun WallpaperRule.rank() = priority.indexOf(whenKey.substringBefore('+')) * 2 +
     if ('+' in whenKey) 0 else 1
