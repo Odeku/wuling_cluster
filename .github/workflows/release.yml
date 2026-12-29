@@ -205,20 +205,12 @@ jobs:
 
       - name: Publish GitHub Release
         if: steps.meta.outputs.should_publish == 'true'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
-        run: |
-          set -euo pipefail
-          releases="repos/$GITHUB_REPOSITORY/releases"
-          notes="$RUNNER_TEMP/release-notes.md"
-          assets=("$RUNNER_TEMP"/release-assets/*)
-          if id=$(gh api "$releases/tags/$RELEASE_TAG" --jq '.id'); then
-            # 重新发布时保留已有标签和目标提交，只替换产物与说明。
-            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
-            gh api --method PATCH "$releases/$id" -F "body=@$notes" --silent
-          else
-            gh release create "$RELEASE_TAG" "${assets[@]}" --target "$GITHUB_SHA" \
-              --title "Wuling Cluster $RELEASE_TAG" --notes-file "$notes"
-          fi
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.release_tag }}
+          name: Wuling Cluster ${{ steps.meta.outputs.release_tag }}
+          body_path: ${{ runner.temp }}/release-notes.md
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: |
+            ${{ runner.temp }}/release-assets/*
